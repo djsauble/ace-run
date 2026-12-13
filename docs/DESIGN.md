@@ -271,7 +271,7 @@ Targets, by speed at the basket and offset from the pole: center hits at 6–11 
 
 ## 6. Throw model
 
-`computeRelease` turns intent (the `ShotSetup`), execution (the `SwingResult`), the golfer, the lie, and the difficulty into a `ReleaseState`. All numbers below are starting values in `TUNING.throw`.
+`computeRelease` turns intent (the `ShotSetup`), execution (the `SwingResult`), the golfer, the lie, and the difficulty into a `ReleaseState`. The numbers below are the shipped values in `TUNING.throw` and `TUNING.putt`, as tuned by the balance pass (see `docs/BALANCE.md`).
 
 ### Speed
 
@@ -285,15 +285,15 @@ Targets, by speed at the basket and offset from the pole: center hits at 6–11 
 
 ### Errors
 
-Let `f(t) = sign(t) × |t|^1.6`. Let `acc = 1.9 − 0.012 × accuracy`, `ctl = 1.9 − 0.012 × control`, `put = 1.9 − 0.012 × putting`. Forehands multiply errors by `1.6 − 0.6 × forehand / 100`. `E = difficulty.errorScale × lie.errorFactor` scales input errors. `N = difficulty.noiseScale × lie.errorFactor` scales the golfer's own spread.
+Let `f(t) = sign(t) × |t|^1.3`. Let `acc = 1.9 − 0.012 × accuracy`, `ctl = 1.9 − 0.012 × control`, `put = 1.9 − 0.012 × putting`. Forehands multiply errors by `1.4 − 0.6 × forehand / 100`. `E = difficulty.errorScale × lie.errorFactor` scales input errors. `N = difficulty.noiseScale × lie.errorFactor` scales the golfer's own spread.
 
 | Error | Full throws | Putts |
 | --- | --- | --- |
-| Heading (deg) | `E × acc × (7 f(timing) + 7 path) × −spinSign` plus `N × acc × gauss × 1.3` | `E × put × 2.6 f(timing) × −spinSign` plus `N × put × gauss × 0.75` |
-| Hyzer (deg) | `E × ctl × 3.5 f(timing)` plus `N × ctl × gauss × 2.0` | `N × put × gauss × 1.5` |
-| Launch (deg) | `N × ctl × gauss × 0.8` | `N × put × gauss × 0.6` |
-| Nose (deg) | `E × ctl × 2.0 × tempo` plus `N × ctl × gauss × 0.8` | `N × put × gauss × 0.5` |
-| Speed (fraction) | `N × ctl × gauss × 0.012`; rushed or slow tempo costs up to 6% | `N × put × gauss × 0.02` |
+| Heading (deg) | `E × acc × (7 f(timing) + 7 path) × −spinSign` plus `N × acc × gauss × 1.4` | `E × put × 1.4 f(timing) × −spinSign` plus `N × put × gauss × 1.4` |
+| Hyzer (deg) | `E × ctl × 1.0 f(timing)` plus `N × ctl × gauss × 1.4` | `N × put × gauss × 1.5` |
+| Launch (deg) | `N × ctl × gauss × 0.7` | `N × put × gauss × 0.6` |
+| Nose (deg) | `E × ctl × 2.0 × tempo` plus `N × ctl × gauss × 0.7` | `N × put × gauss × 0.5` |
+| Speed (fraction) | `N × ctl × gauss × 0.0165`; rushed or slow tempo costs up to 6% | `N × put × gauss × 0.02` |
 | Wobble | Grows with `|timing|` and `|tempo|` | Small |
 
 A shank (`quality === 'shank'`) also loses 25% of its speed.
@@ -657,10 +657,10 @@ Player colors, in order: `#32CD32`, `#F2A541`, `#5AB1F2`, `#E86A92`.
 
 | id | Label | Meter speed | Sweet spot | Error scale | Noise scale | Wind scale | Preview | Putt assist | Caddie auto |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| rookie | Rookie | 0.75 | 1.6 | 0.55 | 0.6 | 0.6 | full | aimAndLine | yes |
+| rookie | Rookie | 0.75 | 1.6 | 0.65 | 1.0 | 0.6 | full | aimAndLine | yes |
 | amateur | Amateur | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | full | aimAndLine | yes |
-| pro | Pro | 1.2 | 0.75 | 1.3 | 1.15 | 1.0 | noWind | line | yes |
-| tour | Tour | 1.4 | 0.55 | 1.6 | 1.3 | 1.0 | landing | none | no |
+| pro | Pro | 1.2 | 0.75 | 1.3 | 1.1 | 1.0 | noWind | line | yes |
+| tour | Tour | 1.4 | 0.55 | 1.6 | 1.2 | 1.0 | landing | none | no |
 
 Amateur is the default. Gimmes default to 3 m. Pickup defaults to par plus four.
 
