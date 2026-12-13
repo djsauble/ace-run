@@ -1,0 +1,31 @@
+{
+  "name": "ace-run",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5199 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "shot": "node tools/shot.mjs",
+    "assets": "node tools/fetch-assets.mjs",
+    "validate": "tsx tools/validate.ts",
+    "playtest": "tsx tools/playtest.ts",
+    "e2e": "node tools/e2e.mjs",
+    "portraits": "node tools/make-portraits.mjs"
+  },
+  "dependencies": {
+    "@dgreenheck/ez-tree": "^1.1.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "playwright-core": "^1.66.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

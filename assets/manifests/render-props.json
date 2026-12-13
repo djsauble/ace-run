@@ -1,0 +1,14 @@
+{
+  "owner": "render-props",
+  "assets": [
+    { "id": "pine_bark", "set": "props/bark/pine", "maps": ["albedo", "normal", "rough"] },
+    { "id": "japanese_cedar_bark", "set": "props/bark/cedar", "maps": ["albedo", "normal", "rough"] },
+    { "id": "bark_brown_02", "set": "props/bark/brown", "maps": ["albedo", "normal", "rough"] },
+    { "id": "japanese_hackberry_bark", "set": "props/bark/smooth", "maps": ["albedo", "normal", "rough"] },
+    { "id": "mossy_rock", "set": "props/rock/forest", "maps": ["albedo", "normal", "rough"] },
+    { "id": "rock_boulder_dry", "set": "props/rock/links", "maps": ["albedo", "normal", "rough"] },
+    { "id": "rock_boulder_cracked", "set": "props/rock/desert", "maps": ["albedo", "normal", "rough"] },
+    { "id": "brushed_concrete", "set": "props/concrete", "maps": ["albedo", "normal", "rough"], "maxSize": 512 },
+    { "id": "weathered_planks", "set": "props/wood", "maps": ["albedo", "normal", "rough"], "maxSize": 512 }
+  ]
+}

@@ -1,0 +1,282 @@
+/**
+ * Menus, HUD, and every screen (DESIGN §14). Plain DOM and CSS.
+ *
+ * The director calls `update(dt)` every frame after `input.update`. Menus read `input.any()`, so
+ * any device drives them; the mouse works through ordinary DOM events on the same items.
+ */
+import '../styles/ui.css';
+import { createEmitter } from '../core/events';
+import { saveJSON } from '../core/storage';
+import type {
+  DeviceState, InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UI, UiDeps, UiEvents,
+} from '../core/types';
+import type { Screen, UiCtx } from './ctx';
+import { h } from './dom';
+import { activeGlyphKind, hintRow, type GlyphKind } from './glyphs';
+import { createHud } from './hud';
+import { controlsScreen, loadingScreen, mainScreen, pauseScreen, settingsScreen, titleScreen } from './menus';
+import { createCallouts, createHoleCard } from './overlays';
+import { holeSummaryScreen, resultsScreen, scorecardScreen } from './scores';
+import { setupScreen } from './setup';
+
+export { CALLOUT_TEXT } from './format';
+export { toRoundConfig, validateRoundConfig, defaultSetup, type SetupState } from './setupModel';
+
+/** Settings live under this storage key. The UI saves them whenever they change. */
+export const SETTINGS_KEY = 'settings';
+
+/** The UI contract has no slot for round stats; the director passes them here for Results. */
+export function setPlayerStats(ui: UI, stats: PlayerStats[] | null): void {
+  STATS.get(ui)?.(stats);
+}
+
+/** The Setup state, for tests and tools. */
+export function debugSetupState(ui: UI): unknown {
+  return SETUP.get(ui)?.();
+}
+
+/** Drop every callout now. The contract has no slot for it; the director clears between turns and holes. */
+export function clearCallouts(ui: UI): void {
+  CLEAR.get(ui)?.();
+}
+
+const STATS = new WeakMap<UI, (s: PlayerStats[] | null) => void>();
+const SETUP = new WeakMap<UI, () => unknown>();
+const CLEAR = new WeakMap<UI, () => void>();
+
+const ANY_ACTIONS: InputAction[] = ['confirm', 'back', 'pause', 'swing', 'skip', 'menuUp', 'menuDown', 'menuLeft', 'menuRight', 'tabPrev', 'tabNext'];
+/** A pointer press this recent owns the confirm, so a click never acts twice. */
+const POINTER_GRACE_MS = 250;
+
+export function createUI(root: HTMLElement, deps: UiDeps): UI {
+  const emitter = createEmitter<UiEvents>();
+  const loading = loadingScreen();
+  const ui = h('div', 'ace-ui');
+  const screenLayer = h('div', 'ui-screens');
+  const hud = createHud(deps.input);
+  const holeCard = createHoleCard();
+  const callouts = createCallouts();
+  ui.append(hud.el, holeCard.el, callouts.el, screenLayer);
+  root.append(ui);
+
+  let current: ScreenId = 'none';
+  const returns = new Map<ScreenId, ScreenId>();
+  let waitRelease = false;
+  let lastPointerDown = -Infinity;
+  let titleAnyKey = false;
+  let inUpdate = false;
+  /** Set when the director shows a screen between frames: the press that opened it must not also act on it. */
+  let skipOnce = false;
+  let hintKind: GlyphKind | '' = '';
+
+  const portraits = new Map<string, Promise<string>>();
+  const round: UiCtx['round'] = { card: null, standings: [], stats: null };
+
+  const ctx: UiCtx = {
+    deps,
+    settings: { ...deps.settings },
+    changeSettings(next: Settings) {
+      ctx.settings = next;
+      saveJSON(SETTINGS_KEY, next);
+      emitter.emit('settingsChanged', { ...next });
+    },
+    emit: (event, payload) => emitter.emit(event, payload),
+    show: (id) => show(id),
+    returnTo: () => returns.get(current) ?? (current === 'scorecard' ? 'none' : 'main'),
+    round,
+    portrait(id) {
+      let p = portraits.get(id);
+      if (!p) {
+        // A golfer's own photo wins over a render (DESIGN §12), and costs no character build.
+        const own = deps.golfers.find((g) => g.id === id)?.portrait;
+        p = Promise.resolve()
+          .then(() => own || deps.portrait(id))
+          .catch((err) => {
+            portraits.delete(id);
+            throw err;
+          });
+        portraits.set(id, p);
+      }
+      return p;
+    },
+    waitForRelease() {
+      waitRelease = true;
+    },
+    hintsChanged: () => renderHints(),
+    setLoading: (progress, label) => loading.set(progress, label),
+  };
+
+  const setup = setupScreen(ctx);
+  const list: Screen[] = [
+    titleScreen(ctx),
+    mainScreen(ctx, { play: () => setup.openFor('play'), practice: () => setup.openFor('practice') }),
+    setup,
+    settingsScreen(ctx),
+    controlsScreen(ctx),
+    loading,
+    pauseScreen(ctx),
+    scorecardScreen(ctx),
+    holeSummaryScreen(ctx),
+    resultsScreen(ctx),
+  ];
+  const screens = new Map<ScreenId, Screen>();
+  const hintSlots = new Map<ScreenId, HTMLElement>();
+  for (const s of list) {
+    screens.set(s.id, s);
+    const slot = h('div', 'hints-slot');
+    s.el.querySelector('.screen__foot')?.prepend(slot);
+    hintSlots.set(s.id, slot);
+    screenLayer.append(s.el);
+  }
+  screenLayer.hidden = true;
+
+  function renderHints(): void {
+    const s = screens.get(current);
+    const slot = hintSlots.get(current);
+    if (!s || !slot) return;
+    const hints = s.hints();
+    slot.replaceChildren(hints.length ? hintRow(deps.input, hints) : '');
+  }
+
+  function show(id: ScreenId): void {
+    const prev = current;
+    if (!inUpdate) skipOnce = true;
+    if (id === 'settings' || id === 'controls' || id === 'scorecard') {
+      if (prev !== id) returns.set(id, prev === 'none' ? (id === 'scorecard' ? 'none' : 'main') : prev);
+    }
+    for (const [sid, s] of screens) if (sid !== id) s.el.hidden = true;
+    current = id;
+    const s = screens.get(id);
+    screenLayer.hidden = !s;
+    ui.dataset.screen = id;
+    if (!s) return;
+    s.el.hidden = false;
+    s.enter(prev);
+    renderHints();
+  }
+
+  // Keep native key behavior out of the menus: Enter and Space would click a focused button a
+  // second time, arrows would scroll, and Tab would wander off the focus ring.
+  const NATIVE = new Set(['Enter', ' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'PageUp', 'PageDown', 'Home', 'End']);
+  ui.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    if (t instanceof HTMLInputElement) return;
+    if (NATIVE.has(e.key)) e.preventDefault();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (current === 'title' && !e.repeat) titleAnyKey = true;
+    if (current !== 'none' && current !== 'loading' && e.key === 'Tab') e.preventDefault();
+  });
+  ui.addEventListener('pointerdown', () => {
+    lastPointerDown = performance.now();
+  });
+
+  try {
+    deps.input.onDevicesChanged(() => {
+      screens.get(current)?.refresh?.();
+      renderHints();
+    });
+  } catch {
+    // An input stub without device events still leaves keyboard and mouse.
+  }
+
+  function anyDevice(): DeviceState | null {
+    try {
+      return deps.input.any();
+    } catch {
+      return null;
+    }
+  }
+
+  function update(dt: number): void {
+    inUpdate = true;
+    try {
+      step(dt);
+    } finally {
+      inUpdate = false;
+    }
+  }
+
+  function step(dt: number): void {
+    callouts.update(dt);
+    const kind = activeGlyphKind(deps.input);
+    if (kind !== hintKind) {
+      hintKind = kind;
+      renderHints();
+      hud.refreshDevice();
+    }
+    const scr = screens.get(current);
+    const anyKey = titleAnyKey;
+    titleAnyKey = false;
+    if (!scr) return;
+    if (scr.editing?.()) return;
+    if (skipOnce) {
+      // Pause opened by Esc must not read that same Esc as Resume.
+      skipOnce = false;
+      return;
+    }
+    const dev = anyDevice();
+    if (waitRelease) {
+      if (!dev || (!dev.held('confirm') && !dev.held('back'))) waitRelease = false;
+      return;
+    }
+    if (current === 'title') {
+      if (anyKey || (dev && ANY_ACTIONS.some((a) => dev.pressed(a)))) show('main');
+      return;
+    }
+    if (!dev) return;
+    const nav = scr.nav;
+    if (dev.pressed('confirm')) {
+      if (performance.now() - lastPointerDown > POINTER_GRACE_MS) nav.activate();
+      return;
+    }
+    if (dev.pressed('back')) {
+      scr.back();
+      return;
+    }
+    if (current === 'pause' && dev.pressed('pause')) {
+      scr.back();
+      return;
+    }
+    if (dev.repeat('menuUp')) nav.move(-1);
+    else if (dev.repeat('menuDown')) nav.move(1);
+    else if (dev.repeat('menuLeft')) nav.side(-1);
+    else if (dev.repeat('menuRight')) nav.side(1);
+    else if (dev.repeat('tabPrev')) scr.tab?.(-1);
+    else if (dev.repeat('tabNext')) scr.tab?.(1);
+    scr.update?.(dt);
+  }
+
+  const api: UI = {
+    show,
+    current: () => current,
+    update,
+    setLoading(progress, label) {
+      loading.set(progress, label);
+    },
+    hud: {
+      setVisible: (v) => hud.setVisible(v),
+      update: (vm) => hud.update(vm),
+      setMap: (world, lies, aim) => hud.setMap(world, lies, aim),
+    },
+    holeCard: (vm) => holeCard.set(vm),
+    callout: (text, tone) => callouts.push(text, tone),
+    setScorecard(card: Scorecard, standings: Standing[]) {
+      round.card = card;
+      round.standings = standings;
+      if (current === 'scorecard' || current === 'holeSummary' || current === 'results') {
+        screens.get(current)?.enter(current);
+      }
+    },
+    on(event, cb) {
+      emitter.on(event, cb);
+    },
+  };
+  STATS.set(api, (stats) => {
+    round.stats = stats;
+    if (current === 'results') screens.get('results')?.enter('results');
+  });
+  SETUP.set(api, () => setup.state());
+  CLEAR.set(api, () => callouts.clear());
+  return api;
+}

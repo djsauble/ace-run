@@ -1,0 +1,2015 @@
+/*
+ * Menus, HUD, and screens (DESIGN §14).
+ * Three colors. Lime marks what matters now, and lime text sits on off-black only.
+ * Solid panels, firm rules, no gradients, no glows, no transitions, no animations.
+ */
+
+.ace-ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font-family: var(--serif);
+  font-size: 18px;
+  color: var(--paper);
+  font-variant-numeric: lining-nums tabular-nums;
+  user-select: none;
+}
+
+/* Many parts set their own display; the attribute must still win. */
+.ace-ui [hidden] {
+  display: none !important;
+}
+
+.ui-screens {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+/* ───────────── Focus ───────────── */
+
+.ace-ui .nav-item {
+  outline: none;
+  cursor: pointer;
+}
+
+/* A thick lime ring with an ink keyline, so it reads on paper and on ink alike. */
+.ace-ui .nav-item.is-focus {
+  outline: var(--focus) solid var(--lime);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--ink);
+}
+
+/* ───────────── Screens ───────────── */
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 26px 40px 18px;
+  gap: 16px;
+}
+
+.screen--overlay {
+  background: rgb(52 50 49 / 0.86);
+}
+
+.screen__head:empty {
+  display: none;
+}
+
+.screen__title {
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+.screen__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen--center .screen__body,
+.screen--overlay .screen__body {
+  align-items: center;
+  justify-content: center;
+}
+
+.screen__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  border-top: var(--rule) solid var(--paper);
+  padding-top: 12px;
+  min-height: 56px;
+}
+
+.screen--title .screen__foot,
+.screen--loading .screen__foot,
+.screen--overlay .screen__foot {
+  border-top: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+.screen--overlay .screen__foot {
+  justify-content: center;
+}
+
+/* ───────────── Buttons and rows ───────────── */
+
+.btn {
+  font: inherit;
+  font-size: 20px;
+  color: var(--paper);
+  background: var(--ink);
+  border: var(--rule) solid var(--paper);
+  border-radius: 2px;
+  padding: 9px 22px;
+  min-height: 46px;
+  line-height: 1.1;
+  text-align: center;
+}
+
+.btn.is-focus {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: var(--ink);
+}
+
+.btn--big {
+  font-size: 36px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  padding: 6px 20px;
+  min-width: 340px;
+}
+
+.btn--start {
+  font-size: 24px;
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--paper);
+  padding: 12px 34px;
+  min-height: 56px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 8.6em minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  min-height: 44px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+.row__label {
+  color: var(--paper-dim);
+  font-size: 17px;
+}
+
+.row__control {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.row__value {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 19px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row__step {
+  flex: none;
+  width: 28px;
+  text-align: center;
+  font-size: 26px;
+  line-height: 1;
+  color: var(--paper-dim);
+}
+
+.row__note {
+  grid-column: 1 / -1;
+  font-size: 16px;
+  font-style: italic;
+  color: var(--paper-dim);
+  padding-bottom: 2px;
+}
+
+.row__note:empty {
+  display: none;
+}
+
+.row.is-focus .row__value,
+.row.is-focus .row__step {
+  color: var(--lime);
+}
+
+.row.is-disabled {
+  opacity: 0.55;
+}
+
+.row__input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 19px;
+  text-align: center;
+  color: var(--ink);
+  background: var(--paper);
+  border: 0;
+  border-radius: 2px;
+  padding: 4px 8px;
+  outline: var(--focus) solid var(--lime);
+}
+
+.row.is-editing .row__step {
+  visibility: hidden;
+}
+
+.row--slider .row__value--num {
+  flex: none;
+  width: 3.4em;
+  text-align: right;
+}
+
+.segs {
+  flex: 1;
+  display: flex;
+  gap: 3px;
+  margin: 0 6px;
+  height: 16px;
+}
+
+.seg {
+  flex: 1;
+  border: var(--rule) solid var(--paper-dim);
+}
+
+.seg.is-on {
+  background: var(--paper);
+  border-color: var(--paper);
+}
+
+.row.is-focus .seg.is-on {
+  background: var(--lime);
+  border-color: var(--lime);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.actions--row {
+  flex-direction: row;
+  justify-content: flex-end;
+  gap: 14px;
+}
+
+/* ───────────── Hints and glyphs ───────────── */
+
+.hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+.hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.glyph {
+  flex: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.glyph--key {
+  border-radius: 3px;
+  box-shadow: inset 0 -3px 0 var(--paper-dim);
+}
+
+.glyph--face {
+  width: 30px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.glyph--pad {
+  border-radius: 15px;
+}
+
+/* ───────────── Title and main ───────────── */
+
+.title {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 30px;
+  text-align: center;
+}
+
+.title__name {
+  font-size: clamp(64px, 11vw, 150px);
+  font-weight: 400;
+  line-height: 1;
+}
+
+.title__rule {
+  width: 120px;
+  height: 8px;
+  background: var(--lime);
+}
+
+.title__prompt {
+  font-size: 26px;
+  font-style: italic;
+}
+
+.screen--title .screen__body.nav-item.is-focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 22px;
+  height: 100%;
+  padding-left: 6vw;
+}
+
+.main__brand {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.main__name {
+  font-size: 64px;
+  line-height: 1;
+}
+
+.main__rule {
+  width: 96px;
+  height: 6px;
+  background: var(--lime);
+}
+
+.main__list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.main__blurb {
+  font-size: 20px;
+  font-style: italic;
+  color: var(--paper-dim);
+  min-height: 1.4em;
+  padding-left: 20px;
+}
+
+/* ───────────── Settings and controls ───────────── */
+
+.rows--settings {
+  width: min(760px, 100%);
+}
+
+.rows--settings .row {
+  grid-template-columns: 11em minmax(0, 1fr);
+}
+
+.rows--settings .row__note {
+  grid-column: 2;
+  text-align: center;
+}
+
+.screen--settings .actions,
+.screen--controls .actions {
+  align-items: flex-start;
+}
+
+.bindings-wrap {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 32px;
+  align-items: start;
+}
+
+.bindings {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 17px;
+}
+
+.bindings__col-action {
+  width: 34%;
+}
+
+.bindings th,
+.bindings td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ink-soft);
+  vertical-align: top;
+}
+
+.bindings thead th {
+  font-weight: 400;
+  color: var(--paper-dim);
+  border-bottom: var(--rule) solid var(--paper);
+}
+
+.bindings tbody th {
+  font-weight: 400;
+}
+
+/* ───────────── Loading ───────────── */
+
+.loading {
+  width: min(640px, 80vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.loading__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 24px;
+}
+
+.bar {
+  height: 20px;
+  border: var(--rule) solid var(--paper);
+  padding: 3px;
+}
+
+.bar__fill {
+  height: 100%;
+  background: var(--paper);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+/* ───────────── Overlay panels ───────────── */
+
+.panel {
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 2px;
+}
+
+.panel--menu {
+  border: var(--rule) solid var(--paper);
+  padding: 26px 30px;
+  min-width: 380px;
+  max-width: min(720px, 100%);
+}
+
+.panel__title {
+  font-size: 32px;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+.panel__sub {
+  font-size: 18px;
+  color: var(--paper-dim);
+  margin-top: 4px;
+}
+
+.panel--menu .panel__title {
+  margin-bottom: 18px;
+}
+
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.menu-list .btn {
+  text-align: left;
+  font-size: 22px;
+}
+
+.confirm__text {
+  font-size: 20px;
+  margin-bottom: 6px;
+}
+
+.panel--paper {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.panel--paper .btn {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.panel--paper .btn.is-focus {
+  background: var(--lime);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.panel--card {
+  width: min(1240px, 100%);
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel__head {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+}
+
+.panel--paper .panel__sub {
+  color: var(--ink);
+}
+
+.panel__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* ───────────── Scorecard ───────────── */
+
+.card-wrap {
+  width: 100%;
+}
+
+.card {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 18px;
+  color: var(--ink);
+}
+
+.card th,
+.card td {
+  text-align: center;
+  padding: 4px 1px;
+  height: 38px;
+  border-bottom: 1px solid var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.card thead th {
+  font-weight: 700;
+}
+
+.card thead tr:last-child th,
+.card thead tr:last-child td {
+  border-bottom: var(--rule) solid var(--ink);
+}
+
+.card__col-name {
+  width: 150px;
+}
+
+.card__col-sum {
+  width: 54px;
+}
+
+.card .card__name {
+  text-align: left;
+  padding-left: 6px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.card__len td,
+.card__len th {
+  font-size: 16px;
+}
+
+.card .card__sum {
+  font-weight: 700;
+  border-left: 1px solid var(--ink);
+}
+
+.card .is-current {
+  background: var(--lime);
+}
+
+.card__swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  background: var(--pc);
+  outline: 1px solid var(--ink);
+  vertical-align: 0;
+}
+
+.sc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+}
+
+.sc--birdie,
+.sc--eagle {
+  border: var(--rule) solid var(--ink);
+  border-radius: 50%;
+}
+
+.sc--bogey,
+.sc--double {
+  border: var(--rule) solid var(--ink);
+}
+
+/* Doubled shapes: an outer ring with a paper gap. */
+.sc--eagle,
+.sc--double {
+  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink);
+  width: 26px;
+  height: 26px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 16px;
+}
+
+.legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend .sc {
+  font-size: 16px;
+}
+
+/* ───────────── Hole summary ───────────── */
+
+.panel--summary {
+  min-width: 560px;
+}
+
+.summary {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+
+.summary__row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 2.2em 8em 7em;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--ink-soft);
+  font-size: 20px;
+}
+
+.summary__swatch {
+  width: 14px;
+  height: 28px;
+  background: var(--pc);
+}
+
+.summary__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary__strokes {
+  font-size: 28px;
+  text-align: right;
+}
+
+.summary__total {
+  text-align: right;
+}
+
+/* ───────────── Results ───────────── */
+
+.screen--results .screen__body {
+  overflow: auto;
+  /* Room for the focus ring when the body scrolls. */
+  padding: 8px;
+  margin: -8px;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.results__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.results__winner {
+  font-size: 22px;
+  font-style: italic;
+  border-left: 6px solid var(--lime);
+  padding-left: 12px;
+}
+
+.results .panel--card {
+  width: 100%;
+  padding: 8px 14px;
+}
+
+.results .card th,
+.results .card td {
+  height: 30px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.results .screen__title {
+  font-size: 30px;
+}
+
+.stats-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+}
+
+.stats {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 17px;
+  table-layout: fixed;
+}
+
+.stats th,
+.stats td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stats__col-label {
+  width: 36%;
+}
+
+.stats tbody th {
+  text-align: left;
+  font-weight: 400;
+  color: var(--paper-dim);
+}
+
+.stats td {
+  text-align: right;
+}
+
+.stats thead th {
+  font-weight: 400;
+  text-align: right;
+  border-bottom: var(--rule) solid var(--paper);
+}
+
+.stats__player .card__swatch {
+  outline-color: var(--paper);
+}
+
+.stats__none {
+  color: var(--paper-dim);
+  font-style: italic;
+}
+
+/* ───────────── Setup ───────────── */
+
+.setup {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px;
+}
+
+.setup-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: 10px;
+}
+
+.setup .row {
+  grid-template-columns: 6.6em minmax(0, 1fr);
+}
+
+.setup .row--course {
+  grid-template-columns: 4.2em minmax(0, 1fr);
+  border-bottom: var(--rule) solid var(--paper);
+}
+
+.row--course .row__value {
+  font-size: 24px;
+}
+
+.course {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.course__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.course__loc {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.course__blurb {
+  font-size: 16px;
+  font-style: italic;
+}
+
+.course__stats {
+  font-size: 17px;
+}
+
+.course__diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+.course__diff-label {
+  color: var(--paper-dim);
+}
+
+.pips {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.pip {
+  width: 12px;
+  height: 12px;
+  border: var(--rule) solid var(--paper);
+}
+
+.pip.is-on {
+  background: var(--paper);
+}
+
+.course__mapwrap {
+  margin: 0;
+  width: 150px;
+  height: 150px;
+}
+
+.course__map {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: var(--rule) solid var(--paper);
+}
+
+.course__caption {
+  font-size: 16px;
+  color: var(--paper-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ptabs {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ptab {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: var(--rule) solid var(--ink-soft);
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ptab__swatch {
+  flex: none;
+  width: 10px;
+  height: 18px;
+  background: var(--pc);
+}
+
+.ptab__num {
+  flex: none;
+  font-weight: 700;
+}
+
+.ptab__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ptab.is-selected {
+  border-color: var(--paper);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.row--tabs.is-focus .ptab.is-selected {
+  border-color: var(--lime);
+  background: var(--lime);
+}
+
+.setup-col--golfer {
+  border-left: 6px solid var(--pc, var(--paper));
+  padding-left: 18px;
+  gap: 8px;
+}
+
+.golfer__head {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+/* 3:4, the shape of a friend's photo. A square render fills it by losing only its side margins. */
+.golfer__portrait {
+  position: relative;
+  flex: none;
+  width: 96px;
+  height: 128px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.golfer__mono {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 44px;
+}
+
+.golfer__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Heads sit high in a head-and-shoulders shot; when a photo is cropped top and bottom, keep the head. */
+  object-position: 50% 25%;
+}
+
+.golfer__id {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.golfer__name {
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+.golfer__name .tag {
+  vertical-align: 4px;
+}
+
+/* A label, not a color: friends read as friends in any palette. */
+.tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-size: 16px;
+  font-style: normal;
+  line-height: 1.25;
+  vertical-align: 2px;
+  white-space: nowrap;
+}
+
+/* Under the golfer: "‹ Caleb   3 of 12   Mara ›", where each arrow leads. */
+.pick {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  color: var(--paper-dim);
+  padding-bottom: 2px;
+}
+
+.pick__prev,
+.pick__next {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pick__next {
+  justify-content: flex-end;
+}
+
+.pick__side-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick .tag {
+  margin-left: 2px;
+  font-size: 16px;
+  line-height: 1.1;
+  vertical-align: 0;
+}
+
+.pick__arrow {
+  flex: none;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.pick__pos {
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--paper);
+}
+
+.row--golfer.is-focus .pick__pos {
+  color: var(--lime);
+}
+
+.golfer__nick {
+  font-size: 18px;
+  font-style: italic;
+}
+
+.golfer__meta {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.golfer__bio {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.attr {
+  display: grid;
+  grid-template-columns: 6.4em minmax(0, 1fr) 2em;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.attr__track {
+  height: 14px;
+  border: var(--rule) solid var(--paper-dim);
+  padding: 2px;
+}
+
+.attr__fill {
+  display: block;
+  height: 100%;
+  background: var(--paper);
+  transform-origin: left center;
+}
+
+.attr__num {
+  text-align: right;
+  font-size: 17px;
+}
+
+.attr.is-best .attr__fill {
+  background: var(--lime);
+}
+
+/* A star beside the label, so the best attribute does not rest on color. */
+.attr.is-best .attr__label::after {
+  content: " \2605";
+}
+
+.bag__head {
+  font-size: 16px;
+  color: var(--paper-dim);
+  border-bottom: 1px solid var(--ink-soft);
+  padding-bottom: 2px;
+}
+
+.bag {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 16px;
+  min-height: 0;
+}
+
+.bag__item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.bag__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bag__nums {
+  margin-left: auto;
+  color: var(--paper-dim);
+  word-spacing: -1px;
+}
+
+.disc-swatch {
+  flex: none;
+  display: inline-block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--disc, var(--paper));
+  border: 4px solid var(--rim, var(--paper-dim));
+  box-shadow: 0 0 0 1px var(--paper);
+}
+
+.disc-swatch--sm {
+  width: 16px;
+  height: 16px;
+  border-width: 3px;
+}
+
+.hints-slot {
+  flex: none;
+}
+
+.setup__go {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 22px;
+  min-width: 0;
+}
+
+.setup__info {
+  text-align: right;
+  min-width: 0;
+}
+
+.setup__summary {
+  font-size: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn--start {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ptabs--compact .ptab__name {
+  display: none;
+}
+
+.ptabs--compact .ptab {
+  justify-content: center;
+}
+
+.setup__message {
+  font-size: 16px;
+  font-style: italic;
+}
+
+.setup__message:empty {
+  display: none;
+}
+
+/* ───────────── HUD ───────────── */
+
+.hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 16px;
+  gap: 12px;
+}
+
+.hud .panel {
+  padding: 10px 14px;
+}
+
+.hud-row {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.hud-row--top {
+  grid-template-columns: minmax(250px, 300px) minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+.hud-row--bottom {
+  grid-template-columns: minmax(230px, 270px) minmax(0, 1fr) minmax(250px, 290px);
+  align-items: end;
+}
+
+.hud-row--bottom > .hud-disc {
+  grid-column: 1;
+}
+
+.hud-row--bottom > .hud-center {
+  grid-column: 2;
+}
+
+.hud-row--bottom > .hud-shot {
+  grid-column: 3;
+}
+
+.hud-row--top > .hud-hole {
+  grid-column: 1;
+}
+
+.hud-row--top > .hud-standings {
+  grid-column: 2;
+}
+
+.hud-row--top > .hud-tr {
+  grid-column: 3;
+}
+
+.hud-hole__line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hud-hole__num {
+  font-size: 30px;
+  line-height: 1.1;
+}
+
+.hud-hole__meta {
+  font-size: 20px;
+}
+
+.hud-hole__name {
+  font-size: 18px;
+  font-style: italic;
+  color: var(--paper-dim);
+}
+
+.hud-player {
+  margin-top: 10px;
+  padding-left: 10px;
+  border-left: 6px solid var(--pc, var(--lime));
+}
+
+.hud-player__top {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.hud-player__name {
+  font-size: 22px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.hud-player__topar {
+  margin-left: auto;
+  font-size: 30px;
+  line-height: 1;
+}
+
+.hud-player__throw {
+  font-size: 18px;
+}
+
+.hud-standings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--ink);
+  font-size: 18px;
+  white-space: nowrap;
+  border-bottom: 4px solid var(--ink);
+}
+
+.chip__rank {
+  color: var(--paper-dim);
+}
+
+.chip__swatch {
+  align-self: center;
+  width: 10px;
+  height: 16px;
+  background: var(--pc);
+}
+
+.chip__score {
+  font-size: 20px;
+}
+
+.chip__thru {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+/* Four players fit one row: everyone is on the same hole, so "thru" says little. */
+.hud-standings:has(> :nth-child(4)) .chip {
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.hud-standings:has(> :nth-child(4)) .chip__thru {
+  display: none;
+}
+
+/* The active player: a lime underline and their name in lime, on ink. */
+.chip.is-active {
+  border-bottom-color: var(--lime);
+}
+
+.chip.is-active .chip__name {
+  color: var(--lime);
+}
+
+.hud-tr {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.hud-wind {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 210px;
+}
+
+.wind-arrow {
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  color: var(--paper);
+}
+
+.wind-arrow.is-calm {
+  opacity: 0.35;
+}
+
+.hud-wind__text {
+  display: flex;
+  flex-direction: column;
+}
+
+.hud-wind__speed {
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.hud-wind__dir {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.hud-map {
+  padding: 6px;
+}
+
+.hud-map__canvas {
+  display: block;
+  width: 198px;
+  height: 236px;
+}
+
+.hud-disc__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hud-disc__name {
+  font-size: 26px;
+  line-height: 1.1;
+}
+
+.hud-disc__class {
+  font-size: 16px;
+  color: var(--paper-dim);
+  margin: 2px 0 8px;
+}
+
+.flight-nums {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: var(--rule) solid var(--paper);
+}
+
+.flight-nums__cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px 0;
+}
+
+.flight-nums__cell + .flight-nums__cell {
+  border-left: 1px solid var(--paper);
+}
+
+.flight-nums__v {
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.flight-nums__k {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.hud-disc__count {
+  font-size: 16px;
+  color: var(--paper-dim);
+  margin-top: 6px;
+}
+
+.hud-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-lie {
+  text-align: center;
+  max-width: 600px;
+}
+
+.hud-lie__line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 16px;
+  font-size: 21px;
+}
+
+.hud-lie__surface {
+  font-weight: 700;
+}
+
+.hud-lie__pred,
+.hud-lie__make {
+  font-size: 20px;
+}
+
+.hud-lie__make {
+  font-weight: 700;
+}
+
+.hud-lie__caddie {
+  font-size: 18px;
+  font-style: italic;
+  color: var(--paper-dim);
+  margin-top: 2px;
+}
+
+.hud-meter {
+  width: 100%;
+  max-width: 620px;
+}
+
+.hud-meter__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.hud-meter__label {
+  font-size: 18px;
+  color: var(--paper-dim);
+}
+
+.hud-meter__label.is-result {
+  font-size: 24px;
+  color: var(--paper);
+}
+
+.hud-meter__label.is-good {
+  color: var(--lime);
+}
+
+.hud-meter__power {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.hud-meter__canvas {
+  display: block;
+  width: 100%;
+  height: 96px;
+}
+
+.hud-flight {
+  display: flex;
+  gap: 30px;
+}
+
+.ro {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.hud-flight .ro {
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+}
+
+.ro__label {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.ro__value {
+  font-size: 20px;
+  white-space: nowrap;
+}
+
+.hud-flight .ro__value {
+  font-size: 30px;
+}
+
+.ro-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hud-hints {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ink-soft);
+}
+
+.hud.is-flight .hud-hints {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hud-hints .hint {
+  min-width: 0;
+}
+
+.hud-hints .hint {
+  white-space: normal;
+  line-height: 1.15;
+}
+
+/* ───────────── Hole card and callouts ───────────── */
+
+/* The hole card owns the screen during the intro; the HUD has nothing to say yet. */
+.ace-ui.has-holecard .hud {
+  visibility: hidden;
+}
+
+.holecard {
+  position: absolute;
+  left: 40px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: min(540px, 46vw);
+  padding: 26px 34px;
+  background: var(--ink);
+  border-left: 8px solid var(--lime);
+  pointer-events: none;
+}
+
+.holecard__course {
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--paper-dim);
+}
+
+.holecard__num {
+  font-size: 64px;
+  line-height: 1.05;
+}
+
+.holecard__name {
+  font-size: 30px;
+  font-style: italic;
+}
+
+.holecard__rule {
+  width: 72px;
+  height: 5px;
+  background: var(--lime);
+  margin: 14px 0 10px;
+}
+
+.holecard__meta {
+  font-size: 24px;
+}
+
+.holecard__tip {
+  font-size: 20px;
+  margin-top: 10px;
+}
+
+.callouts {
+  position: absolute;
+  left: 50%;
+  top: 24%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.callout {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 24px 10px 14px;
+  font-size: 30px;
+  line-height: 1.1;
+  background: var(--ink);
+  color: var(--paper);
+  white-space: nowrap;
+}
+
+.callout__mark {
+  flex: none;
+  width: 10px;
+  height: 30px;
+  background: var(--paper);
+}
+
+.callout--good .callout__mark {
+  background: var(--lime);
+}
+
+.callout--neutral .callout__mark {
+  width: 4px;
+}
+
+/* Bad news inverts the panel and squares the mark. */
+.callout--bad {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.callout--bad .callout__mark {
+  width: 22px;
+  height: 22px;
+  background: var(--ink);
+}
+
+.callout--epic {
+  font-size: 46px;
+  background: var(--lime);
+  color: var(--ink);
+  padding: 14px 32px 14px 18px;
+}
+
+.callout--epic .callout__mark {
+  height: 44px;
+  background: var(--ink);
+}
+
+/* ───────────── Window sizes ───────────── */
+
+/* Big screens get the same layout, larger, so nothing turns small and lonely on a TV. */
+@media (min-width: 1500px) and (min-height: 860px) {
+  .ace-ui {
+    zoom: 1.2;
+  }
+}
+
+@media (min-width: 1800px) and (min-height: 1000px) {
+  .ace-ui {
+    zoom: 1.4;
+  }
+}
+
+@media (max-width: 1150px) {
+  .screen {
+    padding: 20px 24px 14px;
+  }
+
+  .setup {
+    gap: 20px;
+  }
+
+  .row {
+    grid-template-columns: 6.8em minmax(0, 1fr);
+  }
+
+
+  .row__value {
+    font-size: 18px;
+  }
+
+  .card__col-name {
+    width: 104px;
+  }
+
+  .card__col-sum {
+    width: 52px;
+  }
+
+  .card {
+    font-size: 17px;
+  }
+
+  .sc {
+    width: 26px;
+    height: 26px;
+  }
+
+  .sc--eagle,
+  .sc--double {
+    width: 22px;
+    height: 22px;
+  }
+
+  .hud-row--top {
+    grid-template-columns: minmax(230px, 270px) minmax(0, 1fr) auto;
+  }
+
+  .hud-row--bottom {
+    grid-template-columns: minmax(210px, 240px) minmax(0, 1fr) minmax(230px, 260px);
+  }
+
+  /* Names only; the numbers come back with room for them. */
+  .bag__nums {
+    display: none;
+  }
+
+  .setup .row {
+    grid-template-columns: 5.2em minmax(0, 1fr);
+    padding: 3px 4px;
+  }
+
+  .setup .row__step {
+    width: 22px;
+  }
+
+  .setup .row__value {
+    font-size: 17px;
+  }
+
+  .setup .row--course {
+    grid-template-columns: 3.8em minmax(0, 1fr);
+  }
+
+  .setup .row--course .row__value {
+    font-size: 20px;
+  }
+
+  .setup__summary {
+    display: none;
+  }
+
+  .bindings {
+    font-size: 16px;
+  }
+
+  .bindings th,
+  .bindings td {
+    padding: 4px 6px;
+  }
+
+  .stats {
+    font-size: 16px;
+  }
+
+  .stats__col-label {
+    width: 32%;
+  }
+
+  /* The swatch becomes a bar over the name, so four names fit their columns whole. */
+  .stats__player .card__swatch {
+    display: block;
+    width: auto;
+    height: 4px;
+    margin: 0 0 3px;
+  }
+
+  .ptab__name {
+    display: none;
+  }
+
+  .ptab {
+    justify-content: center;
+  }
+
+  /* No room for both neighbors: keep the count and who comes next, tag and all. */
+  .pick {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .pick__prev {
+    display: none;
+  }
+}
+
+@media (max-height: 760px) {
+  .row {
+    min-height: 40px;
+  }
+
+  .rows--settings .row__note {
+    display: none;
+  }
+
+  .golfer__bio {
+    display: none;
+  }
+
+  .hud-map__canvas {
+    width: 168px;
+    height: 190px;
+  }
+
+  .holecard__num {
+    font-size: 54px;
+  }
+
+  .card th,
+  .card td {
+    height: 34px;
+  }
+}
+
+@media (max-height: 680px) {
+  .screen {
+    gap: 10px;
+  }
+
+  .row {
+    min-height: 36px;
+  }
+
+  .row__note {
+    font-size: 16px;
+  }
+
+  .golfer__portrait {
+    width: 72px;
+    height: 96px;
+  }
+
+  .course {
+    grid-template-columns: 120px minmax(0, 1fr);
+  }
+
+  .setup .row__note {
+    display: none;
+  }
+
+  .course__mapwrap {
+    width: 120px;
+    height: 120px;
+  }
+
+  .main__name {
+    font-size: 52px;
+  }
+
+  .btn--big {
+    font-size: 30px;
+  }
+
+  .hud-map__canvas {
+    width: 150px;
+    height: 160px;
+  }
+
+  .results .card th,
+  .results .card td {
+    height: 26px;
+  }
+
+  .results {
+    gap: 8px;
+  }
+
+  .results .screen__title {
+    font-size: 26px;
+  }
+
+  .results .actions {
+    margin-top: 4px;
+  }
+
+  .stats th,
+  .stats td {
+    padding: 1px 6px;
+  }
+
+  .bindings th,
+  .bindings td {
+    padding: 3px 6px;
+  }
+}

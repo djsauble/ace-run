@@ -1,0 +1,170 @@
+import type { GolferAttributes, GolferDef } from '../core/types';
+import { publicUrl } from '../core/url';
+
+/**
+ * Real people, added from photos the owner shared. First names only. Nickname and hometown stay
+ * blank and the bio stays neutral, so nothing here is made up about anyone.
+ *
+ * Each face was cut with tools/golfer-face.swift into public/golfers/<id>/ (face.jpg, face.json,
+ * portrait.jpg). The landmarks and jaw contour below are copied from face.json. Points marked "set by
+ * hand" were read off the source photo where Vision missed, and passed back in as overrides; the
+ * tool's --overlay draws every point for checking.
+ *
+ * Colors are read off each photo and corrected for its light. The renderer tints the face photo to
+ * skinTone, so skinTone is the one number that sets face, neck, and body alike.
+ *
+ * Nobody has said how these four play yet. Every attribute is 75 (the 450 budget), everyone throws
+ * right-handed backhand, and everyone carries the same all-round bag. The owner will tune them.
+ */
+
+const EVEN: GolferAttributes = { power: 75, accuracy: 75, control: 75, putting: 75, forehand: 75, scramble: 75 };
+
+/** Two putters, two mids, three fairways (straight, flippy, and stout), and three drivers from glidey to overstable. */
+const ALL_ROUND_BAG = ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'switchback', 'talon', 'halcyon', 'tempest', 'javelin'];
+
+const BIO = 'Added from a photo. Even ratings for now, until a real round says otherwise.';
+
+/**
+ * Whether the photos ship. A build with VITE_FRIEND_PHOTOS=0 drops each friend's face crop and
+ * portrait: heads get painted features, menus render a portrait, and the page never requests a
+ * photo (vite.config.ts also leaves the files out of the build). Unset, or under Node with no
+ * import.meta.env, keeps them.
+ */
+export const FRIEND_PHOTOS = import.meta.env?.VITE_FRIEND_PHOTOS !== '0';
+
+function friend(id: string, name: string, appearance: GolferDef['appearance']): GolferDef {
+  const def: GolferDef = {
+    id,
+    name,
+    nickname: '',
+    hometown: '',
+    bio: BIO,
+    handedness: 'right',
+    preferredStyle: 'backhand',
+    attributes: { ...EVEN },
+    appearance,
+    bag: [...ALL_ROUND_BAG],
+    putterId: 'anchor',
+    custom: true,
+    portrait: publicUrl(`golfers/${id}/portrait.jpg`),
+  };
+  if (FRIEND_PHOTOS) return def;
+  const { face: _face, ...painted } = appearance;
+  const { portrait: _portrait, ...rest } = def;
+  return { ...rest, appearance: painted };
+}
+
+export const FRIENDS: GolferDef[] = [
+  // Backlit: his whole front is in shade and lit by blue sky, so the raw photo reads dark and cool.
+  // Mouth and chin set by hand.
+  friend('marcus', 'Marcus', {
+    heightM: 1.86, build: 0.18, muscle: 0.4, shoulders: 0.45, hips: 0.4, chest: 0.2, frame: 'masc',
+    skinTone: '#E2B9A2',
+    // Light brown: only the sideburns, nape, brows, and beard show.
+    hair: { style: 'short', color: '#5C4430' },
+    // A short beard on the chin, and a thin strap along the jaw.
+    facialHair: { style: 'chinStrap', color: '#8A6A4C', length: 0.3 },
+    eyebrowColor: '#5E4832',
+    eyeColor: '#56685F',
+    headwear: { style: 'flatCap', color: '#4B525E', accent: '#424852' },
+    eyewear: { style: 'glasses', color: '#1E1E20', frame: 'halfRim' },
+    // Teal plaid button-up, open at the collar over a navy tee.
+    top: { style: 'buttonUp', color: '#167271', accent: '#C8D2CC', pattern: 'plaid', patternColor: '#0D4446', under: '#1D2A5C' },
+    bottom: { style: 'pants', color: '#C6BEAA' },
+    shoes: { style: 'runner', color: '#B9BBC1', accent: '#E2E3E6', sole: '#C3393F' },
+    face: {
+      url: publicUrl('golfers/marcus/face.jpg'),
+      leftEye: [0.4074, 0.365],
+      rightEye: [0.6108, 0.365],
+      mouth: [0.5054, 0.6155],
+      chin: [0.5041, 0.8282],
+      contour: [
+        [0.7587, 0.3751], [0.7597, 0.4448], [0.7561, 0.5154], [0.7468, 0.5857], [0.7259, 0.6534], [0.6877, 0.7120],
+        [0.6354, 0.7591], [0.5731, 0.7917], [0.5036, 0.8022], [0.4386, 0.7871], [0.3838, 0.7500], [0.3383, 0.7006],
+        [0.3065, 0.6407], [0.2901, 0.5751], [0.2827, 0.5081], [0.2798, 0.4412], [0.2828, 0.3753],
+      ],
+    },
+  }),
+  // Dim, warm light. Head turned about 37 degrees. Far eye, mouth, and chin set by hand.
+  friend('nathan', 'Nathan', {
+    heightM: 1.83, build: 0.08, muscle: 0.4, shoulders: 0.42, hips: 0.35, chest: 0.2, frame: 'masc',
+    skinTone: '#D2A585',
+    hair: { style: 'short', color: '#2A1C14' },
+    facialHair: { style: 'none', color: '#2C1D14' },
+    eyebrowColor: '#2E1E14',
+    eyeColor: '#3B2618',
+    headwear: { style: 'fedora', color: '#161616', accent: '#262626' },
+    eyewear: { style: 'none', color: '#000000' },
+    // Black button-up with a faint pinstripe, open at the collar over a white V-neck.
+    top: { style: 'buttonUp', color: '#19191B', accent: '#2C2C2E', pattern: 'stripe', patternColor: '#2C2C30', under: '#ECEAE4' },
+    bottom: { style: 'pants', color: '#1C1D21' },
+    shoes: { style: 'canvas', color: '#1C1C1E', accent: '#2C2C2E', sole: '#F0EEE8' },
+    face: {
+      url: publicUrl('golfers/nathan/face.jpg'),
+      leftEye: [0.402, 0.3572],
+      rightEye: [0.617, 0.3572],
+      mouth: [0.5131, 0.6469],
+      chin: [0.4961, 0.8148],
+      contour: [
+        [0.7014, 0.3579], [0.6934, 0.4218], [0.6775, 0.4855], [0.6548, 0.5461], [0.6305, 0.6049], [0.6032, 0.6613],
+        [0.5746, 0.7182], [0.5416, 0.7714], [0.4865, 0.8002], [0.4029, 0.7920], [0.3288, 0.7537], [0.2638, 0.7005],
+        [0.2098, 0.6364], [0.1719, 0.5618], [0.1529, 0.4801], [0.1438, 0.3970], [0.1398, 0.3168],
+      ],
+    },
+  }),
+  // Overcast light. Small face, hood up over a beanie. Chin set by hand.
+  friend('caleb', 'Caleb', {
+    heightM: 1.76, build: 0.45, muscle: 0.45, shoulders: 0.55, hips: 0.5, chest: 0.2, frame: 'masc',
+    skinTone: '#E0B49C',
+    hair: { style: 'short', color: '#5E4230' },
+    facialHair: { style: 'none', color: '#5E4230' },
+    eyebrowColor: '#5A3B2B',
+    eyeColor: '#4A3122',
+    headwear: { style: 'beanie', color: '#141416', accent: '#1E1E22' },
+    eyewear: { style: 'none', color: '#000000' },
+    // Olive fleece with the hood up, lightened for the underexposed overcast shot.
+    top: { style: 'hoodie', color: '#585541', accent: '#3A382C', hoodUp: true },
+    bottom: { style: 'pants', color: '#1C1B21' },
+    shoes: { color: '#2E2A27', accent: '#4F463E' },
+    face: {
+      url: publicUrl('golfers/caleb/face.jpg'),
+      leftEye: [0.3786, 0.376],
+      rightEye: [0.5981, 0.376],
+      mouth: [0.5244, 0.6008],
+      chin: [0.5326, 0.8243],
+      contour: [
+        [0.6721, 0.3849], [0.6837, 0.4422], [0.6870, 0.5012], [0.6834, 0.5611], [0.6774, 0.6210], [0.6616, 0.6790],
+        [0.6334, 0.7305], [0.5937, 0.7714], [0.5384, 0.7906], [0.4614, 0.7893], [0.3865, 0.7711], [0.3170, 0.7381],
+        [0.2582, 0.6894], [0.2183, 0.6248], [0.1970, 0.5514], [0.1834, 0.4757], [0.1762, 0.4006],
+      ],
+    },
+  }),
+  // Hat shade with a warm bounce off the underbrim. Eyes, mouth, and chin (under the beard) set by hand.
+  friend('daniel', 'Daniel', {
+    heightM: 1.74, build: 0.25, muscle: 0.55, shoulders: 0.5, hips: 0.45, chest: 0.2, frame: 'masc',
+    skinTone: '#D6A889',
+    hair: { style: 'short', color: '#3A2919' },
+    // Full and dark, about 4 cm long.
+    facialHair: { style: 'beard', color: '#4A3526', length: 0.55 },
+    eyebrowColor: '#3A2716',
+    eyeColor: '#4B3424',
+    // Tan sun hat with a woven band, a peach underside, a neck flap, and a chin cord.
+    headwear: { style: 'sunHat', color: '#A99F86', accent: '#857B66', under: '#E3AE82' },
+    eyewear: { style: 'glasses', color: '#2A2420', frame: 'thin' },
+    top: { style: 'longSleeve', color: '#8A8C86', accent: '#7A7C76' },
+    bottom: { style: 'shorts', color: '#2550B8' },
+    shoes: { style: 'trail', color: '#45484D', accent: '#3A4A8A', sole: '#C8924C' },
+    face: {
+      url: publicUrl('golfers/daniel/face.jpg'),
+      leftEye: [0.3688, 0.3344],
+      rightEye: [0.6131, 0.3344],
+      mouth: [0.4983, 0.6064],
+      chin: [0.5079, 0.8238],
+      contour: [
+        [0.7166, 0.3310], [0.7214, 0.3996], [0.7214, 0.4688], [0.7127, 0.5373], [0.6929, 0.6044], [0.6607, 0.6662],
+        [0.6217, 0.7242], [0.5753, 0.7751], [0.5104, 0.7998], [0.4304, 0.7863], [0.3593, 0.7475], [0.2949, 0.6979],
+        [0.2396, 0.6383], [0.2024, 0.5664], [0.1850, 0.4882], [0.1764, 0.4078], [0.1714, 0.3294],
+      ],
+    },
+  }),
+];

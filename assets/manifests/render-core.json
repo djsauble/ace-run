@@ -1,0 +1,47 @@
+{
+  "owner": "render-core",
+  "assets": [
+    {
+      "id": "qwantani_noon_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/clear_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/clear_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    },
+    {
+      "id": "kloofendal_48d_partly_cloudy_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/partly_cloudy_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/partly_cloudy_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    },
+    {
+      "id": "quarry_01_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/golden_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/golden_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    },
+    {
+      "id": "kloofendal_overcast_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/overcast_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/overcast_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    },
+    {
+      "id": "kloofendal_28d_misty_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/misty_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/misty_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    },
+    {
+      "id": "syferfontein_18d_clear_puresky",
+      "files": [
+        { "map": "hdri", "res": "1k", "format": "hdr", "out": "sky/morning_1k.hdr" },
+        { "map": "tonemapped", "out": "sky/morning_4k.jpg", "size": "4096x2048", "quality": 75 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+/**
+ * Putting numbers (DESIGN §6 and §8). Read by physics/throwModel and physics/putt.
+ * put = attrBase − attrSlope × putting, and f(t), E, and N, are shared with throwTuning.
+ */
+export interface PuttTuning {
+  /** Putts ignore vDrive and top out here (m/s). */
+  maxSpeed: number;
+  /** Spin ratio for putts, before the seeded spread in throwTuning.spinSpread. */
+  spinRatio: number;
+  /** Heading error (deg): E × put × headingTimingDeg × f(swing.timing) × −spinSign, plus N × put × gauss × headingNoiseDeg. */
+  headingTimingDeg: number;
+  headingNoiseDeg: number;
+  /** Hyzer, launch, and nose spreads (deg): N × put × gauss × these. Putts take no timing term on these. */
+  hyzerNoiseDeg: number;
+  launchNoiseDeg: number;
+  noseNoiseDeg: number;
+  /** Speed spread (fraction): N × put × gauss × this. */
+  speedNoise: number;
+  /** Off-axis wobble on a putt is small (rad/s per unit of |timing|). */
+  wobblePerTiming: number;
+  /** Monte Carlo samples for makeChance. Small, because the caddie calls this often. */
+  makeChanceSamples: number;
+  /**
+   * The human behind makeChance: one sigma of the release press (ms) and of the power press
+   * (fraction of full power). The casual bot persona's numbers.
+   */
+  chanceTimingSdMs: number;
+  chancePowerSd: number;
+  /** Where solvePutt aims: height above the basket ground point (m), the heart of the chains. */
+  aimHeightM: number;
+  /**
+   * Loft above the line of sight to the target (deg): loftBaseDeg + loftPerM × distance. More loft
+   * is a softer, slower putt that arrives steeper. The solver adds loft when a putt needs more than
+   * full power and takes it away below zero power.
+   */
+  loftBaseDeg: number;
+  loftPerM: number;
+  /** Loft taken off per m/s of headwind along the putt (deg); a tailwind adds it. */
+  loftPerHeadwind: number;
+  loftMinDeg: number;
+  loftMaxDeg: number;
+  /** A solved putt slower than this at the basket (m/s) is flattened by firmStepDeg and solved again. */
+  minArriveSpeed: number;
+  firmStepDeg: number;
+}
+
+export const puttTuning: PuttTuning = {
+  maxSpeed: 16,
+  spinRatio: 0.42,
+  headingTimingDeg: 2.6,
+  headingNoiseDeg: 0.75,
+  hyzerNoiseDeg: 1.5,
+  launchNoiseDeg: 0.6,
+  noseNoiseDeg: 0.5,
+  speedNoise: 0.02,
+  wobblePerTiming: 1,
+  makeChanceSamples: 48,
+  chanceTimingSdMs: 45,
+  chancePowerSd: 0.045,
+  aimHeightM: 1.12,
+  loftBaseDeg: 9,
+  loftPerM: 0.25,
+  loftPerHeadwind: 1.2,
+  loftMinDeg: 3,
+  loftMaxDeg: 35,
+  minArriveSpeed: 5.5,
+  firmStepDeg: 3,
+};

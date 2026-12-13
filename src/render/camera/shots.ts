@@ -1,0 +1,346 @@
+/**
+ * Wanted camera poses, one function per shot kind (DESIGN §13). Each is a function of the shot,
+ * the hole, and a little state the director keeps, never of the frame rate.
+ */
+import { Vector3 } from 'three';
+import { degToRad, dirToHeading, headingToDir } from '../../core/math';
+import type { CameraShot, HoleWorld, Vec3 } from '../../core/types';
+import { smootherstep } from './blend';
+import { CAM } from './config';
+import { surfaceY } from './constrain';
+import { discAt, flightPlan, sampleAt, type FlightPlan } from './flightPlan';
+import { railPoint, type HolePlan } from './holePlan';
+
+export interface Pose {
+  pos: Vector3;
+  look: Vector3;
+  /** Vertical field of view (deg). */
+  fov: number;
+  /** Which way is up on screen when the camera looks straight down. */
+  heading: number;
+  /** What the shot is about; constraints keep it in sight. Null for scenic shots. */
+  subject: Vector3 | null;
+  hasSubject: boolean;
+}
+
+export function makePose(): Pose {
+  return { pos: new Vector3(), look: new Vector3(), fov: 50, heading: 0, subject: new Vector3(), hasSubject: false };
+}
+
+export function copyPose(src: Pose, dst: Pose): Pose {
+  dst.pos.copy(src.pos);
+  dst.look.copy(src.look);
+  dst.fov = src.fov;
+  dst.heading = src.heading;
+  dst.hasSubject = src.hasSubject;
+  if (src.subject && dst.subject) dst.subject.copy(src.subject);
+  return dst;
+}
+
+/** State the director keeps between frames for shots that need it. */
+export interface ShotState {
+  world: HoleWorld | null;
+  plan: HolePlan | null;
+  aspect: number;
+  /** +1 puts aim cameras right of the line (right-handed backhand), -1 left. */
+  aimSide: number;
+  /** Smoothed aim look distance and free-look angles. */
+  aimLookDist: number;
+  lookYaw: number;
+  lookPitch: number;
+  /** Orbit start bearing and time in the orbit. */
+  orbitAngle0: number;
+  orbitTime: number;
+}
+
+const v1 = new Vector3();
+const v2 = new Vector3();
+const p3 = { x: 0, y: 0, z: 0 };
+const p4 = { x: 0, y: 0, z: 0 };
+const arr = new Float32Array(4);
+
+function groundAt(world: HoleWorld | null, x: number, z: number, fallback: number): number {
+  return world ? surfaceY(world, x, z) : fallback;
+}
+
+/** Forward unit vector for a heading and a pitch (rad). */
+function forward(h: number, pitch: number, out: Vector3): Vector3 {
+  const c = Math.cos(pitch);
+  return out.set(Math.sin(h) * c, Math.sin(pitch), -Math.cos(h) * c);
+}
+
+export interface AimArgs {
+  lie: Vec3;
+  heading: number;
+  putt: boolean;
+  /** Aim distance down the line (m). */
+  lookDist: number;
+  yaw: number;
+  pitch: number;
+}
+
+/** Behind the lie on the aim line; the putt version sits lower and closer, aimed at the chains. */
+export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
+  const world = st.world;
+  const dir = headingToDir(a.heading, p3);
+  const rx = -dir.z;
+  const rz = dir.x;
+  const C = a.putt ? CAM.putt : CAM.aim;
+  const side = C.side * st.aimSide;
+  const x = a.lie.x - dir.x * C.back + rx * side;
+  const z = a.lie.z - dir.z * C.back + rz * side;
+  const gBehind = groundAt(world, x, z, a.lie.y);
+  out.pos.set(x, Math.max(a.lie.y + C.up, gBehind + C.up * 0.7), z);
+
+  let pitch: number;
+  let dist: number;
+  if (a.putt) {
+    const b = world?.basket;
+    const bd = b ? Math.hypot(b.x - a.lie.x, b.z - a.lie.z) : 10;
+    dist = Math.min(CAM.putt.maxDist, Math.max(CAM.putt.minDist, bd));
+    const ty = (b ? b.y : a.lie.y) + CAM.putt.chainsY;
+    const run = dist + C.back;
+    pitch = Math.atan2(ty - out.pos.y, run);
+    dist = run;
+  } else {
+    dist = a.lookDist;
+    const lx = a.lie.x + dir.x * dist;
+    const lz = a.lie.z + dir.z * dist;
+    const rise = groundAt(world, lx, lz, a.lie.y) - a.lie.y;
+    pitch = degToRad(CAM.aim.pitch) + Math.atan2(rise, dist) * CAM.aim.terrainFollow;
+    pitch = Math.min(degToRad(CAM.aim.pitchMax), Math.max(degToRad(CAM.aim.pitchMin), pitch));
+    // Looking down a steep drop must not lift the golfer's head above the middle of the frame.
+    const headBelow = Math.atan2(out.pos.y - (a.lie.y + CAM.aim.headY), C.back);
+    pitch = Math.max(pitch, -headBelow + degToRad(CAM.aim.headMarginDeg));
+    dist += C.back;
+  }
+  pitch = Math.max(-1.3, Math.min(1.2, pitch + a.pitch));
+  forward(a.heading + a.yaw, pitch, v1);
+  out.look.copy(out.pos).addScaledVector(v1, dist);
+  out.fov = C.fov;
+  out.heading = a.heading + a.yaw;
+  out.hasSubject = true;
+  out.subject!.set(a.lie.x, a.lie.y + 1.3, a.lie.z);
+  return out;
+}
+
+/** High over the landing, looking down the aim line. */
+export function targetPose(st: ShotState, shot: Extract<CameraShot, { kind: 'target' }>, out: Pose): Pose {
+  const T = CAM.target;
+  const dir = headingToDir(shot.heading, p3);
+  const L = shot.landing;
+  const g = groundAt(st.world, L.x, L.z, L.y);
+  out.pos.set(L.x - dir.x * T.back, g + T.up, L.z - dir.z * T.back);
+  const ax = L.x + dir.x * T.ahead;
+  const az = L.z + dir.z * T.ahead;
+  out.look.set(ax, groundAt(st.world, ax, az, L.y), az);
+  out.fov = T.fov;
+  out.heading = shot.heading;
+  // The landing is the subject, so the camera slides down the sight line out of any crowns.
+  out.hasSubject = true;
+  out.subject!.set(L.x, g + 0.5, L.z);
+  return out;
+}
+
+/** Straight down, the whole hole in frame, play running up the screen. */
+export function mapPose(st: ShotState, out: Pose): Pose {
+  const plan = st.plan;
+  if (!plan) {
+    out.pos.set(0, 300, 0);
+    out.look.set(0, 0, 0);
+    out.fov = CAM.map.fov;
+    out.heading = 0;
+    out.hasSubject = false;
+    return out;
+  }
+  const tanH = Math.tan(degToRad(CAM.map.fov) / 2);
+  const aspect = st.aspect > 0 ? st.aspect : 16 / 9;
+  const h = Math.max(plan.mapHalfAlong / tanH, plan.mapHalfSide / (tanH * aspect)) * CAM.map.frame;
+  const c = plan.mapCenter;
+  const g = groundAt(st.world, c.x, c.z, 0);
+  out.pos.set(c.x, Math.max(plan.mapTopY, g) + h, c.z);
+  out.look.set(c.x, g, c.z);
+  out.fov = CAM.map.fov;
+  out.heading = plan.mapHeading;
+  out.hasSubject = false;
+  return out;
+}
+
+/** From near the basket, pull back down the fairway to behind the tee, looking toward the basket. */
+export function flyoverPose(st: ShotState, progress: number, out: Pose): Pose {
+  const plan = st.plan;
+  const world = st.world;
+  if (!plan || !world) return mapPose(st, out);
+  const F = CAM.flyover;
+  const p = Math.min(1, Math.max(0, progress));
+  // Eased so it starts and settles gently, with most travel mid-sweep.
+  const u = smootherstep(p);
+  const L = plan.length;
+  const s0 = Math.max(L * 0.5, L - F.startBefore);
+  const s1 = -CAM.aim.back;
+  const s = s0 + (s1 - s0) * u;
+  const rail = railPoint(plan, s, p3);
+  const tee = world.tees.pro;
+  const bump = Math.pow(Math.sin(Math.PI * u), 1.2);
+  // Rail height, eased in the second half into the aim camera's height at the tee.
+  const railY = rail.y + F.startUp + F.midUp * bump;
+  const endY = tee.y + CAM.aim.up + F.midUp * bump;
+  const y = railY + (endY - railY) * smootherstep((u - 0.5) / 0.5);
+  out.pos.set(rail.x, y, rail.z);
+
+  const ahead = F.lookStart + (F.lookEnd - F.lookStart) * u;
+  const sl = Math.min(L, s + ahead);
+  const lp = railPoint(plan, sl, p4);
+  const atBasket = sl >= L - 0.01;
+  const ly = (atBasket ? world.basket.y + 0.9 : groundAt(world, lp.x, lp.z, lp.y) + 1.5);
+  out.look.set(lp.x, ly, lp.z);
+  // Near the end, settle onto the aim view from the tee.
+  const settle = smootherstep((u - 0.8) / 0.2);
+  if (settle > 0) {
+    const d = headingToDir(tee.heading, p3);
+    const pitch = degToRad(CAM.aim.pitch);
+    const dist = CAM.aim.lookDist + CAM.aim.back;
+    v2.set(tee.x - d.x * CAM.aim.back, tee.y + CAM.aim.up, tee.z - d.z * CAM.aim.back);
+    forward(tee.heading, pitch, v1);
+    v1.multiplyScalar(dist).add(v2);
+    out.look.lerp(v1, settle);
+  }
+  out.fov = F.fovStart + (F.fovMid - F.fovStart) * bump;
+  out.fov += (CAM.aim.fov - out.fov) * settle;
+  out.heading = dirToHeading(out.look.x - out.pos.x, out.look.z - out.pos.z);
+  out.hasSubject = false;
+  return out;
+}
+
+export function holdPose(shot: Extract<CameraShot, { kind: 'hold' }>, out: Pose): Pose {
+  const d = headingToDir(shot.heading, p3);
+  const t = shot.target;
+  out.pos.set(t.x - d.x * shot.distance, t.y + shot.height, t.z - d.z * shot.distance);
+  out.look.set(t.x, t.y, t.z);
+  out.fov = CAM.hold.fov;
+  out.heading = shot.heading;
+  out.hasSubject = true;
+  out.subject!.set(t.x, t.y, t.z);
+  return out;
+}
+
+export function orbitPose(st: ShotState, shot: Extract<CameraShot, { kind: 'orbit' }>, out: Pose): Pose {
+  const h = st.orbitAngle0 + shot.speed * st.orbitTime;
+  const d = headingToDir(h, p3);
+  const t = shot.target;
+  out.pos.set(t.x - d.x * shot.distance, t.y + shot.height, t.z - d.z * shot.distance);
+  out.look.set(t.x, t.y, t.z);
+  out.fov = CAM.orbit.fov;
+  out.heading = h;
+  out.hasSubject = true;
+  out.subject!.set(t.x, t.y, t.z);
+  return out;
+}
+
+const chase = makePose();
+const land = makePose();
+const disc = new Vector3();
+
+/**
+ * Hold behind the release, ease into a chase behind the disc looking along its travel, then swing
+ * to a side-on view near the ground for the landing. Putts stay behind the golfer on the basket.
+ */
+export function flightPose(st: ShotState, shot: Extract<CameraShot, { kind: 'flight' }>, out: Pose): Pose {
+  const F = CAM.flight;
+  const plan = flightPlan(shot.result, st.world);
+  const t = Math.max(0, Math.min(plan.totalTime, shot.t));
+  const lieG = { x: plan.release.x, y: plan.releaseGround, z: plan.release.z };
+  discAt(plan, t, disc);
+
+  if (shot.putt) {
+    aimPose(st, { lie: lieG, heading: plan.releaseHeading, putt: true, lookDist: 0, yaw: 0, pitch: 0 }, out);
+    const dir = headingToDir(plan.releaseHeading, p3);
+    const bd = st.world ? Math.hypot(st.world.basket.x - lieG.x, st.world.basket.z - lieG.z) : 10;
+    const push = Math.min(F.puttPush, 0.08 * bd) * smootherstep(t / 1.5);
+    out.pos.x += dir.x * push;
+    out.pos.z += dir.z * push;
+    sampleAt(plan.look, 3, plan, t, arr);
+    v1.set(arr[0], arr[1], arr[2]);
+    out.look.lerp(v1, 0.3);
+    out.fov = CAM.putt.fov + (F.puttFovEnd - CAM.putt.fov) * smootherstep(t / 1.5);
+    out.subject!.copy(disc);
+    out.hasSubject = true;
+    return out;
+  }
+
+  aimPose(st, { lie: lieG, heading: plan.releaseHeading, putt: false, lookDist: CAM.aim.lookDist, yaw: 0, pitch: 0 }, out);
+
+  // Chase. It stops where the disc hits a trunk or rock, so a bounce back cannot drag it round.
+  const tc = Math.min(t, plan.tHit);
+  sampleAt(plan.anchor, 3, plan, tc, arr);
+  const ax = arr[0], ay = arr[1], az = arr[2];
+  sampleAt(plan.heading, 1, plan, tc, arr);
+  const hd = headingToDir(arr[0], p3);
+  const sd = F.side * (plan.chaseSide || st.aimSide);
+  chase.pos.set(ax - hd.x * F.behind - hd.z * sd, ay + F.above, az - hd.z * F.behind + hd.x * sd);
+  sampleAt(plan.track, 3, plan, t, arr);
+  v1.set(arr[0], arr[1], arr[2]);
+  sampleAt(plan.vdir, 3, plan, t, arr);
+  sampleAt(plan.speed, 1, plan, t, arr, 3);
+  // Look ahead only while the disc still travels the way the chase faces; a bounce back must not
+  // swing the view round.
+  const along = Math.max(0, Math.min(1, (arr[0] * hd.x + arr[2] * hd.z) / Math.max(1e-3, Math.hypot(arr[0], arr[2]))));
+  const ahead = Math.min(F.lookAheadMax, arr[3] * F.lookAheadPerSpeed) * along;
+  chase.look.set(v1.x + arr[0] * ahead, v1.y + arr[1] * ahead, v1.z + arr[2] * ahead);
+
+  const wC = smootherstep((t - F.hold) / F.chaseIn);
+  // The look turns toward the disc a little sooner than the camera moves.
+  const wLook = smootherstep(t / (F.hold + F.chaseIn * 0.6));
+  out.pos.lerp(chase.pos, wC);
+  out.look.lerp(chase.look, wLook);
+  out.fov += (F.fovChase - out.fov) * wC;
+
+  // Landing.
+  const start = plan.tSwing;
+  const wL = smootherstep((t - start) / plan.landBlend);
+  if (wL > 0) {
+    sampleAt(plan.look, 3, plan, t, arr);
+    const follow = Math.max(0, Math.min(1, (t - plan.tLand) / 0.5)) * F.landFollow;
+    land.pos.copy(plan.landCam);
+    land.pos.x += (arr[0] - plan.landing.x) * follow;
+    land.pos.z += (arr[2] - plan.landing.z) * follow;
+    if (st.world) land.pos.y = Math.max(land.pos.y, surfaceY(st.world, land.pos.x, land.pos.z) + F.landUp);
+    land.look.set(arr[0], arr[1] + 0.15, arr[2]);
+    // Blend straight across, but keep the camera from cutting close past the disc, where it
+    // would whip round: hold it at least as far from the disc as the nearer of the two views.
+    const rc = Math.hypot(out.pos.x - disc.x, out.pos.z - disc.z);
+    const rl = Math.hypot(land.pos.x - disc.x, land.pos.z - disc.z);
+    out.pos.lerp(land.pos, wL);
+    const rmin = Math.min(rc, rl) * 0.9;
+    const vx = out.pos.x - disc.x;
+    const vz = out.pos.z - disc.z;
+    const r = Math.hypot(vx, vz);
+    if (r < rmin && rmin > 0.5) {
+      const k = r > 1e-3 ? rmin / r : 0;
+      out.pos.x = r > 1e-3 ? disc.x + vx * k : land.pos.x;
+      out.pos.z = r > 1e-3 ? disc.z + vz * k : land.pos.z;
+    }
+    out.look.lerp(land.look, wL);
+    out.fov += (F.fovLand - out.fov) * wL;
+  }
+  // Lightly smoothed, so a bounce does not jolt the sight-line constraints.
+  sampleAt(plan.track, 3, plan, t, arr);
+  out.subject!.set(arr[0], arr[1], arr[2]);
+  // Never let the disc come closer than this on the ground plane; it would whip the view round.
+  const kx = out.pos.x - arr[0];
+  const kz = out.pos.z - arr[2];
+  const kd = Math.hypot(kx, kz);
+  const minD = F.keepOut * smootherstep(t / (F.hold + F.chaseIn));
+  if (kd < minD) {
+    const k = kd > 1e-3 ? minD / kd : 0;
+    out.pos.x = kd > 1e-3 ? arr[0] + kx * k : out.pos.x - headingToDir(plan.releaseHeading, p3).x * minD;
+    out.pos.z = kd > 1e-3 ? arr[2] + kz * k : out.pos.z - p3.z * minD;
+  }
+  out.heading = dirToHeading(out.look.x - out.pos.x, out.look.z - out.pos.z);
+  out.hasSubject = true;
+  return out;
+}
+
+export function planFor(shot: Extract<CameraShot, { kind: 'flight' }>, world: HoleWorld | null): FlightPlan {
+  return flightPlan(shot.result, world);
+}

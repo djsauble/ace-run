@@ -1,0 +1,106 @@
+/**
+ * The director's side of the preview worker. One request in flight at a time; while it runs, only
+ * the newest setup waits, so a turning aim never queues stale work. If the worker cannot start or
+ * keeps failing, `async` goes false and the director previews on the main thread instead.
+ */
+import type { FlightPrediction } from '../../core/types';
+import type { PreviewReply, PreviewRequest } from './previewProtocol';
+
+type Predict = Extract<PreviewRequest, { kind: 'predict' }>;
+
+/** Errors in a row before the worker is given up on. */
+const MAX_ERRORS = 3;
+
+export class PreviewClient {
+  private worker: Worker | null = null;
+  private inFlight: number | null = null;
+  private queued: Predict | null = null;
+  private nextId = 1;
+  private errors = 0;
+  private failed = false;
+  /** Called with each finished preview, in request order. */
+  onResult: ((id: number, p: FlightPrediction, ms: number) => void) | null = null;
+  /** Called once if the worker is given up on, so a waiting preview can be run another way. */
+  onFail: (() => void) | null = null;
+
+  constructor() {
+    if (typeof Worker === 'undefined') {
+      this.failed = true;
+      return;
+    }
+    try {
+      this.worker = new Worker(new URL('./preview.worker.ts', import.meta.url), { type: 'module', name: 'ace-preview' });
+      this.worker.onmessage = (ev: MessageEvent<PreviewReply>) => this.receive(ev.data);
+      this.worker.onerror = (ev) => {
+        console.warn('Preview worker failed; previews run on the main thread.', ev.message);
+        this.giveUp();
+      };
+    } catch (err) {
+      console.warn('Preview worker unavailable; previews run on the main thread.', err);
+      this.giveUp();
+    }
+  }
+
+  get async(): boolean {
+    return this.worker !== null && !this.failed;
+  }
+
+  /** The id the next request will get. Results below a turn's floor belong to an earlier turn. */
+  get peekId(): number {
+    return this.nextId;
+  }
+
+  /** Build the hole's world in the worker ahead of the first request. */
+  setHole(courseId: string, hole: number): void {
+    if (!this.async) return;
+    this.worker!.postMessage({ kind: 'hole', courseId, hole } satisfies PreviewRequest);
+  }
+
+  request(r: Omit<Predict, 'kind' | 'id'>): number {
+    const id = this.nextId++;
+    const msg: Predict = { kind: 'predict', id, ...r };
+    if (this.inFlight === null) this.send(msg);
+    else this.queued = msg;
+    return id;
+  }
+
+  dispose(): void {
+    this.onResult = null;
+    this.onFail = null;
+    this.failed = true;
+    this.worker?.terminate();
+    this.worker = null;
+  }
+
+  private send(msg: Predict): void {
+    this.inFlight = msg.id;
+    this.worker!.postMessage(msg);
+  }
+
+  private receive(m: PreviewReply): void {
+    if (m.kind === 'ready') return;
+    if (m.id === this.inFlight) {
+      this.inFlight = null;
+      const q = this.queued;
+      this.queued = null;
+      if (q && this.async) this.send(q);
+    }
+    if (m.kind === 'prediction') {
+      this.errors = 0;
+      this.onResult?.(m.id, m.prediction, m.ms);
+    } else {
+      console.warn('Preview worker error:', m.message);
+      if (++this.errors >= MAX_ERRORS) this.giveUp();
+    }
+  }
+
+  private giveUp(): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.worker?.terminate();
+    this.worker = null;
+    this.inFlight = null;
+    this.queued = null;
+    this.onFail?.();
+  }
+}

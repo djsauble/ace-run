@@ -1,0 +1,716 @@
+# Ace Run — design
+
+A disc golf simulator for the browser. Real flight physics, three 18-hole courses, a roster of golfers, local multiplayer for one to four, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
+
+This document is the source of truth for the build. `src/core/types.ts` holds the frozen contracts. Read both in full before you write code.
+
+## 1. Product
+
+### Pillars
+
+1. **The disc flies right.** Flight comes from aerodynamics and rigid-body physics, not canned curves. Speed, glide, turn, and fade behave the way a disc golfer expects. So do hyzer, anhyzer, nose angle, wind, skips, rollers, tree kicks, and chains.
+2. **It plays like a big-budget golf sim.** Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. A caddie suggests the shot. Broadcast-style cameras and score graphics carry the round. All names, art, courses, and UI are our own.
+3. **It is fair.** Default settings are friendly to a first-timer. Harder presets exist for those who want them. Golfers and discs are balanced. Section 19 sets the targets, and bots playtest against them.
+4. **It looks like a real place.** Physically based lighting, real sky captures, photo-scanned ground, dense trees, and water. See section 11.
+5. **Friends become golfers.** A golfer is data plus an optional face photo. Adding one never needs new code. See section 12.
+
+### Scope for v1
+
+- Three courses, 18 holes each: Cedar Hollow (forest), Saltgrass Links (coast), Copper Mesa (desert).
+- Eight roster golfers with different strengths and looks. Left- and right-handed.
+- Eighteen discs. Each golfer carries ten.
+- Modes: stroke play, match play, skins, and practice. One to four players, pass-and-play, each on their own device and difficulty.
+- Throws: backhand, forehand, tomahawk, thumber. Shots: drive, approach, roller, putt.
+- Input: keyboard and mouse, or any standard gamepad. Menus work with all of them.
+- No network play, no career mode, no CPU opponents in v1. Bots exist for playtests only.
+
+## 2. Conventions
+
+- **Units.** SI everywhere in code: meters, seconds, kilograms, radians. Field names say when they are not SI (`hyzerDeg`, `timingSdMs`). The UI shows feet and mph by default, with a metric option.
+- **Axes.** Right-handed, +Y up. Three.js defaults.
+- **Heading.** `direction = (sin h, 0, -cos h)`. Heading 0 faces -Z, which hole maps draw as up. Positive headings turn clockwise seen from above. Use `headingToDir` and `dirToHeading` from `core/math.ts`. Never re-derive them.
+- **Hole frame.** Each hole has its own local frame. The pro tee sits near the origin and the first fairway leg runs toward -Z.
+- **Disc frame.** Local +Y is the top of the disc.
+- **Spin sign.** +1 is counter-clockwise seen from above; the spin vector points along the disc's +Y. Right-hand backhand (RHBH) and left-hand forehand are -1. Right-hand forehand and left-hand backhand are +1. Overhand throws use the forehand sign for a tomahawk and the backhand sign for a thumber.
+- **Fade side.** A disc fades left for spin -1 and right for spin +1. Hyzer is positive when the disc banks toward its fade side. Anhyzer is negative.
+- **Timing sign.** A late release ("griplock") sends the disc toward the side opposite the fade: right for RHBH. Heading error is `-spinSign * timingTerm`.
+- **Nose.** `noseDeg` is the disc's pitch relative to its velocity. Negative is nose down.
+- **Determinism.** All randomness comes from `createRng(seed)`. Never call `Math.random()` in game code. The same inputs and seed must give the same throw.
+- **Circles.** Circle 1 is 10 m from the basket. Circle 2 is 20 m.
+
+## 3. Stack and layout
+
+- **Runtime:** TypeScript (strict), Vite, three.js (WebGL2). No UI framework. DOM and CSS for menus and HUD. Web Audio for sound.
+- **Runtime dependencies:** `three`, and `@dgreenheck/ez-tree` (loaded with a dynamic import when a course loads). Nothing else without a strong reason. Small beats clever.
+- **Dev dependencies:** `vite`, `typescript`, `vitest`, `tsx`, `playwright-core` (drives the installed Google Chrome with `channel: 'chrome'`), `@types/three`.
+- **Efficiency is a feature.** The menu must appear at once; course assets load behind a progress bar when a round starts. No per-frame allocation in hot loops. No layout thrash in the HUD. Dispose GPU resources when a hole unloads.
+
+### npm scripts
+
+| Script | Does |
+| --- | --- |
+| `npm run dev` | Vite dev server |
+| `npm run build` | Typecheck, then production build |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | `vitest run` |
+| `npm run shot -- --url "/?scene=x" --out shots/x.png` | Screenshot a page in headless Chrome |
+| `npm run assets` | Download CC0 assets listed in `assets/manifests/*.json` |
+| `npm run validate` | Validate every course |
+| `npm run playtest -- ...` | Headless bot rounds; prints balance tables |
+| `npm run e2e` | Full-browser playthrough with screenshots |
+
+### Files and owners
+
+One owner per file. Do not edit files you do not own. If another module blocks you, work around it in your own files and report it.
+
+| Path | Owner | Holds |
+| --- | --- | --- |
+| `src/core/types.ts` | orchestrator | Frozen contracts |
+| `src/core/{constants,math,rng,noise,events,units,storage}.ts` | foundation | Shared helpers and numbers |
+| `src/tuning/{throw,putt,swing,lie,caddie}.ts`, `src/tuning/index.ts` | foundation writes the starting numbers. Then the module that reads a section owns it: `throw` and `putt` physics-throw, `swing` input, `lie` game-rules, `caddie` caddie-bot. The balance pass owns them all at the end. | Tunable gameplay numbers, exported together as `TUNING` |
+| `src/testing/worlds.ts` | foundation | `makeTestWorld(opts)`: a simple flat or sloped `HoleWorld` with optional trees, rocks, water, and a basket, for tests and debug scenes |
+| `src/data/{discs,golfers,difficulty,personas,wind}.ts` | foundation | Catalogs from section 18 |
+| `src/physics/{aero,sim,ground,colliders}.ts` | physics-flight | Flight and contact |
+| `src/physics/{basket,throwModel,wind,predict,putt}.ts`, `src/physics/index.ts` | physics-throw | Basket, release, wind, previews |
+| `src/course/*` | world-gen | Hole worlds, species, themes, hole maps, validation |
+| `src/courses/*` | foundation, then one agent per course | Course data |
+| `src/game/*` | game-rules | Round engine, rules, lies, stats |
+| `src/ai/*`, `tools/playtest.ts` | caddie-bot | Caddie, bots, balance harness |
+| `src/input/*` | input | Devices, bindings, swing controllers |
+| `src/render/{renderer,environment,quality,assets,post}.ts`, `src/render/index.ts`, `tools/fetch-assets.mjs` | render-core | Renderer, sky, light, post, asset loading |
+| `src/render/terrain/*`, `src/render/holeView.ts` | render-terrain | Ground, water, grass, backdrop, boundary lines |
+| `src/render/props/*` | render-props | Trees, shrubs, rocks, basket, disc, tee pad |
+| `src/render/character/*` | character | Golfer models, motion, portraits |
+| `src/render/camera/*`, `src/render/fx/*` | camera-fx | Camera director, trails, aim arc, markers |
+| `src/ui/*`, `src/styles/*` | ui | Menus, HUD, scorecard |
+| `src/audio/*` | audio | Synth sound |
+| `src/app/*`, `src/main.ts`, `index.html` | foundation, then integration | Boot and the director |
+| `src/debug/index.ts`, `tools/shot.mjs` | foundation | Debug scene runner, screenshot tool |
+| `src/debug/scenes/<owner>-*.ts` | each owner | That owner's debug scenes |
+| `assets/manifests/<owner>.json` | each owner | CC0 downloads that owner needs |
+
+### Module exports
+
+Each module has an `index.ts` that exports exactly these. Types are in `core/types.ts`.
+
+```ts
+// core/math.ts
+headingToDir(h: number, out?: Vec3): Vec3
+dirToHeading(x: number, z: number): number
+wrapAngle(a: number): number            // to (-PI, PI]
+angleDiff(a: number, b: number): number // a - b, wrapped
+clamp, lerp, smoothstep, dist2D, degToRad, radToDeg
+quatFromAxisAngle, quatMultiply, quatRotate, quatSlerp, quatNormalize   // on plain Quat/Vec3 objects
+
+// core/rng.ts
+createRng(seed: number): Rng   // { next(): number; range(a, b): number; gauss(): number; int(n: number): number; fork(label: string | number): Rng }
+hashSeed(...parts: (string | number)[]): number
+
+// core/noise.ts
+createNoise2D(seed: number): (x: number, z: number) => number   // -1..1
+fbm2D(noise, x, z, octaves, lacunarity, gain): number
+
+// core/units.ts
+formatDistance(m: number, units: 'ft' | 'm'): string
+formatSpeed(ms: number, units: 'ft' | 'm'): string   // mph or km/h
+formatToPar(toPar: number): string                   // "E", "-2", "+1"
+
+// core/storage.ts
+loadJSON<T>(key: string, fallback: T): T
+saveJSON(key: string, value: unknown): void
+defaultSettings(): Settings
+
+// data
+DISCS, discById(id) · GOLFERS, golferById(id) · DIFFICULTIES · PERSONAS · WIND_PRESETS
+
+// physics
+simulateThrow(world: HoleWorld, wind: WindField, disc: DiscDef, release: ReleaseState, opts?: SimOptions): ThrowResult
+computeRelease(input: ReleaseInput): ReleaseState
+topSpeed(golfer: GolferDef, disc: DiscDef, style: ThrowStyle, shot: ShotType): number
+defaultSetup(golfer: GolferDef, disc: DiscDef, style: ThrowStyle, shot: ShotType, heading: number): ShotSetup
+predictFlight(world: HoleWorld, wind: WindField | null, golfer: GolferDef, disc: DiscDef, setup: ShotSetup, power: number, lie: LieInfo): FlightPrediction
+solvePutt(world: HoleWorld, wind: WindField, golfer: GolferDef, disc: DiscDef, lie: LieInfo, difficulty: DifficultyDef): PuttSolution
+createWindField(state: WindState, world: HoleWorld, seed: number, scale?: number): WindField
+rollWind(preset: WindPresetId, seed: number): WindState
+
+// course
+buildHoleWorld(course: CourseDef, holeNumber: number): HoleWorld          // cached
+drawHoleMap(ctx: CanvasRenderingContext2D, world: HoleWorld, opts: HoleMapOptions): void
+validateCourse(course: CourseDef): CourseValidation
+SPECIES: Record<SpeciesId, SpeciesDef>
+
+// courses
+COURSES: CourseDef[] · courseById(id)
+
+// game
+createRound(config: RoundConfig): RoundEngine
+makeLie(world: HoleWorld, x: number, z: number, onTee: boolean, golfer: GolferDef): LieInfo
+scoreName(strokes: number, par: number): string
+defaultRoundConfig(): RoundConfig
+
+// ai
+suggestShot(ctx: CaddieContext): CaddieSuggestion
+createBot(persona: BotPersona, seed: number): Bot
+simulateRound(config: RoundConfig, personas: BotPersona['id'][], seed: number): RoundReport
+
+// input
+createInput(target: Window): InputManager
+createSwingController(mechanic: SwingMechanic): SwingController
+
+// render
+createGameRenderer(canvas: HTMLCanvasElement, settings: Settings): Promise<GameRenderer>
+buildHoleView(gr: GameRenderer, world: HoleWorld): Promise<HoleView>
+createDiscView(disc: DiscDef): DiscView
+createCharacter(def: GolferDef): CharacterView
+renderPortrait(gr: GameRenderer, def: GolferDef, size: number): Promise<string>
+createCameraDirector(gr: GameRenderer, settings: Settings): CameraDirector
+createFlightFx(gr: GameRenderer): FlightFx
+
+// ui · audio · app
+createUI(root: HTMLElement, deps: UiDeps): UI
+createAudio(): AudioEngine
+startApp(root: HTMLElement): void
+```
+
+`HoleMapOptions`, `CourseValidation`, and `RoundReport` are defined by their owning modules and exported from them.
+
+### Rules for everyone
+
+- Pure-logic modules (`core`, `data`, `physics`, `course`, `courses`, `game`, `ai`, and the swing controllers in `input`) must run in Node with no DOM and no WebGL. They may use three.js math classes but nothing that touches a canvas.
+- Unit tests live beside the code in `__tests__/*.test.ts`. Run your own with `npx vitest run src/<module>`.
+- Typecheck with `npx tsc --noEmit`. Other agents are editing at the same time, so errors in files you do not own are not yours to fix. Yours must be clean.
+- Tunable gameplay numbers live in `src/tuning/<section>.ts`, not as literals in logic. `src/tuning/index.ts` exports them together as `TUNING`. Add fields to your own section as you need them. The balance pass edits only these files.
+- Never start a dev server that blocks your shell. Use the screenshot tool.
+- Never run git commands that change the repo (commit, checkout, reset, stash, clean). Never delete files you do not own.
+- Code comments say why, not what. Keep them short. No personal names in code or docs.
+- Downloads use a generic `User-Agent` and carry no personal details. Only CC0 assets. Record each one in `public/assets/CREDITS.md`.
+
+## 4. Debug scenes and screenshots
+
+Seeing is the only real test of a renderer, a character, or a HUD. Every visual owner must screenshot their work, look at it, and fix what looks wrong.
+
+- **Debug scenes.** `/?scene=<name>&...` skips the app and runs `src/debug/scenes/<name>.ts`, loaded with `import.meta.glob` so one broken module cannot break another owner's scene. A scene default-exports a `DebugScene`. It draws, then calls `ctx.ready()`, which sets `window.__READY__ = true`.
+- **Screenshot tool.** `npm run shot -- --url "/?scene=character&golfer=bo" --out shots/character-bo.png`. Options: `--size 1280x720`, `--wait <ms>` after ready, `--eval "<js>"` to run in the page before the shot, `--script <file.mjs>` for a custom Playwright flow (`export default async (page, helpers) => {}`), `--base <url>`. It uses the shared dev server at `http://localhost:5199` when that is up, and starts its own on a free port when not. It exits non-zero on page errors and prints them.
+- Screenshots go in `shots/`, which is git-ignored. View them with the Read tool.
+- **Autoplay.** `/?autoplay=casual&course=cedar-hollow&holes=1-3&players=2&seed=7&speed=8` starts a round at once with bots at the controls, running the real director. `window.__game.state()` returns a JSON snapshot. Built by integration.
+
+## 5. Flight physics
+
+Pure TypeScript. Deterministic. Fast: a full throw simulates in a few milliseconds, because previews and bots run thousands.
+
+### State and stepping
+
+- State: position, velocity, orientation quaternion, and angular momentum `L` in the world frame.
+- Fixed step of 1 ms. Integrate `L += torque * dt`. The disc is axisymmetric, so angular velocity is `ω = L/Ixx + (1/Izz − 1/Ixx)(L·n)n`, where `n` is the disc normal. Rotate the orientation by `ω dt` with an exact axis-angle update. This form does not blow up at 1300 rpm; explicit Euler on body rates does.
+- Mass is from the disc. `Izz ≈ 0.62 m r²` and `Ixx ≈ 0.5 Izz` are fair starts for rim-heavy golf discs.
+- Record a sample at `sampleHz` (default 120): position and orientation. Record events as they happen.
+
+### Aerodynamics
+
+With `u = v − wind`, `V = |u|`, `q = ½ ρ V² A`:
+
+- Angle of attack: `sin α = −(û · n)`.
+- Lift `q CL(α)` along the part of `n` perpendicular to `û`. `CL = CL0 + CLα α`, with a soft stall past about 25°.
+- Drag `q CD(α)` against `û`. `CD = CD0 + CDα (α − α0)²`, where `α0` is the zero-lift angle. Add a flat-plate term at large angles so a disc falling flat or edge-on behaves.
+- Pitching moment `M = q d CM(α)` about the in-plane axis across the airflow. Positive `M` lifts the nose. With spin this precesses into roll: negative `M` at low `α` and high speed makes the disc turn; positive `M` at higher `α` and low speed makes it fade. This one curve is what makes a disc understable, stable, or overstable. Give `CM(α)` enough shape (an offset, a slope, and a steeper rise at high `α`) that turn and fade can be set apart.
+- Rate damping on pitch and roll, and a slow spin decay (no more than about 25% over six seconds).
+- Wobble: a release with off-axis angular velocity nutates, damps out over about a second, and costs drag and stability while it lasts.
+
+`aero.ts` maps flight numbers to coefficients:
+
+- **Speed** lowers `CD0` and narrows the lift curve. High-speed discs need speed to fly their numbers and act overstable for slow arms. This must emerge, not be scripted.
+- **Glide** raises lift.
+- **Turn** sets how negative `CM` is at low `α`.
+- **Fade** sets how positive `CM` is at high `α`.
+
+Published wind-tunnel work on golf discs (Potts and Crowther; Kamaruddin; Hummel's frisbee model) gives sane magnitudes: `CD0` near 0.05 for drivers and 0.08 for putters, `CLα` near 2.5 per radian, `CM` within ±0.03 at small angles. Start there and calibrate.
+
+### Calibration targets
+
+Reference throw: RHBH, hyzer 0, launch 9°, nose −1°, spin ratio 0.5 (rim speed over forward speed), no wind, flat fairway, release height 1 m. Release speed is `topSpeed` for a golfer with power 75: about 25.3 m/s for a speed-2 putter up to 28.6 m/s for a speed-12 driver. "Left" and "right" are for RHBH.
+
+| Disc | Numbers | Total distance | Shape |
+| --- | --- | --- | --- |
+| Anchor | 2 / 3 / 0 / 1 | 80–92 m | Straight. Ends 3–8 m left. |
+| Compass | 5 / 5 / −1 / 1 | 98–110 m | Drifts 2–6 m right, comes back near the line. |
+| Keystone | 5 / 4 / 0 / 3 | 88–100 m | Ends 10–18 m left. |
+| Ridgeline | 7 / 5 / −1 / 2 | 108–120 m | Ends 6–14 m left. |
+| Switchback | 7 / 6 / −3 / 1 | 110–124 m | Drifts 8–16 m right. Ends on or right of the line. |
+| Talon | 9 / 3 / 0 / 4 | 100–112 m | Ends 18–28 m left. |
+| Tempest | 12 / 5 / −1 / 3 | 125–138 m | Drifts 1–5 m right, ends 12–22 m left. |
+| Mirage | 11 / 5 / −3 / 1 | 125–140 m | Drifts 10–20 m right, ends near the line. |
+| Zephyr | 13 / 6 / −2 / 2 | 132–146 m | Longest disc in the catalog. |
+
+Flight time for a full drive is 5–8 s with an apex of 6–12 m. These must also hold, and each needs a test:
+
+- **Arm speed.** Tempest at power 95 (31.7 m/s) goes 145–160 m and turns more. At power 55 (25.5 m/s) it goes 100–112 m and fades harder, ending 18–28 m left.
+- **Hyzer.** +15° on Tempest lands 8–15% shorter and ends at least 1.5 times as far left as the flat throw.
+- **Anhyzer.** −15° on an overstable disc flexes: right, then back left. On an understable disc it holds right. Past about −30° an understable disc turns over into the ground.
+- **Nose.** +6° of nose raises the apex by half or more, cuts distance by 15% or more, and fades harder.
+- **Wind.** A 5 m/s headwind adds lift and turn; understable discs flip, overstable ones hold. A tailwind does the reverse and the disc drops sooner. A crosswind pushes the disc and lifts it when it gets under the flight plate.
+- **Roller.** Switchback at about −70° hyzer, launch 5°, 26 m/s lands on edge within 50 m and rolls at least 40 m more on fairway.
+- **Skip.** Talon on a low 20° hyzer onto dirt skips 5–15 m.
+- **Sanity.** No NaN. Every throw comes to rest within 30 s, on the ground, not under it.
+
+### Ground, trees, rocks, water
+
+- **Ground.** Contact at the lowest rim point (and a few rim samples when nearly flat) against `world.heightAt` and `normalAt`. Normal force with restitution, Coulomb friction at the contact point including rim spin, and a per-surface drag while sliding or rolling. Use `SURFACE_PROPS`. Skips, slides, edge rolls, and rollers should come out of this contact model. A disc comes to rest when it is slow and settled for 0.3 s.
+- **Trunks.** Vertical cylinders from `world.treesNear`. Reflect about the contact normal with restitution near 0.4, friction, a little seeded scatter, spin loss, and wobble. Glancing hits deflect less than square ones. Emit `trunk`.
+- **Canopies.** Cones for conifers, ellipsoids for broadleafs. Inside a canopy each meter carries a `branchiness` chance of a branch strike that takes 30–80% of the speed and deflects the disc, plus light leaf drag. Seeded. With `ideal: true` there are no random strikes. Emit `foliage`.
+- **Shrubs.** Soft and low. They stop discs.
+- **Rocks.** Squashed spheres, hard and bouncy. Emit `rock`.
+- **Water.** Below `waterLevelAt`, heavy drag, a `water` event, and the disc settles. `rest.inWater` is true.
+
+### Basket
+
+Dimensions are in `core/constants.ts` (`BASKET`): pole radius 0.022 m; tray rim at 0.82 m with radius 0.33 m and depth 0.19 m; chains hang from radius 0.27 m at 1.33 m down to radius 0.06 m at 0.70 m, with an inner set from 0.17 m; band from 1.33 m to 1.44 m at radius 0.28 m.
+
+Model in `basket.ts`: the pole and band are rigid. The tray is a rigid shell with a floor. The chains are two curtains of strands that soak up momentum; each strand the disc pushes through takes speed and adds seeded sideways scatter. A fast, off-center disc can cut through or spit out. Emit `chains`, `cage`, `pole`, and `band`, and `holed` once the disc rests in the tray or hangs in the chains. `rest.inBasket` is true only then. A disc resting on top of the band is not holed.
+
+Targets, by speed at the basket and offset from the pole: center hits at 6–11 m/s are caught at least 97% of the time. Hits 0.20–0.27 m off center are caught 60–85%. Center hits above 15 m/s are caught 85–95%. A disc that hits below the rim bounces off the cage.
+
+## 6. Throw model
+
+`computeRelease` turns intent (the `ShotSetup`), execution (the `SwingResult`), the golfer, the lie, and the difficulty into a `ReleaseState`. All numbers below are starting values in `TUNING.throw`.
+
+### Speed
+
+- Drive speed: `vDrive = 17 + 0.155 × power` m/s. Power 55 gives 25.5, power 75 gives 28.6, power 95 gives 31.7.
+- Disc factor: `0.86 + 0.14 × min(1, disc.speed / 12)`. Putters come out slower than drivers.
+- Shot factor: drive 1.0, roller 0.95, approach 0.72, tomahawk and thumber 0.85. Putts ignore `vDrive` and top out at 16 m/s.
+- Forehand factor: `0.70 + 0.30 × forehand / 100`.
+- `topSpeed` is the product. Release speed is `topSpeed × (0.25 + 0.75 × swing.power) × lie.powerFactor`.
+- Overswing: power above 1 adds speed along the same line, and multiplies every error by `1 + 4 × (power − 1)`.
+- Spin ratio: backhand 0.50, forehand 0.42, overhand 0.40, putt 0.42, each with ±5% seeded spread.
+
+### Errors
+
+Let `f(t) = sign(t) × |t|^1.6`. Let `acc = 1.9 − 0.012 × accuracy`, `ctl = 1.9 − 0.012 × control`, `put = 1.9 − 0.012 × putting`. Forehands multiply errors by `1.6 − 0.6 × forehand / 100`. `E = difficulty.errorScale × lie.errorFactor` scales input errors. `N = difficulty.noiseScale × lie.errorFactor` scales the golfer's own spread.
+
+| Error | Full throws | Putts |
+| --- | --- | --- |
+| Heading (deg) | `E × acc × (7 f(timing) + 7 path) × −spinSign` plus `N × acc × gauss × 1.3` | `E × put × 2.6 f(timing) × −spinSign` plus `N × put × gauss × 0.75` |
+| Hyzer (deg) | `E × ctl × 3.5 f(timing)` plus `N × ctl × gauss × 2.0` | `N × put × gauss × 1.5` |
+| Launch (deg) | `N × ctl × gauss × 0.8` | `N × put × gauss × 0.6` |
+| Nose (deg) | `E × ctl × 2.0 × tempo` plus `N × ctl × gauss × 0.8` | `N × put × gauss × 0.5` |
+| Speed (fraction) | `N × ctl × gauss × 0.012`; rushed or slow tempo costs up to 6% | `N × put × gauss × 0.02` |
+| Wobble | Grows with `|timing|` and `|tempo|` | Small |
+
+A shank (`quality === 'shank'`) also loses 25% of its speed.
+
+### Release point
+
+Over the lie, at `RELEASE_HEIGHT[style]` scaled by golfer height, a little forward and to the throwing side. On the tee, the lie is the front of the pad.
+
+### Lies
+
+`makeLie` (in `game`) reads the surface under the disc, the slope, and nearby trunks. `powerFactor` and `errorFactor` start from `SURFACE_PROPS`. Slope adds up to 15% error at 20°. A trunk within a meter of the lie costs up to 20% power. The golfer's scramble attribute removes up to 60% of the penalty at 99. Tee, fairway, and green lies are clean.
+
+## 7. Swing mechanics
+
+Two mechanics, chosen per player. Both are pure state machines in `input/` that turn `SwingInput` frames into a `SwingResult`. The HUD draws `SwingState`. Bots drive the same controllers with human-like input, so playtests measure the real thing. Numbers live in `TUNING.swing`.
+
+### Three-click
+
+1. **Press.** The power marker climbs from 0 to 100% in `1.25 s / meterSpeed` (putts: `1.6 s / meterSpeed`), then on to 110% in another 0.2 s. It holds a beat and falls back. If it falls to zero the swing cancels at no cost.
+2. **Press.** Power locks. For putts and approaches the caddie's tick marks the power that reaches the target. The marker then runs to the release line. The run takes `(0.55 + 0.45 × lockedPower) s / meterSpeed`.
+3. **Press at the line.** With Δt the miss in milliseconds, `goodMs = 80 × sweetSpot × forgiveness` and `perfectMs = 30 × sweetSpot × forgiveness`. `timing = clamp(Δt / goodMs, −1.5, 1.5)`. Quality: perfect inside `perfectMs`, good inside `goodMs`, ok to 1.25, poor beyond. No press by 1.5 is a shank at +1.5.
+
+### Analog
+
+Gamepad: the right stick. Mouse: hold the left button and drag.
+
+1. **Pull back** (`stickY < −0.5`, or drag down 20 px). Power climbs on the same clock as the 3-click meter.
+2. **Push forward.** Power locks when the stick passes `−0.2` going up (or the drag reverses by 15 px).
+3. **Follow through.** Tempo is the time from `−0.2` to `+0.8`. Ideal is 90–160 ms, widened by `sweetSpot × forgiveness`. Faster is rushed (`tempo > 0`); slower is lazy (`tempo < 0`). No follow-through within 400 ms is a weak throw. Path is the mean sideways drift of the push: `path = clamp(meanX / 0.5, −1, 1)`. For the mouse, tempo comes from flick speed and path from sideways drift over the flick.
+4. `timing` is 0 for analog swings. Quality comes from the larger of `|path|` and `|tempo|`.
+
+`forgiveness` in the `SwingContext` is 1 on a clean lie and lower on a bad one.
+
+## 8. Aiming, the caddie, previews, and putting
+
+### Aim phase
+
+The player sees the golfer from behind, the hole ahead, and the preview. They can:
+
+- Turn the aim left and right. Hold `fine` for small steps.
+- Change disc.
+- Cycle throw style (backhand, forehand, tomahawk, thumber) and shot type (drive, approach, roller, putt).
+- Shape the shot: hyzer and anhyzer in 1° steps, launch angle in 1° steps, nose angle in 0.5° steps.
+- Look around, jump to the target view over the landing zone, or open the hole map.
+- Ask the caddie to reset the shot.
+
+`defaultSetup` gives sane angles for a new style or shot: drives launch at 9° with nose −1°; approaches at 10°; rollers at hyzer −65° and launch 6°; overhands near vertical.
+
+### Preview
+
+`predictFlight` simulates the shot thrown perfectly at a given power, with `ideal: true`. It must run in under 4 ms so the arc follows the stick. Recompute when the setup changes. The preview uses the caddie's power until the player swings.
+
+What shows depends on `difficulty.preview`: `full` draws the arc with wind, the landing ring, and the rest marker. `noWind` draws the same from a no-wind simulation. `landing` draws only a landing ring from a no-wind simulation. `none` draws a short aim line. A blocked path ends in a red marker at the trunk or rock.
+
+### Caddie
+
+`suggestShot` picks the disc, style, angles, heading, and power for a lie:
+
+- Target: the basket when a perfect throw can reach it. Otherwise the farthest fairway point the golfer can reach that leaves a clear next shot. Use `world.path`.
+- Search discs, power, hyzer, and heading with `predictFlight`. Score by distance left to the target, with penalties for OB, water, blocked paths, and rough.
+- Prefer the golfer's `preferredStyle`. Use the other when the shape needs it.
+- Inside circle 2, return `solvePutt`.
+- It must finish in under 150 ms for a full throw.
+- `note` is one short line in the game's voice: "Tempest, flat, right edge. It fades home."
+
+With `difficulty.caddieAuto` the caddie sets every new lie. The player may change anything.
+
+### Putting
+
+Inside circle 2 the shot type defaults to putt. `solvePutt` finds the heading, launch angle, and power that put a perfect putt into the heart of the chains, wind included. It also returns `makeChance` from a small seeded Monte Carlo run with this golfer's putting spread at this difficulty.
+
+- `puttAssist: 'aimAndLine'` aims for the player and draws the line. `'line'` draws the line but aims straight at the pole, so the player must allow for wind. `'none'` draws nothing.
+- The power tick on the meter marks the solved power. Stop short and the putt dies at the cage. Go long and it sails past.
+- Putts inside `gimmeM` are given: one stroke, no swing.
+
+## 9. Rules and modes
+
+`createRound` returns a `RoundEngine`. It is pure logic with full unit tests.
+
+- **Order.** On the first tee, config order. After that, lowest score on the last hole tees first. In the fairway, the player farthest from the basket throws next.
+- **Scoring.** Each throw is a stroke. Penalties add strokes.
+- **OB.** Resting on OB ground or in water costs one stroke. The next lie is where the disc last crossed in bounds, one meter inside the line, or the hole's drop zone if it has one. Find the crossing by walking the throw samples back from rest.
+- **Hazard.** One stroke. Play it where it lies.
+- **Mando.** A ground track that crosses a mando's miss line costs one stroke and goes to the drop zone, or back to the previous lie if there is none.
+- **Holing out.** `rest.inBasket` ends the hole for that player.
+- **Gimmes.** If the disc rests in bounds within `gimmeM`, add one stroke and hole out. Set `gimme` on the outcome.
+- **Pickup.** With `maxOverPar > 0`, a player who reaches par plus that many strokes picks up with that score.
+- **Stroke play.** Low total wins.
+- **Match play.** Low score wins the hole. `holesWon` tracks it. `Standing.detail` reads "2 UP" or "AS". The round may run all holes.
+- **Skins.** Each hole is worth one skin. Ties carry over. `skinsWon` tracks it.
+- **Practice.** One player, no totals that matter, and `retry()` puts the disc back.
+- **Wind.** `rollWind(config.wind, seed)` sets the day. Each hole nudges heading and speed a little. `wind()` builds the field for the hole with the hole's exposure.
+- **Stats.** Fill `PlayerStats` as throws resolve. A fairway hit is a tee shot on a par 4 or 5 that rests on fairway or green. C1X is 3.3–10 m. C2 is 10–20 m. A scramble is par or better after missing the fairway.
+- **Callouts.** Fill `ThrowOutcome.callouts` from the result: `ace`, score names when holed, `parked` (rests within 3 m from outside circle 2), `chains`, `spitOut` (hit chains but not holed), `longPutt` (holed from beyond 10 m), `throwIn` (holed from beyond 20 m), `ob`, `water`, `mando`, `treeHit`, `skip`, `bigDrive` (over 130 m), `fairway`, `gimme`, `pickup`.
+
+## 10. Courses
+
+A course is data: a `CourseDef` with 18 `HoleDef`s. `buildHoleWorld` turns one hole into a `HoleWorld`. The same world feeds physics, rules, AI, the hole map, and the renderer, so what you see is what you hit.
+
+### Building a world
+
+1. **Path.** Smooth `HoleDef.path` with a Catmull-Rom spline. Sample it every 2 m. Carry half-width, height, and bank along it.
+2. **Bounds.** The box around the fairway plus a margin: 45 m in forest, 70 m in links and desert.
+3. **Height.** A function valid everywhere: the path's height profile carried outward with a soft falloff, plus theme noise scaled by `terrain.roughness` (quieter on the fairway), plus cross slope from `bank`, plus features, minus water carving. Flatten the tee pads and ease the ground inside the green. Rasterize into `grid.heights` at 1 m; `heightAt` reads the raster inside the bounds and the function outside.
+4. **Surfaces.** Tee pads are `tee`. Inside the half-width is `fairway`. Within `greenRadius` of the basket is `green`. Sand circles are `sand`. Rocks and steep ground are `rock`. Water is `water`, with a sand or dirt bank. Beyond the fairway is `rough`, then `deepRough` or `forestFloor` under trees, by theme. Break up the edges with noise so nothing looks drawn with a ruler.
+5. **OB.** Rasterize OB polygons and water into `grid.ob`. Outside the bounds is OB.
+6. **Trees.** Poisson-disc scatter by `vegetation.density` outside the fairway plus margin, thinned in clearings and thickened in groves. Then the singles. Sizes come from `SPECIES`. Never put a trunk within 3 m of a tee or 2.5 m of the basket, or in water. Build a spatial hash for `treesNear`.
+7. **Mandos, drop zones, and both tees.** The am tee sits on the path at `amTeeAt`.
+
+Worlds are deterministic and cached. Building one should take well under a second.
+
+### Themes
+
+| | Forest | Links | Desert |
+| --- | --- | --- | --- |
+| Feel | Wet old growth. Tight corridors. Ferns and moss. | Dunes by the sea. Wide and windy. | Canyon rims, washes, red rock. |
+| Trees | fir, cedar, maple, alder, snag, shrub | pine, oak, shrub | juniper, pinyon, cottonwood near water, snag, sage |
+| Ground off the fairway | forestFloor | deepRough (long fescue) and sand | dirt and rock |
+| Default exposure | 0.25 | 0.95 | 0.7 |
+| Relief | Rolling, with ravines | Low dunes and hollows | Big drops and mesas |
+
+### The three courses
+
+Each needs a clear character, a gentle start, a signature hole, and a strong finish. No two holes on a course should play alike. Mix straight shots, both dogleg directions, uphill, downhill, tunnels, open bombs, guarded greens, risk-and-reward carries, and island greens. Give every forced carry a bail-out.
+
+- **Cedar Hollow** (forest, difficulty 3). About par 62: eleven par 3s, six par 4s, one par 5. Tight fairways (half-width 5–9 m), a creek in play on four or five holes, one pond, two mandos, elevation up to ±12 m. Accuracy beats power.
+- **Saltgrass Links** (links, difficulty 2). Par 66: eight par 3s, eight par 4s, two par 5s. Wide fairways (half-width 12–22 m), the sea along several holes, sand blowouts, pot bunkers, a few wind-bent pines. Wind is the hazard.
+- **Copper Mesa** (desert, difficulty 4). Par 65: nine par 3s, seven par 4s, two par 5s. Long, with drops of 20–35 m on the signature holes, rock outcrops, dry washes, and hardpan that skips.
+
+Length by par, from the pro tee, along the path: par 3 is 65–140 m, par 4 is 145–250 m, par 5 is 255–370 m. Downhill holes can run long; uphill holes short. The am tee is 12–25% shorter.
+
+### Validation
+
+`validateCourse` checks every hole: tee and basket on dry, in-bounds, gentle ground; length fits par; path stays inside the bounds; no trunk in the center third of the fairway unless it is a single; trees leave a flyable gap; the green is clear; a basket is reachable. `npm run validate` prints a table. Course authors also run the caddie bot over each hole (see `simulateRound`) and look at each hole map.
+
+## 11. Rendering
+
+The bar: a still frame should read as a photo of a real course at a glance. Flat colors, plastic shine, and toy trees miss it.
+
+### Pipeline
+
+- `WebGLRenderer`, sRGB output, ACES or AgX tone mapping, physically based materials, exposure set per environment.
+- **Sky and light.** A CC0 sky-only HDRI from Poly Haven per theme and time of day lights the scene through PMREM and shows as the backdrop. A directional sun matched to the HDRI's sun casts cascaded shadow maps. Height fog tinted from the HDRI's horizon hides the far edge. If an HDRI is missing, fall back to the `Sky` shader.
+- **Post.** From three's own addons: ambient occlusion (GTAO), bloom held low, SMAA, tone map, and a faint vignette. Camera shake and depth of field belong to the camera director.
+- **Quality tiers.**
+
+| | Low | Medium | High (default) | Ultra |
+| --- | --- | --- | --- | --- |
+| Pixel ratio cap | 1 | 1.25 | 1.5 | 2 |
+| Shadow cascades | 1 × 1024 | 2 × 1536 | 3 × 2048 | 4 × 2048 |
+| Ambient occlusion | off | off | half-res | full |
+| Bloom | off | on | on | on |
+| Grass blades | none | 20k | 60k | 120k |
+| Full-detail tree range | 30 m | 50 m | 80 m | 120 m |
+| Water reflection | sky only | sky only | planar 512 | planar 1024 |
+
+- **Budget.** 60 fps at 1440p on High on a recent laptop GPU. Instancing for anything repeated. Frustum culling on. Dispose on unload.
+
+### Assets
+
+CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need in `assets/manifests/<owner>.json`; `tools/fetch-assets.mjs` downloads to `public/assets/` and resizes with `sips`. Keep textures at 1k, JPEG, quality near 75. HDRIs at 1k `.hdr` for light plus a 4k JPEG for the visible sky. The whole of `public/assets` should stay under 60 MB. Load per course, not at boot.
+
+### Ground
+
+- One mesh from `world.grid` at 1 m, plus a coarse skirt out to about 700 m from `world.heightAt`, so the world never ends in a cliff.
+- A splat shader blends photo-scanned ground by surface type: mown grass on fairway and green, long grass in rough, forest floor, dirt, sand, rock, and a concrete tee pad. Use albedo, normal, and roughness. Soften the seams. Break up tiling with a second scale and slow color drift. Darken and wet the ground at the water's edge.
+- Instanced grass blades near the camera, tall in the rough and short on the fairway, swaying with the wind.
+- Water: reflective, with moving normals, a depth tint, and soft banks. The sea gets a far plane to the horizon.
+- OB lines: painted lines or rope with stakes along OB polygons. They must be easy to see.
+- Backdrop: far ridgelines, a tree line, or sea and headlands, by theme.
+
+### Trees and props
+
+- Trees from `ez-tree`, a few variants per species, drawn with `InstancedMesh` at two or three levels of detail. Trunk radius, height, and canopy must match the `TreeInstance` so collisions look right. Leaves need alpha-tested shadows and a little translucency. Sway in the wind.
+- Shrubs, ferns, and sage as cheap instanced clusters.
+- Rocks from displaced icospheres with a rock material.
+- **Basket.** Built to the `BASKET` dimensions: galvanized pole, wire tray, two tiers of chain links, a yellow band with the hole number. Chains swing and settle when `hit` is called.
+- **Disc.** A lathe profile per class: tall blunt putter, wide sharp driver. Slightly translucent plastic with a foil stamp. Every catalog disc is distinct at a glance by color.
+- **Tee.** A concrete pad, a tee sign with the hole number, par, and length, and a bench or post nearby.
+
+## 12. Characters
+
+Golfers are built in code from a `GolferDef`. No downloaded models. This is what lets a friend become a golfer from a photo and a few numbers.
+
+- **Body.** One skinned mesh, shaped by `GolferAppearance`: height, build, muscle, shoulders, hips, chest. Real human proportions. Smooth joints. Hands that can hold a disc.
+- **Clothes.** Layered geometry or painted regions for each `TopStyle` and `BottomStyle`, with cloth-like shading. Shoes and socks.
+- **Head.** A shaped head with ears, nose, brow, and jaw. Hair meshes for each `HairStyle`, facial hair, headwear, and eyewear. Without a photo, paint the eyes, brows, and mouth onto a face texture in the golfer's colors.
+- **Photo faces.** With `appearance.face`, project the photo onto the front of the head. Fit it by the eye, mouth, and chin landmarks. Feather the edge into the skin tone, and match the skin tone to the photo. This must hold up in the portrait and in the behind-the-back camera.
+- **Motion.** Keyframed in code and scrubbed by `setThrowPose`: a backhand with an x-step and reach-back, a standstill approach, a forehand, an overhand, and a staggered-stance putt. Each has an address pose, a backswing that follows the swing meter, and a forward phase with a clear release at `THROW_TIMING[...].releaseT`. Clips: idle, celebrate, fist pump, dejected, shrug, wave. Left-handers mirror.
+- **Portraits.** `renderPortrait` draws a head-and-shoulders shot on a plain backdrop for menus. A golfer with `portrait` set shows that photo instead.
+
+### Custom golfers
+
+Friends live in `src/data/friends.ts` as `FRIENDS`, each a `GolferDef` with `custom: true`. `GOLFERS` is the roster followed by the friends. Menus list friends first.
+
+To add one:
+
+1. Run `swift tools/golfer-face.swift --input <photo> --out-dir public/golfers/<id> --overlay shots/<id>-overlay.png`. It finds the face on this machine with Apple's Vision framework and writes `face.jpg`, `face.json` (landmarks and jaw contour), and `portrait.jpg`. Check the overlay. Use the override flags when a dot is off.
+2. Add a `GolferDef` to `FRIENDS`: appearance from the photo, `appearance.face` from `face.json`, and `portrait`.
+3. Set attributes that sum to 450, a bag of ten, and the handedness.
+
+The photo's colors are not trusted. `appearance.skinTone` is the truth, and the renderer tints the face to match. Photos of people stay on the machine: crops only, no uploads. Use first names, an empty nickname and hometown, and a bio that invents nothing.
+
+## 13. Cameras and effects
+
+The camera director blends between `CameraShot`s, stays above the ground and out of trunks, and never makes the player wait: every scripted move can be cut short.
+
+- **Flyover.** A spline from the basket back to the tee, low and wide, about six seconds.
+- **Aim.** About 5 m behind and 2 m up, golfer low in the frame, the aim line down the middle. Putts sit lower and closer with the basket centered.
+- **Target.** High above the landing ring, looking down the line.
+- **Flight.** Hold behind the release for a beat, then chase the disc, easing in. Near the ground, swing to the side for the landing. For putts, stay behind the golfer and frame the basket.
+- **Hold and orbit.** The resting disc with its distance to the pin; the basket after a make; the golfer for reactions.
+- **Effects.** The preview arc as a thin ribbon that fades with distance; a landing ring and rest marker on the ground; a flight trail in the player's color; lie markers for waiting players; the putt line. Shake on trunk hits and big chain hits, scaled by intensity.
+
+## 14. UI and HUD
+
+### House style
+
+- **Colors.** Off-black `#343231`, off-white `#FAF9F6`, and one accent, lime `#32CD32`. Lime is for the thing that matters now: focus, the active player, the sweet spot. Lime text goes on off-black only. On off-white, text is off-black and lime is a fill or a rule.
+- **Type.** Serif throughout: `"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif`. Tabular lining figures for numbers. Body at 16 px or more; HUD numbers at 20 px or more.
+- **Shape.** Solid panels, square or barely rounded corners, firm rules. No gradients, glows, or glass. Links are underlined.
+- **Motion.** Nothing may add latency. Screens switch at once. No fades or slides between a press and its result. The swing meter and flight are the only moving parts.
+- **Access.** High contrast. A thick lime focus ring. Never color alone: pair it with a label or a shape. Everything works by keyboard and by gamepad. Honor `prefers-reduced-motion` by turning off camera shake.
+- **Voice.** Short sentences made of short phrases. Plain words, with a rare ten-dollar word for spice. Oxford commas. No exclamation marks. "Parked." "Chains." "Out of bounds. One stroke." "Tempest, flat, right edge. It fades home."
+
+### Screens
+
+- **Title.** The name, "Press any button."
+- **Main.** Play, Practice, Settings, Controls.
+- **Setup.** Course (name, blurb, par, length, difficulty, a hole map of the signature hole), holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, gimme distance, then one to four players. Each player picks a name, a golfer (portrait, attribute bars, bag), a device, a swing mechanic, a difficulty, and a tee. Setup remembers the last round.
+- **Loading.** A bar and a line of text.
+- **HUD.** Top left: hole, par, length; the player's name, score to par, throw number, and what the throw is for. Top right: wind arrow and speed; the mini map. Bottom left: the disc card with name, class, and flight numbers. Bottom center: lie, distance to the pin, elevation; the swing meter while swinging; the putt make chance. Bottom right: style, shot, hyzer, launch, and nose readouts, then control hints for the active device. During flight: distance, height, and speed. A standings strip for multiplayer.
+- **Hole card, callouts, hole summary, scorecard, pause, results.** Results show the final table, a winner line, and each player's stats.
+- **Settings.** Units, graphics quality, resolution scale, volumes, rumble, camera shake, flight trail, fast play.
+- **Controls.** The binding table for keyboard and for gamepad.
+
+## 15. Input
+
+One action layer over keyboard, mouse, and up to four gamepads (standard mapping). Each player is bound to one device. Menus accept any device. Hints show glyphs for the device in use.
+
+| Action | Keyboard and mouse | Gamepad |
+| --- | --- | --- |
+| Aim left and right (`aimX`) | A and D, or ← and → | Left stick |
+| Fine adjust (`fine`) | Hold Shift | Hold LT |
+| Look around (`lookX`, `lookY`) | Right-drag | Right stick while holding LB |
+| Disc next and previous | E and Q, or the wheel | RB and LB (tap) |
+| Throw style | F | X |
+| Shot type | T | Y |
+| Hyzer more and less | ] and [ | D-pad right and left |
+| Launch up and down | ↑ and ↓ | D-pad up and down |
+| Nose up and down | . and , | LT plus D-pad up and down |
+| Target view (hold) | V | RT |
+| Hole map | M | View |
+| Scorecard (hold) | Tab | Left stick click |
+| Caddie reset | C | Right stick click |
+| Swing, 3-click | Space or left click | A |
+| Swing, analog | Left-drag down, then flick up | Right stick down, then up |
+| Skip or fast-forward | Space or Enter | A |
+| Retry (practice) | R | View, held |
+| Pause | Esc | Menu |
+| Menus | Arrows or WASD, Enter, Esc | D-pad or left stick, A, B |
+
+Dead zone 0.15. Rumble on chains, trunk hits, and a perfect swing when `settings.rumble` is on. Handle connect and disconnect at any time; if a player's pad drops, pause and say so.
+
+## 16. Audio
+
+All sound is synthesized with Web Audio. No samples.
+
+- Ambience by theme: wind through firs and a creek; surf and gulls; dry wind and a far raven. Wind level follows wind speed.
+- The disc: a snap at release, a whir in flight that follows speed and pans with position.
+- Hits: a woody knock for trunks, a rustle for foliage, a thud by surface for ground, a scrape for skips, a splash, a rock clack.
+- The basket: chains are a burst of bright, inharmonic, short-decay partials, heavier with intensity. A dull clang for the cage, a ping for the pole, a clank for the band.
+- The meter: a soft lock tick, and a brighter one for a perfect swing.
+- The gallery: light claps for good shots, a cheer for an ace, a groan for a spit-out. Sparse.
+- UI: three quiet ticks for move, select, and back.
+
+## 17. Game flow
+
+The director (`src/app`) owns the frame loop and the sequence. It reads input, runs the round engine, calls physics, and drives the renderer, cameras, UI, and audio.
+
+1. **Boot.** Show the title at once. Load settings. Create input, UI, and audio. Create the renderer when first needed.
+2. **Menu.** The UI emits `startRound`.
+3. **Load.** Build the world for the first hole, load the theme's assets, build the hole view and the golfers. Show progress.
+4. **Hole intro.** Flyover with the hole card. Any press skips. `fastPlay` skips it.
+5. **Turn.** Place the golfer at the lie. Ask the caddie. Then loop:
+   - **Aim.** Read input, update the setup, recompute the preview, feed the camera and the HUD.
+   - **Swing.** Run the player's swing controller. The golfer's backswing follows the meter. A cancel returns to aim.
+   - **Release.** Call `computeRelease` and `simulateThrow`. Play the forward motion; start the flight at `releaseT`.
+   - **Flight.** Play the samples back in real time. Fire sounds, shake, rumble, and chain hits from the events. Show live distance. Holding skip runs at four times speed.
+   - **Outcome.** Call `resolveThrow`. Show callouts, the distance thrown, and the distance left. Play the golfer's reaction. Any press moves on.
+6. **Advance.** Next turn, the hole summary and scorecard, the next hole, or the results.
+7. **Pause** at any time: resume, scorecard, settings, controls, restart, quit.
+
+Hot-seat rules: show whose turn it is, in their color, and read only their device during aim and swing.
+
+## 18. Data
+
+### Discs
+
+All 175 g except putters at 174 g. Diameters: putters 0.212 m, midranges 0.217 m, drivers 0.211 m. Rim width grows with speed, from 0.010 m to 0.023 m. Makers are fictional.
+
+| id | Name | Maker | Class | Speed | Glide | Turn | Fade | Color |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anchor | Anchor | Tidewater | putter | 2 | 3 | 0 | 1 | `#F2F0E8` |
+| wisp | Wisp | Tidewater | putter | 2 | 4 | −1 | 0 | `#F4C542` |
+| bulwark | Bulwark | Ironwood | putter | 3 | 2 | 0 | 3 | `#3B5BA5` |
+| compass | Compass | Ironwood | midrange | 5 | 5 | −1 | 1 | `#E4572E` |
+| keystone | Keystone | Ironwood | midrange | 5 | 4 | 0 | 3 | `#6C4AB6` |
+| drifter | Drifter | Tidewater | midrange | 4 | 5 | −2 | 0 | `#7BC8F6` |
+| ridgeline | Ridgeline | Northfork | fairway | 7 | 5 | −1 | 2 | `#2E9E5B` |
+| switchback | Switchback | Northfork | fairway | 7 | 6 | −3 | 1 | `#FF8FB1` |
+| talon | Talon | Ironwood | fairway | 9 | 3 | 0 | 4 | `#B3202A` |
+| kestrel | Kestrel | Northfork | fairway | 9 | 5 | −2 | 2 | `#F28C28` |
+| feather | Feather | Tidewater | fairway | 6 | 5 | −4 | 0 | `#C9F0C1` |
+| javelin | Javelin | Ironwood | distance | 10 | 4 | 0 | 3 | `#1F6F78` |
+| halcyon | Halcyon | Tidewater | distance | 10 | 6 | −2 | 1 | `#9AD1D4` |
+| mirage | Mirage | Northfork | distance | 11 | 5 | −3 | 1 | `#D96BFF` |
+| tempest | Tempest | Northfork | distance | 12 | 5 | −1 | 3 | `#2D7DD2` |
+| monolith | Monolith | Ironwood | distance | 12 | 3 | 0 | 4 | `#4A4A4A` |
+| zephyr | Zephyr | Tidewater | distance | 13 | 6 | −2 | 2 | `#FFD23F` |
+| gale | Gale | Northfork | distance | 13 | 4 | −1 | 3 | `#00A6A6` |
+
+### Golfers
+
+Six attributes, each 40–99. Every golfer sums to 450.
+
+| id | Name | Nickname | Hand | Style | Pow | Acc | Ctl | Putt | FH | Scr |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mara | Mara Okafor | The Surveyor | right | backhand | 68 | 92 | 84 | 78 | 62 | 66 |
+| dane | Dane Halvorsen | Cannon | right | backhand | 95 | 66 | 64 | 68 | 80 | 77 |
+| priya | Priya Raman | Deadbolt | right | backhand | 64 | 76 | 78 | 95 | 67 | 70 |
+| tomas | Tomás Vega | Sidewinder | right | forehand | 82 | 72 | 70 | 70 | 95 | 61 |
+| june | June Castellanos | Houdini | right | backhand | 74 | 70 | 76 | 76 | 70 | 84 |
+| bo | Bo Whitaker | Steady | right | backhand | 75 | 75 | 75 | 75 | 75 | 75 |
+| ingrid | Ingrid Solheim | The Sculptor | right | backhand | 70 | 80 | 95 | 72 | 68 | 65 |
+| kofi | Kofi Mensah | Southpaw | left | backhand | 86 | 78 | 70 | 66 | 72 | 78 |
+
+Looks should differ in height, build, skin tone, hair, and kit, so each golfer reads from behind at a glance. Heights from 1.60 m to 1.96 m. Write a two-line bio and a hometown for each. Ten discs each: every bag has two putters (one is `putterId`), two or three midranges, two or three fairway drivers, and three or four distance drivers, picked to suit the golfer. Slower arms carry more understable drivers.
+
+Player colors, in order: `#32CD32`, `#F2A541`, `#5AB1F2`, `#E86A92`.
+
+### Difficulty
+
+| id | Label | Meter speed | Sweet spot | Error scale | Noise scale | Wind scale | Preview | Putt assist | Caddie auto |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rookie | Rookie | 0.75 | 1.6 | 0.55 | 0.6 | 0.6 | full | aimAndLine | yes |
+| amateur | Amateur | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | full | aimAndLine | yes |
+| pro | Pro | 1.2 | 0.75 | 1.3 | 1.15 | 1.0 | noWind | line | yes |
+| tour | Tour | 1.4 | 0.55 | 1.6 | 1.3 | 1.0 | landing | none | no |
+
+Amateur is the default. Gimmes default to 3 m. Pickup defaults to par plus four.
+
+### Wind presets
+
+Speed ranges in m/s at 10 m: calm 0–1.5 (gust 0.1), breezy 2–4.5 (0.3), windy 5–8 (0.4), gusty 4–9 (0.9).
+
+### Bot personas
+
+| id | Timing SD (ms) | Power SD | Path SD | Tempo SD | Aim slip chance | Aim slip (deg) |
+| --- | --- | --- | --- | --- | --- | --- |
+| novice | 75 | 0.07 | 0.45 | 0.50 | 0.35 | 6 |
+| casual | 45 | 0.045 | 0.30 | 0.35 | 0.15 | 3 |
+| skilled | 28 | 0.025 | 0.18 | 0.20 | 0.05 | 2 |
+| expert | 16 | 0.015 | 0.10 | 0.12 | 0 | 0 |
+
+A persona presses the swing button at the right moment plus Gaussian error, through the real swing controller. The novice also holds the power press late or early more often.
+
+### Constants
+
+`core/constants.ts` holds: `TITLE = 'Ace Run'`; `GRAVITY = 9.81`; `AIR_DENSITY = 1.2`; `CIRCLE1_M = 10`; `CIRCLE2_M = 20`; `SURFACE_TYPES` in the order of the `SurfaceType` union (raster codes); `BASKET` as in section 5; `RELEASE_HEIGHT = { backhand: 1.0, forehand: 0.95, tomahawk: 2.0, thumber: 2.0, putt: 1.05 }` for a 1.8 m golfer; `THROW_TIMING` by shot: drive and roller `{ forwardS: 0.42, releaseT: 0.62 }`, approach `{ 0.36, 0.60 }`, putt `{ 0.30, 0.55 }`, overhand `{ 0.40, 0.60 }`; `PLAYER_COLORS`; and `SURFACE_PROPS`:
+
+| Surface | Friction | Restitution | Drag (1/m) | Lie power | Lie error |
+| --- | --- | --- | --- | --- | --- |
+| tee | 0.55 | 0.35 | 0.25 | 1.00 | 1.00 |
+| fairway | 0.45 | 0.25 | 0.55 | 1.00 | 1.00 |
+| green | 0.42 | 0.22 | 0.45 | 1.00 | 1.00 |
+| rough | 0.55 | 0.15 | 1.4 | 0.93 | 1.18 |
+| deepRough | 0.60 | 0.10 | 2.4 | 0.86 | 1.35 |
+| forestFloor | 0.50 | 0.18 | 1.0 | 0.92 | 1.20 |
+| dirt | 0.50 | 0.38 | 0.35 | 0.97 | 1.08 |
+| sand | 0.70 | 0.05 | 3.5 | 0.88 | 1.25 |
+| rock | 0.45 | 0.50 | 0.20 | 0.95 | 1.15 |
+| path | 0.55 | 0.42 | 0.20 | 1.00 | 1.00 |
+| water | 0.90 | 0.00 | 8.0 | 1.00 | 1.00 |
+
+The physics owner may tune friction, restitution, and drag. The balance pass may tune lie power and lie error.
+
+## 19. Balance
+
+The game must not be too hard. A first-timer on default settings should finish every hole, score near bogey golf or better, and improve fast. Bots stand in for people: each persona drives the real swing controllers with human-sized timing error, takes the caddie's advice, and plays full rounds headless.
+
+`npm run playtest` runs many seeded rounds and prints, per course, difficulty, persona, and golfer: mean and spread of score to par, per-hole means, fairway hits, circle-1 and circle-2 putting, OB per round, drive distance, and the rate of holes at par plus four or worse.
+
+### Targets
+
+Score to par over 18 holes, Bo Whitaker, 3-click, the course's default wind, averaged over the three courses:
+
+| Difficulty | Persona | Mean score to par |
+| --- | --- | --- |
+| Rookie | novice | −2 to +6 |
+| Rookie | casual | −8 to −1 |
+| Amateur | novice | +6 to +16 |
+| Amateur | casual | −1 to +7 |
+| Amateur | skilled | −9 to −2 |
+| Pro | skilled | −4 to +4 |
+| Pro | expert | −10 to −3 |
+| Tour | expert | −5 to +3 |
+
+Also:
+
+- **Holes.** On Amateur with the casual persona, no hole averages worse than par plus one. Holes at par plus four or worse stay under 3%. No hole needs a carry the shortest-armed golfer cannot make or avoid.
+- **Putting** (Amateur, casual, putting 75). Inside 3.3 m: 97% or better. Circle 1 beyond that (C1X): 65–80%. Circle 2: 18–35%.
+- **Driving** (Amateur, casual). Fairway hits: forest 45–65%, links 60–80%, desert 55–75%.
+- **OB per 18** (Amateur, casual). Forest 1.0 or less. Links 2.0 or less. Desert 1.5 or less.
+- **Golfers.** With the skilled persona on Amateur, each golfer's mean over all three courses is within 1.5 strokes of the roster mean. Each golfer leads the roster in at least one stat.
+- **Analog and 3-click.** For the same persona the two mechanics score within 2 strokes of each other.
+- **Wind.** Windy adds 2–6 strokes on the links and 3 or fewer in the forest.
+- **Courses.** Mean score to par ranks Saltgrass, then Cedar Hollow, then Copper Mesa, easiest to hardest, in the course's default wind.
+
+Tune `TUNING` first. Change course data when a single hole is the outlier. Change physics only when the physics is wrong.

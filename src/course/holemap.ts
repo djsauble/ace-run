@@ -1,0 +1,724 @@
+/**
+ * Top-down hole maps for the HUD mini map, the menus, and course authoring. Muted natural tones, a
+ * subtle hillshade, trees as canopy dots, OB hatching, and the tee, basket, mandos, and drop zones.
+ * The hole is turned so play runs up the screen and fills the canvas.
+ *
+ * Works with any CanvasRenderingContext2D. The ground is painted into an ImageData, so a context
+ * without createImageData (a bare test double) gets the vector layers only.
+ */
+import { SURFACE_TYPES } from '../core/constants';
+import { dirToHeading, headingToDir } from '../core/math';
+import { formatDistance } from '../core/units';
+import type { HoleWorld, SurfaceType, ThemeId, TreeInstance, Vec2, Vec3 } from '../core/types';
+import { THEMES } from './themes';
+import { worldInternals } from './world';
+
+/** How drawHoleMap frames and decorates a hole. */
+export interface HoleMapOptions {
+  /** Canvas pixels to fill. Defaults to the canvas size. */
+  width?: number;
+  height?: number;
+  /** Margin around the hole (px). */
+  padding?: number;
+  /** Rotate so the tee is at the bottom and the basket at the top. Default true. */
+  teeUp?: boolean;
+  tee?: 'pro' | 'am';
+  showTrees?: boolean;
+  showOb?: boolean;
+  /** Player lies to mark. */
+  lies?: { position: Vec3; color: string }[];
+  /** Aim line from a point along a heading, with an optional landing ring. */
+  aim?: { from: Vec3; heading: number; landing: Vec3 | null } | null;
+  /** Show a distance scale bar in these units. */
+  units?: 'ft' | 'm';
+  /** Top-left corner of the map on the canvas (px). Default 0, 0. */
+  x?: number;
+  y?: number;
+  /** Ground raster resolution per canvas pixel. Default 1. */
+  pixelRatio?: number;
+  /** 'hole' frames the fairway and its surroundings; 'bounds' frames the whole world. Default 'hole'. */
+  fit?: 'hole' | 'bounds';
+  /** Draw the scale bar. Default true. */
+  showScale?: boolean;
+}
+
+/** World-to-canvas mapping for a drawn map. */
+export interface MapFrame {
+  /** Rotation applied so the given heading points up. */
+  rot: number;
+  /** Canvas pixels per meter. */
+  scale: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  toScreen(x: number, z: number): { x: number; y: number };
+  toWorld(px: number, py: number): Vec2;
+  /** Identifies the framing, for caching. */
+  key: string;
+}
+
+const INK = '#343231';
+const PAPER = '#FAF9F6';
+const OB_RED = '#B8432F';
+const HAZARD = '#D9962B';
+
+const BASE: Record<SurfaceType, [number, number, number]> = {
+  tee: [214, 208, 194],
+  fairway: [146, 170, 104],
+  green: [172, 198, 122],
+  rough: [116, 140, 84],
+  deepRough: [128, 138, 88],
+  forestFloor: [86, 100, 66],
+  dirt: [178, 150, 112],
+  sand: [226, 212, 168],
+  rock: [148, 140, 130],
+  path: [196, 182, 156],
+  water: [104, 146, 168],
+};
+
+export function surfaceColor(theme: ThemeId, s: SurfaceType): [number, number, number] {
+  return THEMES[theme].mapTint[s] ?? BASE[s];
+}
+
+/** Frame a map: rotation, scale, and placement. */
+export function holeMapFrame(world: HoleWorld, opts: HoleMapOptions, canvasW: number, canvasH: number): MapFrame {
+  const W = opts.width ?? canvasW;
+  const H = opts.height ?? canvasH;
+  const ox = opts.x ?? 0;
+  const oy = opts.y ?? 0;
+  const pad = opts.padding ?? Math.round(Math.min(W, H) * 0.05);
+  const tee = world.tees[opts.tee ?? 'pro'];
+  const rot = opts.teeUp === false ? 0 : dirToHeading(world.basket.x - tee.x, world.basket.z - tee.z);
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const pts: Vec2[] = [];
+  if (opts.fit === 'bounds') {
+    const b = world.bounds;
+    pts.push({ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ });
+  } else {
+    const n = world.path.length;
+    for (let i = 0; i < n; i += 2) {
+      const p = world.path[i];
+      const q = world.path[Math.min(n - 1, i + 1)];
+      const r = world.path[Math.max(0, i - 1)];
+      const dx = q.x - r.x;
+      const dz = q.z - r.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const w = world.pathHalfWidth[i] + 14;
+      pts.push({ x: p.x - (dz / len) * w, z: p.z + (dx / len) * w }, { x: p.x + (dz / len) * w, z: p.z - (dx / len) * w });
+    }
+    for (const t of [world.tees.pro, world.tees.am]) {
+      pts.push({ x: t.x, z: t.z });
+      const d = headingToDir(t.heading);
+      pts.push({ x: t.x - d.x * 8, z: t.z - d.z * 8 });
+    }
+    const gr = world.greenRadius + 6;
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      pts.push({ x: world.basket.x + Math.cos(a) * gr, z: world.basket.z + Math.sin(a) * gr });
+    }
+    for (const m of world.mandos) pts.push({ x: m.post.x, z: m.post.z });
+    for (const m of world.mandos) if (m.dropZone) pts.push(m.dropZone);
+    if (world.dropZone) pts.push(world.dropZone);
+  }
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  const grow = (p: Vec2) => {
+    const u = c * p.x + s * p.z;
+    const v = -s * p.x + c * p.z;
+    minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+    minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+  };
+  for (const p of pts) grow(p);
+  const fit = () => Math.max(1e-3, Math.min((W - 2 * pad) / Math.max(1, maxU - minU), (H - 2 * pad) / Math.max(1, maxV - minV)));
+  // The frame stays put while lies are on the map, so a HUD map does not jump; it widens for a lie that is not.
+  let scale = fit();
+  if (opts.fit !== 'bounds' && opts.lies?.length) {
+    const cu0 = (minU + maxU) / 2, cv0 = (minV + maxV) / 2;
+    const hu = (W / 2 - pad / 2) / scale, hv = (H / 2 - pad / 2) / scale;
+    let outside = false;
+    for (const l of opts.lies) {
+      const u = c * l.position.x + s * l.position.z;
+      const v = -s * l.position.x + c * l.position.z;
+      if (Math.abs(u - cu0) > hu || Math.abs(v - cv0) > hv) outside = true;
+    }
+    if (outside) {
+      for (const l of opts.lies) grow(l.position);
+      scale = fit();
+    }
+  }
+  const cu = (minU + maxU) / 2;
+  const cv = (minV + maxV) / 2;
+  const sx = ox + W / 2;
+  const sy = oy + H / 2;
+  return {
+    rot, scale, x: ox, y: oy, width: W, height: H,
+    key: `${rot}|${scale}|${cu}|${cv}|${W}|${H}`,
+    toScreen(x, z) {
+      const u = c * x + s * z - cu;
+      const v = -s * x + c * z - cv;
+      return { x: sx + u * scale, y: sy + v * scale };
+    },
+    toWorld(px, py) {
+      const u = (px - sx) / scale + cu;
+      const v = (py - sy) / scale + cv;
+      return { x: c * u - s * v, z: s * u + c * v };
+    },
+  };
+}
+
+/* ───────────────────────── Ground raster ───────────────────────── */
+
+interface Shading {
+  rot: number;
+  shade: Float32Array;
+  depth: Float32Array;
+}
+const SHADE_CACHE = new WeakMap<HoleWorld, Shading>();
+
+/** Hillshade per node for a light from the map's upper left, plus water depth per node. */
+function shading(world: HoleWorld, rot: number): Shading {
+  const cached = SHADE_CACHE.get(world);
+  if (cached && cached.rot === rot) return cached;
+  const g = world.grid;
+  const shade = new Float32Array(g.cols * g.rows);
+  const depth = cached?.depth ?? new Float32Array(g.cols * g.rows);
+  // Light from the upper left of the screen, turned back into world axes.
+  const lu = -0.62, lv = -0.62;
+  const c = Math.cos(rot), s = Math.sin(rot);
+  const lx = c * lu - s * lv;
+  const lz = s * lu + c * lv;
+  const ly = 0.75;
+  const ll = Math.hypot(lx, ly, lz);
+  const flat = ly / ll;
+  for (let r = 0; r < g.rows; r++) {
+    for (let col = 0; col < g.cols; col++) {
+      const i = r * g.cols + col;
+      const cl = Math.max(0, col - 1), cr = Math.min(g.cols - 1, col + 1);
+      const ru = Math.max(0, r - 1), rd = Math.min(g.rows - 1, r + 1);
+      const dx = (g.heights[r * g.cols + cr] - g.heights[r * g.cols + cl]) / ((cr - cl) * g.cell || 1);
+      const dz = (g.heights[rd * g.cols + col] - g.heights[ru * g.cols + col]) / ((rd - ru) * g.cell || 1);
+      const inv = 1 / Math.sqrt(dx * dx + 1 + dz * dz);
+      const lam = ((-dx * lx + ly - dz * lz) * inv) / ll;
+      shade[i] = Math.max(0.72, Math.min(1.18, 1 + 0.6 * (lam - flat)));
+    }
+  }
+  if (!cached) {
+    for (let r = 0; r < g.rows; r++) {
+      for (let col = 0; col < g.cols; col++) {
+        const i = r * g.cols + col;
+        if (SURFACE_TYPES[g.surface[i]] !== 'water') continue;
+        const x = g.originX + col * g.cell;
+        const z = g.originZ + r * g.cell;
+        const lvl = world.waterLevelAt(x, z);
+        depth[i] = Number.isFinite(lvl) ? Math.max(0, lvl - g.heights[i]) : 0.5;
+      }
+    }
+  }
+  const out = { rot, shade, depth };
+  SHADE_CACHE.set(world, out);
+  return out;
+}
+
+const GROUND_CACHE = new WeakMap<HoleWorld, { key: string; image: OffscreenCanvas }>();
+
+function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, pr: number): void {
+  if (typeof ctx.createImageData !== 'function') return;
+  const w = Math.max(1, Math.round(f.width * pr));
+  const h = Math.max(1, Math.round(f.height * pr));
+  // The HUD redraws for every aim change; the ground under it only changes with the framing.
+  const key = `${f.key}|${pr}`;
+  const hit = GROUND_CACHE.get(world);
+  if (hit && hit.key === key) {
+    ctx.drawImage(hit.image, f.x, f.y, f.width, f.height);
+    return;
+  }
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+  const g = world.grid;
+  const { shade, depth } = shading(world, f.rot);
+  const internals = worldInternals(world);
+  const theme = world.theme;
+  const palette = SURFACE_TYPES.map((s) => surfaceColor(theme, s));
+  const waterCode = SURFACE_TYPES.indexOf('water');
+  const fairwayCode = SURFACE_TYPES.indexOf('fairway');
+  const roughCode = SURFACE_TYPES.indexOf('rough');
+  const water = surfaceColor(theme, 'water');
+  const deep: [number, number, number] = [58, 96, 122];
+  const off = surfaceColor(theme, THEMES[theme].offFairway);
+  const b = world.bounds;
+  const pxPerM = f.scale * pr;
+  const sub = pxPerM < 0.9 ? 2 : 1;
+  const smooth = pxPerM > 1.2;
+  const c = Math.cos(f.rot), s = Math.sin(f.rot);
+  const p0 = f.toWorld(f.x, f.y);
+  // World step per raster pixel along screen x and y.
+  const ux = (c / f.scale) / pr, uz = (s / f.scale) / pr;
+  const vx = (-s / f.scale) / pr, vz = (c / f.scale) / pr;
+  const rgb = [0, 0, 0];
+  const sampleNode = (x: number, z: number, out: number[]) => {
+    if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) {
+      const wet = internals ? internals.water.count > 0 && internals.water.contains(x, z) : false;
+      // Water past the bounds is the open sea or a creek running on: show it at depth.
+      const base = wet ? deep : off;
+      const k = wet ? 1 : 0.72;
+      out[0] = base[0] * k; out[1] = base[1] * k; out[2] = base[2] * k;
+      return;
+    }
+    const fx = (x - g.originX) / g.cell;
+    const fz = (z - g.originZ) / g.cell;
+    if (smooth) {
+      let c0 = Math.floor(fx), r0 = Math.floor(fz);
+      if (c0 > g.cols - 2) c0 = g.cols - 2;
+      if (r0 > g.rows - 2) r0 = g.rows - 2;
+      const tx = fx - c0, tz = fz - r0;
+      const base = r0 * g.cols + c0;
+      const wa = g.surface[base] === waterCode, wb = g.surface[base + 1] === waterCode;
+      const wc = g.surface[base + g.cols] === waterCode, wd = g.surface[base + g.cols + 1] === waterCode;
+      // Shorelines from the exact outline, not the 1 m nodes, so coasts are not stair-stepped.
+      let mode = 0;
+      if (wa || wb || wc || wd) {
+        if (wa && wb && wc && wd) mode = 1;
+        else mode = world.waterLevelAt(x, z) > -Infinity ? 1 : -1;
+      }
+      out[0] = out[1] = out[2] = 0;
+      let sum = 0;
+      // Mixed fairway, rough, tee, or green corners: decide this pixel from the margins and the
+      // exact tests, so edges stay ragged but smooth instead of showing 1 m blocks.
+      let pick = -1;
+      if (mode === 0 && internals) {
+        const ca = g.surface[base], cb = g.surface[base + 1], cc = g.surface[base + g.cols], cd = g.surface[base + g.cols + 1];
+        if (ca !== cb || ca !== cc || ca !== cd) {
+          const exact = world.surfaceAt(x, z);
+          if (exact === 'tee' || exact === 'green') pick = SURFACE_TYPES.indexOf(exact);
+          else {
+            const lerp4 = (arr: Float32Array) => {
+              const a = arr[base] + (arr[base + 1] - arr[base]) * tx;
+              const b2 = arr[base + g.cols] + (arr[base + g.cols + 1] - arr[base + g.cols]) * tx;
+              return a + (b2 - a) * tz;
+            };
+            const has = (code: number) => ca === code || cb === code || cc === code || cd === code;
+            const fm = lerp4(internals.fairwayMargin);
+            if (has(fairwayCode) && fm <= 0) pick = fairwayCode;
+            else if (has(roughCode) && fm > 0 && lerp4(internals.roughMargin) <= 0) pick = roughCode;
+          }
+        }
+      }
+      for (let k = 0; k < 4; k++) {
+        const ci = c0 + (k & 1);
+        const ri = r0 + (k >> 1);
+        const ni = ri * g.cols + ci;
+        const isWater = g.surface[ni] === waterCode;
+        if ((mode === 1 && !isWater) || (mode === -1 && isWater)) continue;
+        const wgt = ((k & 1) ? tx : 1 - tx) * ((k >> 1) ? tz : 1 - tz) + 1e-6;
+        if (pick >= 0) {
+          const col = palette[pick];
+          const sh = shade[ni];
+          out[0] += col[0] * sh * wgt; out[1] += col[1] * sh * wgt; out[2] += col[2] * sh * wgt;
+          sum += wgt;
+          continue;
+        }
+        nodeColor(ni, rgb);
+        out[0] += rgb[0] * wgt; out[1] += rgb[1] * wgt; out[2] += rgb[2] * wgt;
+        sum += wgt;
+      }
+      if (sum > 0) { out[0] /= sum; out[1] /= sum; out[2] /= sum; }
+      else { out[0] = water[0]; out[1] = water[1]; out[2] = water[2]; }
+      return;
+    }
+    nodeColor(Math.round(fz) * g.cols + Math.round(fx), out);
+  };
+  const nodeColor = (i: number, out: number[]) => {
+    const code = g.surface[i];
+    const col = palette[code];
+    let k = shade[i];
+    if (SURFACE_TYPES[code] === 'water') {
+      const t = Math.min(1, depth[i] / 2.2);
+      out[0] = water[0] + (deep[0] - water[0]) * t;
+      out[1] = water[1] + (deep[1] - water[1]) * t;
+      out[2] = water[2] + (deep[2] - water[2]) * t;
+      return;
+    }
+    if (g.ob[i] === 1) k *= 0.9;
+    out[0] = col[0] * k; out[1] = col[1] * k; out[2] = col[2] * k;
+  };
+  const acc = [0, 0, 0];
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      let r = 0, gg = 0, bb = 0;
+      for (let sj = 0; sj < sub; sj++) {
+        for (let si = 0; si < sub; si++) {
+          const pu = i + (si + 0.5) / sub;
+          const pv = j + (sj + 0.5) / sub;
+          const x = p0.x + ux * pu + vx * pv;
+          const z = p0.z + uz * pu + vz * pv;
+          sampleNode(x, z, acc);
+          r += acc[0]; gg += acc[1]; bb += acc[2];
+        }
+      }
+      const n = sub * sub;
+      const o = (j * w + i) * 4;
+      data[o] = r / n;
+      data[o + 1] = gg / n;
+      data[o + 2] = bb / n;
+      data[o + 3] = 255;
+    }
+  }
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const oc = new OffscreenCanvas(w, h);
+    const octx = oc.getContext('2d');
+    if (octx) {
+      octx.putImageData(img, 0, 0);
+      GROUND_CACHE.set(world, { key, image: oc });
+      ctx.drawImage(oc, f.x, f.y, f.width, f.height);
+      return;
+    }
+  }
+  ctx.putImageData(img, Math.round(f.x), Math.round(f.y));
+}
+
+/* ───────────────────────── Vector layers ───────────────────────── */
+
+const TREE_ORDER = new WeakMap<HoleWorld, TreeInstance[]>();
+
+function treeColor(t: TreeInstance, theme: ThemeId): string {
+  switch (t.archetype) {
+    case 'conifer': return theme === 'desert' ? 'rgba(66, 82, 52, 0.85)' : 'rgba(34, 56, 40, 0.82)';
+    case 'broadleaf': return 'rgba(64, 88, 44, 0.78)';
+    case 'shrub': return t.species === 'sage' ? 'rgba(150, 156, 128, 0.85)' : 'rgba(78, 102, 58, 0.75)';
+    case 'snag': return 'rgba(112, 96, 82, 0.9)';
+  }
+}
+
+function drawTrees(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  let order = TREE_ORDER.get(world);
+  if (!order) {
+    order = world.trees.slice().sort((a, b) => a.height - b.height);
+    TREE_ORDER.set(world, order);
+  }
+  const big = f.scale >= 1.2;
+  const minR = Math.max(0.5, 0.45 * unit);
+  if (big) {
+    // Soft shadows to the lower right, under the crowns.
+    ctx.fillStyle = 'rgba(20, 28, 18, 0.22)';
+    for (const t of order) {
+      if (t.archetype === 'snag') continue;
+      const p = f.toScreen(t.x, t.z);
+      const r = Math.max(minR, t.canopyRadius * f.scale);
+      ctx.beginPath();
+      ctx.arc(p.x + r * 0.3, p.y + r * 0.3, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (const t of order) {
+    const p = f.toScreen(t.x, t.z);
+    const r = t.archetype === 'snag' ? Math.max(minR, t.trunkRadius * 2.5 * f.scale) : Math.max(minR, t.canopyRadius * f.scale);
+    ctx.fillStyle = treeColor(t, world.theme);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    if (big && t.archetype !== 'shrub' && r > 3) {
+      ctx.strokeStyle = 'rgba(16, 24, 16, 0.35)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+  }
+}
+
+function polyPath(ctx: CanvasRenderingContext2D, f: MapFrame, poly: Vec2[]): void {
+  ctx.beginPath();
+  poly.forEach((p, i) => {
+    const q = f.toScreen(p.x, p.z);
+    if (i === 0) ctx.moveTo(q.x, q.y);
+    else ctx.lineTo(q.x, q.y);
+  });
+  ctx.closePath();
+}
+
+function drawOb(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  for (const o of world.obRegions) {
+    const color = o.kind === 'ob' ? OB_RED : HAZARD;
+    ctx.save();
+    polyPath(ctx, f, o.polygon);
+    ctx.fillStyle = o.kind === 'ob' ? 'rgba(184, 67, 47, 0.14)' : 'rgba(217, 150, 43, 0.14)';
+    ctx.fill();
+    ctx.clip();
+    // Diagonal hatching across the region's screen box.
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of o.polygon) {
+      const q = f.toScreen(p.x, p.z);
+      minX = Math.min(minX, q.x); maxX = Math.max(maxX, q.x); minY = Math.min(minY, q.y); maxY = Math.max(maxY, q.y);
+    }
+    const gap = Math.max(4, 6 * unit);
+    ctx.strokeStyle = o.kind === 'ob' ? 'rgba(184, 67, 47, 0.55)' : 'rgba(217, 150, 43, 0.6)';
+    ctx.lineWidth = Math.max(1, 0.9 * unit);
+    ctx.beginPath();
+    for (let k = minX - (maxY - minY); k < maxX; k += gap) {
+      ctx.moveTo(k, maxY);
+      ctx.lineTo(k + (maxY - minY), minY);
+    }
+    ctx.stroke();
+    ctx.restore();
+    polyPath(ctx, f, o.polygon);
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(2, 2.6 * unit);
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.2, 1.5 * unit);
+    ctx.stroke();
+  }
+}
+
+function drawBoundsVeil(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  const b = world.bounds;
+  polyPath(ctx, f, [{ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ }]);
+  ctx.strokeStyle = 'rgba(52, 50, 49, 0.55)';
+  ctx.lineWidth = Math.max(1, unit);
+  ctx.setLineDash([4 * unit, 3 * unit]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function teePoly(t: { x: number; z: number; heading: number; width: number; length: number }): Vec2[] {
+  const d = headingToDir(t.heading);
+  const rx = -d.z, rz = d.x;
+  const hl = t.length / 2, hw = t.width / 2;
+  return [
+    { x: t.x + d.x * hl + rx * hw, z: t.z + d.z * hl + rz * hw },
+    { x: t.x + d.x * hl - rx * hw, z: t.z + d.z * hl - rz * hw },
+    { x: t.x - d.x * hl - rx * hw, z: t.z - d.z * hl - rz * hw },
+    { x: t.x - d.x * hl + rx * hw, z: t.z - d.z * hl + rz * hw },
+  ];
+}
+
+function drawTees(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number, which: 'pro' | 'am'): void {
+  const order: ('pro' | 'am')[] = which === 'pro' ? ['am', 'pro'] : ['pro', 'am'];
+  for (const id of order) {
+    const t = world.tees[id];
+    const active = id === which;
+    // Keep pads readable on small maps.
+    const grow = Math.max(1, (4.5 * unit) / (t.length * f.scale));
+    polyPath(ctx, f, teePoly({ ...t, width: t.width * grow, length: t.length * grow }));
+    ctx.fillStyle = active ? '#E4DDCC' : 'rgba(214, 208, 194, 0.8)';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = active ? Math.max(1.2, 1.4 * unit) : Math.max(0.8, 0.8 * unit);
+    ctx.stroke();
+  }
+}
+
+function drawBasket(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  const p = f.toScreen(world.basket.x, world.basket.z);
+  if (f.scale >= 1.2) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 10 * f.scale, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(250, 249, 246, 0.6)';
+    ctx.lineWidth = Math.max(1, unit * 0.9);
+    ctx.setLineDash([3 * unit, 3 * unit]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  const r = Math.max(3.5, 4 * unit, 0.9 * f.scale);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = PAPER;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.4, 1.5 * unit);
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 0.38, 0, Math.PI * 2);
+  ctx.fillStyle = INK;
+  ctx.fill();
+}
+
+function arrow(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, head: number): void {
+  const a = Math.atan2(y1 - y0, x1 - x0);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.moveTo(x1 - Math.cos(a - 0.5) * head, y1 - Math.sin(a - 0.5) * head);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x1 - Math.cos(a + 0.5) * head, y1 - Math.sin(a + 0.5) * head);
+}
+
+function drawMandos(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  for (const m of world.mandos) {
+    const a = f.toScreen(m.missLine[0].x, m.missLine[0].z);
+    const b = f.toScreen(m.missLine[1].x, m.missLine[1].z);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(2.5, 3 * unit);
+    ctx.stroke();
+    ctx.strokeStyle = OB_RED;
+    ctx.lineWidth = Math.max(1.4, 1.6 * unit);
+    ctx.stroke();
+    // Direction of play at the post is perpendicular to the miss line.
+    const lx = b.x - a.x, ly = b.y - a.y;
+    const len = Math.hypot(lx, ly) || 1;
+    const sideX = -lx / len, sideY = -ly / len;
+    let fx = -sideY, fy = sideX;
+    // Point the arrow away from the tee.
+    const tee = f.toScreen(world.tees.pro.x, world.tees.pro.z);
+    if ((a.x - tee.x) * fx + (a.y - tee.y) * fy < 0) { fx = -fx; fy = -fy; }
+    const off = Math.max(6, 7 * unit);
+    const al = Math.max(10, 12 * unit);
+    const cx = a.x + sideX * off, cy = a.y + sideY * off;
+    arrow(ctx, cx - fx * al * 0.5, cy - fy * al * 0.5, cx + fx * al * 0.5, cy + fy * al * 0.5, Math.max(4, 4.5 * unit));
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(2.6, 3.2 * unit);
+    ctx.stroke();
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(1.3, 1.6 * unit);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, Math.max(2.5, 2.8 * unit), 0, Math.PI * 2);
+    ctx.fillStyle = OB_RED;
+    ctx.fill();
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(1, unit);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+}
+
+function drawDropZones(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  const zones: Vec3[] = [];
+  if (world.dropZone) zones.push(world.dropZone);
+  for (const m of world.mandos) if (m.dropZone) zones.push(m.dropZone);
+  for (const z of zones) {
+    const p = f.toScreen(z.x, z.z);
+    const r = Math.max(4, 4.5 * unit, 1.5 * f.scale);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(52, 50, 49, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(1.2, 1.3 * unit);
+    ctx.setLineDash([2.5 * unit, 2 * unit]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (r >= 7) {
+      ctx.fillStyle = PAPER;
+      ctx.font = `${Math.round(r * 0.95)}px ${SERIF}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('DZ', p.x, p.y + 0.5);
+    }
+  }
+}
+
+const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
+
+function drawScale(ctx: CanvasRenderingContext2D, f: MapFrame, unit: number, units: 'ft' | 'm'): void {
+  const perUnit = units === 'ft' ? 0.3048 : 1;
+  const want = (f.width * 0.24) / f.scale / perUnit;
+  const steps = units === 'ft' ? [10, 25, 50, 100, 150, 200, 250, 500, 1000] : [5, 10, 20, 25, 50, 75, 100, 150, 200, 250, 500];
+  let len = steps[0];
+  for (const s of steps) if (s <= want) len = s;
+  const px = len * perUnit * f.scale;
+  const fs = Math.round(Math.min(14, Math.max(10, 8 + 2.5 * unit)));
+  const x0 = f.x + Math.max(8, 8 * unit);
+  const y0 = f.y + f.height - Math.max(8, 8 * unit);
+  const bh = Math.max(3, Math.min(5, 2.5 * unit));
+  ctx.fillStyle = 'rgba(250, 249, 246, 0.82)';
+  ctx.fillRect(x0 - 5, y0 - bh - fs - 7, px + 10, bh + fs + 12);
+  ctx.fillStyle = INK;
+  ctx.fillRect(x0, y0 - bh, px / 2, bh);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x0 + 0.5, y0 - bh + 0.5, px - 1, bh - 1);
+  ctx.font = `${fs}px ${SERIF}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(formatDistance(len * perUnit, units), x0, y0 - bh - 3);
+}
+
+function drawLies(ctx: CanvasRenderingContext2D, f: MapFrame, unit: number, lies: { position: Vec3; color: string }[]): void {
+  for (const l of lies) {
+    const p = f.toScreen(l.position.x, l.position.z);
+    const r = Math.max(4, 4.5 * unit, 1.2 * f.scale);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = l.color;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1.4, 1.6 * unit);
+    ctx.stroke();
+  }
+}
+
+function drawAim(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number, aim: NonNullable<HoleMapOptions['aim']>): void {
+  const d = headingToDir(aim.heading);
+  const len = aim.landing
+    ? Math.hypot(aim.landing.x - aim.from.x, aim.landing.z - aim.from.z)
+    : Math.min(120, Math.max(30, Math.hypot(world.basket.x - aim.from.x, world.basket.z - aim.from.z)));
+  const a = f.toScreen(aim.from.x, aim.from.z);
+  const end = aim.landing ?? { x: aim.from.x + d.x * len, z: aim.from.z + d.z * len };
+  const b = f.toScreen(end.x, end.z);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.strokeStyle = 'rgba(52, 50, 49, 0.7)';
+  ctx.lineWidth = Math.max(3, 3.4 * unit);
+  ctx.stroke();
+  ctx.strokeStyle = PAPER;
+  ctx.lineWidth = Math.max(1.5, 1.7 * unit);
+  ctx.setLineDash([5 * unit, 4 * unit]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.lineCap = 'butt';
+  if (aim.landing) {
+    const r = Math.max(5, 5 * unit, 4 * f.scale);
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(52, 50, 49, 0.7)';
+    ctx.lineWidth = Math.max(3, 3.4 * unit);
+    ctx.stroke();
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(1.5, 1.7 * unit);
+    ctx.stroke();
+  }
+}
+
+/** Draw a top-down map of a hole. */
+export function drawHoleMap(ctx: CanvasRenderingContext2D, world: HoleWorld, opts: HoleMapOptions): void {
+  const cw = ctx.canvas?.width ?? 300;
+  const ch = ctx.canvas?.height ?? 300;
+  const f = holeMapFrame(world, opts, cw, ch);
+  // Lines and marks scale gently with the map so 200 px and 900 px both read.
+  const unit = Math.max(0.75, Math.min(2.2, Math.min(f.width, f.height) / 320));
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(f.x, f.y, f.width, f.height);
+  ctx.clip();
+  paintGround(ctx, world, f, Math.max(0.25, opts.pixelRatio ?? 1));
+  drawBoundsVeil(ctx, world, f, unit);
+  if (opts.showTrees !== false) drawTrees(ctx, world, f, unit);
+  // OB sits above the canopy: a line under the trees would be lost.
+  if (opts.showOb !== false) drawOb(ctx, world, f, unit);
+  // Rocks above the canopy dots so outcrops stay visible.
+  ctx.fillStyle = 'rgba(132, 124, 116, 0.95)';
+  ctx.strokeStyle = 'rgba(52, 50, 49, 0.6)';
+  ctx.lineWidth = Math.max(0.6, 0.6 * unit);
+  for (const r of world.rocks) {
+    const p = f.toScreen(r.x, r.z);
+    const rad = Math.max(0.8, r.radius * f.scale);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+    ctx.fill();
+    if (rad > 2) ctx.stroke();
+  }
+  drawTees(ctx, world, f, unit, opts.tee ?? 'pro');
+  drawMandos(ctx, world, f, unit);
+  drawDropZones(ctx, world, f, unit);
+  drawBasket(ctx, world, f, unit);
+  if (opts.aim) drawAim(ctx, world, f, unit, opts.aim);
+  if (opts.lies?.length) drawLies(ctx, f, unit, opts.lies);
+  if (opts.showScale !== false) drawScale(ctx, f, unit, opts.units ?? 'm');
+  ctx.restore();
+}

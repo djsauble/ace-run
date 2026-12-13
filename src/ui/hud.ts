@@ -1,0 +1,514 @@
+/**
+ * The in-round HUD (DESIGN §14). Built once. `update` compares the model with the last one it drew
+ * and writes only what changed, so an unchanged model touches no DOM and draws no canvas.
+ */
+import type { DeviceId, HoleWorld, HudViewModel, InputAction, InputManager, Standing, Vec3 } from '../core/types';
+import { fitCanvas, h, setClass, setShown, setStyle, setText } from './dom';
+import {
+  CLASS_LABEL, QUALITY_LABEL, SHOT_LABEL, STYLE_LABEL, degText, dist, elevationText, flightNumber, hyzerText, percent,
+  speed, toPar, windText,
+} from './format';
+import { deviceKind, glyphEl, glyphLabel } from './glyphs';
+import { MeterTracker, drawMeter, sameMeter, type MeterInput } from './meter';
+import { drawWorldMap, loadCourseMap, type MapLies } from './minimap';
+
+interface Prev {
+  units: string;
+  phase: string;
+  holeNumber: number;
+  holePar: number;
+  holeLen: number;
+  holeName: string;
+  pName: string;
+  pColor: string;
+  pToPar: number;
+  pThrow: number;
+  pFor: string;
+  lieLabel: string;
+  lieDist: number;
+  lieElev: number;
+  liePutt: boolean;
+  windSpeed: number;
+  windRel: number;
+  discId: string;
+  discIndex: number;
+  discCount: number;
+  style: string;
+  shot: string;
+  hyzer: number;
+  launch: number;
+  nose: number;
+  predCarry: number;
+  predTotal: number;
+  make: number;
+  caddie: string;
+  flDist: number;
+  flHeight: number;
+  flSpeed: number;
+  device: string;
+  standingsKey: string;
+}
+
+function blankPrev(): Prev {
+  return {
+    units: '', phase: '', holeNumber: NaN, holePar: NaN, holeLen: NaN, holeName: '\0', pName: '\0', pColor: '', pToPar: NaN,
+    pThrow: NaN, pFor: '\0', lieLabel: '\0', lieDist: NaN, lieElev: NaN, liePutt: false, windSpeed: NaN, windRel: NaN,
+    discId: '', discIndex: NaN, discCount: NaN, style: '', shot: '', hyzer: NaN, launch: NaN, nose: NaN, predCarry: NaN,
+    predTotal: NaN, make: NaN, caddie: '\0', flDist: NaN, flHeight: NaN, flSpeed: NaN, device: '',
+    standingsKey: '\0',
+  };
+}
+
+export interface Hud {
+  el: HTMLElement;
+  setVisible(v: boolean): void;
+  update(vm: HudViewModel): void;
+  setMap(world: HoleWorld | null, lies: { position: Vec3; color: string }[], aim: { from: Vec3; heading: number; landing: Vec3 | null } | null): void;
+  /** Re-render glyphs after a device change. */
+  refreshDevice(): void;
+}
+
+function readout(label: string): { el: HTMLElement; value: HTMLElement } {
+  const value = h('span', 'ro__value');
+  return { el: h('div', 'ro', h('span', 'ro__label', label), value), value };
+}
+
+export function createHud(input: InputManager): Hud {
+  let prev = blankPrev();
+  let visible = false;
+
+  // Top left: hole and player.
+  const holeNum = h('span', 'hud-hole__num');
+  const holePar = h('span', 'hud-hole__meta');
+  const holeName = h('div', 'hud-hole__name');
+  const pName = h('span', 'hud-player__name');
+  const pToPar = h('span', 'hud-player__topar');
+  const pThrow = h('div', 'hud-player__throw');
+  const player = h('div', 'hud-player', h('div', 'hud-player__top', pName, pToPar), pThrow);
+  const holePanel = h('section', 'panel hud-hole', h('div', 'hud-hole__line', holeNum, holePar), holeName, player);
+  holePanel.setAttribute('aria-label', 'Hole');
+
+  // Top center: standings.
+  const standings = h('ol', 'hud-standings');
+
+  // Top right: wind and map.
+  const arrow = h('span', 'wind-arrow');
+  arrow.innerHTML =
+    '<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><path d="M20 3 L31 18 L23 18 L23 37 L17 37 L17 18 L9 18 Z" fill="currentColor"/></svg>';
+  const windSpeed = h('span', 'hud-wind__speed');
+  const windDir = h('span', 'hud-wind__dir');
+  const windPanel = h('section', 'panel hud-wind', arrow, h('div', 'hud-wind__text', windSpeed, windDir));
+  windPanel.setAttribute('aria-label', 'Wind');
+  const mapCanvas = h('canvas', 'hud-map__canvas');
+  const mapPanel = h('section', 'panel hud-map', mapCanvas);
+  mapPanel.setAttribute('aria-label', 'Hole map');
+
+  // Bottom left: disc card.
+  const discSwatch = h('span', 'disc-swatch');
+  const discName = h('span', 'hud-disc__name');
+  const discClass = h('div', 'hud-disc__class');
+  const discNums = h('div', 'flight-nums');
+  const numEls: HTMLElement[] = [];
+  for (const k of ['Speed', 'Glide', 'Turn', 'Fade']) {
+    const v = h('span', 'flight-nums__v');
+    numEls.push(v);
+    discNums.append(h('span', 'flight-nums__cell', v, h('span', 'flight-nums__k', k)));
+  }
+  const discCount = h('div', 'hud-disc__count');
+  const discPanel = h('section', 'panel hud-disc', h('div', 'hud-disc__head', discSwatch, discName), discClass, discNums, discCount);
+  discPanel.setAttribute('aria-label', 'Disc');
+
+  // Bottom center: lie, preview, swing meter, flight.
+  const lieSurface = h('span', 'hud-lie__surface');
+  const lieDist = h('span', 'hud-lie__dist');
+  const lieElev = h('span', 'hud-lie__elev');
+  const pred = h('div', 'hud-lie__pred');
+  const make = h('div', 'hud-lie__make');
+  const caddie = h('div', 'hud-lie__caddie');
+  const liePanel = h('section', 'panel hud-lie', h('div', 'hud-lie__line', lieSurface, lieDist, lieElev), pred, make, caddie);
+  liePanel.setAttribute('aria-label', 'Lie');
+
+  const meterPower = h('span', 'hud-meter__power');
+  const meterLabel = h('span', 'hud-meter__label', 'Power');
+  const meterCanvas = h('canvas', 'hud-meter__canvas');
+  const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterCanvas);
+  meterPanel.setAttribute('aria-label', 'Swing meter');
+
+  const flDist = readout('Distance');
+  const flHeight = readout('Height');
+  const flSpeed = readout('Speed');
+  const flightPanel = h('section', 'panel hud-flight', flDist.el, flHeight.el, flSpeed.el);
+  flightPanel.setAttribute('aria-label', 'Flight');
+
+  // Bottom right: shot readouts and hints.
+  const roStyle = readout('Style');
+  const roShot = readout('Shot');
+  const roHyzer = readout('Angle');
+  const roLaunch = readout('Launch');
+  const roNose = readout('Nose');
+  const shotGrid = h('div', 'ro-grid', roStyle.el, roShot.el, roHyzer.el, roLaunch.el, roNose.el);
+  const hintList = h('div', 'hud-hints');
+  const shotPanel = h('section', 'panel hud-shot', shotGrid, hintList);
+  shotPanel.setAttribute('aria-label', 'Shot');
+
+  const el = h(
+    'div',
+    'hud',
+    h('div', 'hud-row hud-row--top', holePanel, standings, h('div', 'hud-tr', windPanel, mapPanel)),
+    h('div', 'hud-row hud-row--bottom', discPanel, h('div', 'hud-center', liePanel, meterPanel, flightPanel), shotPanel),
+  );
+  el.hidden = true;
+
+  // Meter canvas follows its box. Reading layout only on resize keeps frames clean.
+  let meterW = 520;
+  let meterH = 92;
+  const tracker = new MeterTracker();
+  const meterIn: MeterInput = { phase: 'ready', power: 0, locked: null, pos: 0, perfect: 0, good: 0, target: null, showZones: false, quality: '' };
+  let meterDrawn: MeterInput | null = null;
+  let swingSerial = -1;
+  const redrawMeter = () => {
+    const ctx = meterCanvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = meterCanvas.width / Math.max(1, meterW);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawMeter(ctx, { w: meterW, h: meterH }, meterIn);
+    meterDrawn = { ...meterIn };
+  };
+  const ro = new ResizeObserver(() => {
+    const w = meterCanvas.clientWidth;
+    const hh = meterCanvas.clientHeight;
+    if (w > 0 && hh > 0) {
+      meterW = w;
+      meterH = hh;
+      fitCanvas(meterCanvas, w, hh);
+      meterDrawn = null;
+      if (!meterPanel.hidden) redrawMeter();
+    }
+    const mw = mapCanvas.clientWidth;
+    const mh = mapCanvas.clientHeight;
+    if (mw > 0 && mh > 0 && fitCanvas(mapCanvas, mw, mh)) redrawMap();
+  });
+  ro.observe(meterCanvas);
+  ro.observe(mapCanvas);
+
+  // Map state.
+  let mapWorld: HoleWorld | null = null;
+  const mapExtra: MapLies = { lies: [], aim: null };
+  let mapUnits: 'ft' | 'm' = 'ft';
+  function redrawMap(): void {
+    const ctx = mapCanvas.getContext('2d');
+    if (!mapWorld) {
+      ctx?.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+      return;
+    }
+    drawWorldMap(mapCanvas, mapWorld, mapExtra, mapUnits);
+  }
+
+  // Redraw once the course module's map arrives.
+  void loadCourseMap().then((ok) => {
+    if (ok && mapWorld) redrawMap();
+  });
+
+  let lastDevice: DeviceId = 'kbm';
+  let lastHints: HudViewModel['hints'] = [];
+
+  function renderHints(device: DeviceId, hints: HudViewModel['hints']): void {
+    const kind = deviceKind(input, device);
+    const nodes: HTMLElement[] = [];
+    for (const hnt of hints) {
+      nodes.push(h('span', 'hint', glyphEl(glyphLabel(input, hnt.action as InputAction, device), kind), h('span', 'hint__label', hnt.label)));
+    }
+    hintList.replaceChildren(...nodes);
+  }
+
+  // Element-wise compares: building keys would allocate every frame.
+  let shownHints: { action: string; label: string }[] = [];
+  function sameHints(hints: HudViewModel['hints']): boolean {
+    if (hints.length !== shownHints.length) return false;
+    for (let i = 0; i < hints.length; i++) {
+      if (hints[i].action !== shownHints[i].action || hints[i].label !== shownHints[i].label) return false;
+    }
+    return true;
+  }
+
+  let shownStandings: Standing[] = [];
+  function sameStandings(list: Standing[]): boolean {
+    if (list.length !== shownStandings.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      const b = shownStandings[i];
+      if (
+        a.playerIndex !== b.playerIndex || a.name !== b.name || a.color !== b.color || a.toPar !== b.toPar ||
+        a.thru !== b.thru || a.rank !== b.rank || a.detail !== b.detail
+      ) return false;
+    }
+    return true;
+  }
+
+  function renderStandings(list: Standing[], current: string): void {
+    const items: HTMLElement[] = [];
+    const sorted = [...list].sort((a, b) => a.rank - b.rank || a.playerIndex - b.playerIndex);
+    for (const s of sorted) {
+      const chip = h(
+        'li',
+        'chip',
+        h('span', 'chip__rank', String(s.rank)),
+        h('span', 'chip__swatch'),
+        h('span', 'chip__name', s.name),
+        h('span', 'chip__score', s.detail || toPar(s.toPar)),
+        h('span', 'chip__thru', s.thru >= 18 ? 'F' : `thru ${s.thru}`),
+      );
+      chip.style.setProperty('--pc', s.color);
+      if (s.name === current) chip.classList.add('is-active');
+      items.push(chip);
+    }
+    standings.replaceChildren(...items);
+  }
+
+  function update(vm: HudViewModel): void {
+    const p = prev;
+    const u = vm.units;
+    const unitsChanged = p.units !== u;
+    if (unitsChanged) {
+      p.units = u;
+      mapUnits = u;
+    }
+    if (p.phase !== vm.phase) {
+      p.phase = vm.phase;
+      const flying = vm.phase === 'flight' || vm.phase === 'result';
+      setShown(meterPanel, vm.phase === 'swing');
+      setShown(flightPanel, flying);
+      // While swinging the meter takes the lie panel's place, so the golfer shows above it.
+      setShown(liePanel, vm.phase === 'aim');
+      setShown(discPanel, !flying);
+      setShown(shotGrid, !flying);
+      setClass(el, 'is-flight', flying);
+      // At rest only the distance thrown still means something.
+      setShown(flHeight.el, vm.phase === 'flight');
+      setShown(flSpeed.el, vm.phase === 'flight');
+      setText(flDist.el.firstElementChild as HTMLElement, vm.phase === 'flight' ? 'Distance' : 'Thrown');
+      if (vm.phase === 'swing') meterDrawn = null;
+    }
+
+    // Hole.
+    if (unitsChanged || p.holeNumber !== vm.hole.number || p.holePar !== vm.hole.par || p.holeLen !== vm.hole.lengthM) {
+      p.holeNumber = vm.hole.number;
+      p.holePar = vm.hole.par;
+      p.holeLen = vm.hole.lengthM;
+      setText(holeNum, `Hole ${vm.hole.number}`);
+      setText(holePar, `Par ${vm.hole.par} · ${dist(vm.hole.lengthM, u)}`);
+    }
+    if (p.holeName !== vm.hole.name) {
+      p.holeName = vm.hole.name;
+      setText(holeName, vm.hole.name);
+    }
+
+    // Player.
+    if (p.pName !== vm.player.name) {
+      p.pName = vm.player.name;
+      setText(pName, vm.player.name);
+      p.standingsKey = '\0';
+    }
+    if (p.pColor !== vm.player.color) {
+      p.pColor = vm.player.color;
+      setStyle(player, '--pc', vm.player.color);
+    }
+    if (p.pToPar !== vm.player.toPar) {
+      p.pToPar = vm.player.toPar;
+      setText(pToPar, toPar(vm.player.toPar));
+    }
+    if (p.pThrow !== vm.player.throwNumber || p.pFor !== vm.player.forScore) {
+      p.pThrow = vm.player.throwNumber;
+      p.pFor = vm.player.forScore;
+      setText(pThrow, vm.player.forScore ? `Throw ${vm.player.throwNumber}, ${vm.player.forScore}` : `Throw ${vm.player.throwNumber}`);
+    }
+
+    // Standings.
+    if (vm.standings.length > 1) {
+      if (p.standingsKey !== vm.player.name || !sameStandings(vm.standings)) {
+        p.standingsKey = vm.player.name;
+        shownStandings = vm.standings.map((s) => ({ ...s }));
+        renderStandings(vm.standings, vm.player.name);
+      }
+      setShown(standings, true);
+    } else setShown(standings, false);
+
+    // Wind.
+    if (unitsChanged || p.windSpeed !== vm.wind.speed || p.windRel !== vm.wind.rel) {
+      p.windSpeed = vm.wind.speed;
+      p.windRel = vm.wind.rel;
+      setText(windSpeed, speed(vm.wind.speed, u));
+      setText(windDir, windText(vm.wind.speed, vm.wind.rel));
+      setStyle(arrow, 'transform', `rotate(${Math.round((vm.wind.rel * 180) / Math.PI)}deg)`);
+      setClass(arrow, 'is-calm', vm.wind.speed < 0.5);
+    }
+
+    // Disc.
+    const d = vm.disc.def;
+    if (p.discId !== d.id) {
+      p.discId = d.id;
+      setText(discName, d.name);
+      setText(discClass, `${CLASS_LABEL[d.class]} · ${d.maker}`);
+      setText(numEls[0], flightNumber(d.speed));
+      setText(numEls[1], flightNumber(d.glide));
+      setText(numEls[2], flightNumber(d.turn));
+      setText(numEls[3], flightNumber(d.fade));
+      setStyle(discSwatch, '--disc', d.color);
+      setStyle(discSwatch, '--rim', d.rimColor);
+    }
+    if (p.discIndex !== vm.disc.index || p.discCount !== vm.disc.count) {
+      p.discIndex = vm.disc.index;
+      p.discCount = vm.disc.count;
+      setText(discCount, `Disc ${vm.disc.index + 1} of ${vm.disc.count}`);
+    }
+
+    // Lie.
+    if (p.lieLabel !== vm.lie.label) {
+      p.lieLabel = vm.lie.label;
+      setText(lieSurface, vm.lie.label);
+    }
+    if (unitsChanged || p.lieDist !== vm.lie.distanceM || p.lieElev !== vm.lie.elevationM) {
+      p.lieDist = vm.lie.distanceM;
+      p.lieElev = vm.lie.elevationM;
+      setText(lieDist, `${dist(vm.lie.distanceM, u)} to the pin`);
+      setText(lieElev, elevationText(vm.lie.elevationM, u));
+    }
+    const carry = vm.prediction ? vm.prediction.carryM : -1;
+    const total = vm.prediction ? vm.prediction.totalM : -1;
+    if (unitsChanged || p.predCarry !== carry || p.predTotal !== total) {
+      p.predCarry = carry;
+      p.predTotal = total;
+      setShown(pred, vm.prediction !== null);
+      if (vm.prediction) setText(pred, `Carry ${dist(carry, u)} · Rest ${dist(total, u)}`);
+    }
+    const mk = vm.makeChance ?? -1;
+    if (p.make !== mk) {
+      p.make = mk;
+      setShown(make, mk >= 0);
+      if (mk >= 0) setText(make, `Make chance ${percent(mk)}`);
+    }
+    if (p.caddie !== vm.caddieNote) {
+      p.caddie = vm.caddieNote;
+      setShown(caddie, vm.caddieNote.length > 0);
+      setText(caddie, vm.caddieNote);
+    }
+
+    // Shot.
+    if (p.style !== vm.shot.style) {
+      p.style = vm.shot.style;
+      setText(roStyle.value, STYLE_LABEL[vm.shot.style]);
+    }
+    if (p.shot !== vm.shot.shot) {
+      p.shot = vm.shot.shot;
+      setText(roShot.value, SHOT_LABEL[vm.shot.shot]);
+      tracker.reset(vm.shot.shot === 'putt');
+    }
+    if (p.hyzer !== vm.shot.hyzerDeg) {
+      p.hyzer = vm.shot.hyzerDeg;
+      setText(roHyzer.value, hyzerText(vm.shot.hyzerDeg));
+    }
+    if (p.launch !== vm.shot.launchDeg) {
+      p.launch = vm.shot.launchDeg;
+      setText(roLaunch.value, degText(vm.shot.launchDeg));
+    }
+    if (p.nose !== vm.shot.noseDeg) {
+      p.nose = vm.shot.noseDeg;
+      setText(roNose.value, degText(vm.shot.noseDeg, 1));
+    }
+
+    // Flight.
+    if (vm.flight) {
+      const f = vm.flight;
+      if (unitsChanged || p.flDist !== f.distanceM || p.flHeight !== f.heightM || p.flSpeed !== f.speed) {
+        p.flDist = f.distanceM;
+        p.flHeight = f.heightM;
+        p.flSpeed = f.speed;
+        setText(flDist.value, dist(f.distanceM, u));
+        setText(flHeight.value, dist(f.heightM, u));
+        setText(flSpeed.value, speed(f.speed, u));
+      }
+    }
+
+    // Hints.
+    if (p.device !== vm.device || !sameHints(vm.hints)) {
+      p.device = vm.device;
+      shownHints = vm.hints.map((x) => ({ action: x.action, label: x.label }));
+      lastDevice = vm.device;
+      lastHints = vm.hints;
+      renderHints(vm.device, vm.hints);
+    }
+
+    // Swing meter.
+    if (vm.phase === 'swing' && vm.swing) {
+      const s = vm.swing;
+      if (s.elapsed < swingSerial) tracker.reset(vm.shot.shot === 'putt');
+      swingSerial = s.elapsed;
+      meterIn.phase = s.phase;
+      meterIn.power = s.power;
+      meterIn.locked = s.lockedPower;
+      meterIn.pos = tracker.position(s);
+      meterIn.perfect = s.perfectZone;
+      meterIn.good = s.goodZone;
+      meterIn.target = vm.powerTarget;
+      meterIn.showZones = s.goodZone > 0 && (s.result ? s.result.mechanic === 'threeClick' : true);
+      meterIn.quality = s.result ? QUALITY_LABEL[s.result.quality] : '';
+      if (!meterDrawn || !sameMeter(meterDrawn, meterIn)) {
+        redrawMeter();
+        const shown = s.lockedPower ?? s.power;
+        setText(meterPower, `${Math.round(shown * 100)}%`);
+        setText(meterLabel, meterIn.quality || (s.lockedPower !== null ? 'Power locked' : 'Power'));
+        setClass(meterLabel, 'is-result', meterIn.quality !== '');
+        setClass(meterLabel, 'is-good', !!s.result && (s.result.quality === 'perfect' || s.result.quality === 'good'));
+      }
+    }
+  }
+
+  return {
+    el,
+    setVisible(v) {
+      if (v === visible) return;
+      visible = v;
+      el.hidden = !v;
+      if (v) {
+        prev = blankPrev();
+        shownHints = [];
+        shownStandings = [];
+        meterDrawn = null;
+      }
+    },
+    update,
+    setMap(world, lies, aim) {
+      // Compare by value so a director that calls this every frame redraws only on change.
+      let same = world === mapWorld && lies.length === mapExtra.lies.length;
+      if (same) {
+        for (let i = 0; i < lies.length; i++) {
+          const a = lies[i];
+          const b = mapExtra.lies[i];
+          if (a.color !== b.color || a.position.x !== b.position.x || a.position.z !== b.position.z) {
+            same = false;
+            break;
+          }
+        }
+      }
+      const pa = mapExtra.aim;
+      if (same) {
+        if (!aim !== !pa) same = false;
+        else if (aim && pa) {
+          same =
+            aim.heading === pa.heading && aim.from.x === pa.from.x && aim.from.z === pa.from.z &&
+            (aim.landing === null) === (pa.landing === null) &&
+            (!aim.landing || !pa.landing || (aim.landing.x === pa.landing.x && aim.landing.z === pa.landing.z));
+        }
+      }
+      if (same) return;
+      mapWorld = world;
+      mapExtra.lies = lies.map((l) => ({ position: { ...l.position }, color: l.color }));
+      mapExtra.aim = aim ? { from: { ...aim.from }, heading: aim.heading, landing: aim.landing ? { ...aim.landing } : null } : null;
+      setShown(mapPanel, world !== null);
+      redrawMap();
+    },
+    refreshDevice() {
+      renderHints(lastDevice, lastHints);
+    },
+  };
+}

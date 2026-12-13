@@ -1,0 +1,141 @@
+/**
+ * Every top and bottom on the MakeHuman body, as real garments (src/render/human/parts/clothes.ts).
+ * Columns are outfits on one body; rows are views. `?body=masc` (default) or `fem` picks the body
+ * (a designed masculine or feminine golfer, or `&golfer=<id>`). `&set=tops` (default): tee, polo,
+ * longSleeve, buttonUp (plaid over a tee), hoodie, hoodie with the hood up, tank, jersey, plus a
+ * striped button-up. `&set=bottoms`: shorts, pants, joggers under a tee and a hoodie.
+ * `&view=front,side,back` (default all three), `&pose=idle` (default) or `bind` or a clip, `&t=`.
+ * `&frame=upper` frames the chest and head; `&frame=legs` the hips down; `&frame=feet` the hems and shoes; `&frame=neck` collars and hoods; `chest`; `hips`.
+ */
+import * as THREE from 'three';
+import type { CharacterClip, DebugScene, GolferAppearance, GolferDef } from '../../core/types';
+import { GOLFERS, golferById } from '../../data/golfers';
+import { loadHumanAsset } from '../../render/human/asset';
+import { createHumanStudio, humanCaption } from '../../render/human/studio';
+import { clothesDebug } from '../../render/human/parts/clothes';
+import { createHumanView, type HumanView } from '../../render/human/view';
+
+type Outfit = { label: string; top?: Partial<GolferAppearance['top']>; bottom?: Partial<GolferAppearance['bottom']> };
+
+const TOPS: Outfit[] = [
+  { label: 'tee', top: { style: 'tee', color: '#3B5B8C', accent: '#E8C55A' } },
+  { label: 'polo', top: { style: 'polo', color: '#1E7F86', accent: '#FAF9F6' } },
+  { label: 'longSleeve', top: { style: 'longSleeve', color: '#7A1F3D', accent: '#F2C14E' } },
+  { label: 'buttonUp plaid', top: { style: 'buttonUp', color: '#167271', accent: '#C8D2CC', pattern: 'plaid', patternColor: '#0D4446', under: '#1D2A5C' } },
+  { label: 'hoodie', top: { style: 'hoodie', color: '#4F6A8A', accent: '#D9E2EC' } },
+  { label: 'hoodie up', top: { style: 'hoodie', color: '#585541', accent: '#3A382C', hoodUp: true } },
+  { label: 'tank', top: { style: 'tank', color: '#6C4AB6', accent: '#FAF9F6' } },
+  { label: 'jersey', top: { style: 'jersey', color: '#F28C28', accent: '#343231' } },
+  { label: 'buttonUp stripe', top: { style: 'buttonUp', color: '#19191B', accent: '#2C2C2E', pattern: 'stripe', patternColor: '#3A3A40', under: '#ECEAE4' } },
+];
+const BOTTOMS: Outfit[] = [
+  { label: 'shorts', top: { style: 'tee', color: '#3B5B8C', accent: '#E8C55A' }, bottom: { style: 'shorts', color: '#C8B48A' } },
+  { label: 'pants', top: { style: 'tee', color: '#3B5B8C', accent: '#E8C55A' }, bottom: { style: 'pants', color: '#B9A67E' } },
+  { label: 'joggers', top: { style: 'tee', color: '#3B5B8C', accent: '#E8C55A' }, bottom: { style: 'joggers', color: '#2B2F3A' } },
+  { label: 'shorts', top: { style: 'hoodie', color: '#4F6A8A', accent: '#D9E2EC' }, bottom: { style: 'shorts', color: '#26282C' } },
+  { label: 'pants', top: { style: 'polo', color: '#FAF9F6', accent: '#1F3B73' }, bottom: { style: 'pants', color: '#1C1D21' } },
+  { label: 'joggers', top: { style: 'tank', color: '#6C4AB6', accent: '#FAF9F6' }, bottom: { style: 'joggers', color: '#2E3440' } },
+];
+
+function dress(def: GolferDef, o: Outfit, i: number): GolferDef {
+  const app = def.appearance;
+  return {
+    ...def,
+    id: `${def.id}-outfit-${i}`,
+    appearance: {
+      ...app,
+      headwear: o.top?.hoodUp ? { style: 'beanie', color: '#141416', accent: '#1E1E22' } : { style: 'none', color: '#000', accent: '#000' },
+      eyewear: { style: 'none', color: '#000' },
+      top: { ...app.top, pattern: undefined, patternColor: undefined, under: undefined, hoodUp: undefined, ...o.top } as GolferAppearance['top'],
+      bottom: { ...app.bottom, ...o.bottom } as GolferAppearance['bottom'],
+    },
+  };
+}
+
+const scene: DebugScene = async ({ canvas, root, params, ready }) => {
+  const studio = createHumanStudio(canvas);
+  const r = studio.renderer;
+  const asset = await loadHumanAsset();
+  const bodyId = params.get('golfer') ?? (params.get('body') === 'fem' ? 'june' : 'bo');
+  const base = golferById(bodyId);
+  const own = params.get('set') === 'own';
+  const set = params.get('set') === 'bottoms' ? BOTTOMS : TOPS;
+  const only = params.get('only')?.split(',').map(Number);
+  // `set=own`: each listed golfer (`&golfers=a,b`, default all) in their own outfit.
+  const ownDefs = own ? (params.get('golfers') ? params.get('golfers')!.split(',').map(golferById) : GOLFERS) : [];
+  const outfits: Outfit[] = own ? ownDefs.map((d) => ({ label: d.id })) : only ? only.map((i) => set[i]) : set;
+  const pose = params.get('pose') ?? 'idle';
+  const t = Number(params.get('t') ?? '0.4');
+  const views: HumanView[] = outfits.map((o, i) => {
+    const v = createHumanView(asset, own ? ownDefs[i] : dress(base, o, i));
+    if (pose === 'bind') v.setBindPose();
+    else v.setClipPose(pose as CharacterClip, t);
+    v.object.position.x = i * 3;
+    studio.scene.add(v.object);
+    return v;
+  });
+  // Inspection: `&nobody=1` hides the body, `&nomesh=1` the garments, `&show=top+collar` all but
+  // the named garment meshes, `&wire=1` draws garments as wireframes.
+  const CLOTH = new Set(['top', 'bottom', 'collar', 'buttons', 'undershirt', 'pocket', 'hood', 'cords']);
+  const show = params.get('show')?.split('+');
+  for (const v of views) {
+    v.object.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.name === 'body' && params.get('nobody') === '1') m.visible = false;
+      if (!CLOTH.has(m.name)) return;
+      if (params.get('nomesh') === '1' || (show && !show.includes(m.name))) m.visible = false;
+      if (params.get('wire') === '1') (m.material as THREE.MeshStandardMaterial).wireframe = true;
+    });
+  }
+  const rows = (params.get('view') ?? 'front,side,back').split(',');
+  const frame = params.get('frame') ?? 'full';
+  const W = r.domElement.width, Hpx = r.domElement.height;
+  const rowH = Math.floor(Hpx / rows.length), colW = Math.floor(W / views.length);
+  const Hm = base.appearance.heightM;
+  const span = frame === 'upper' ? 0.75 : frame === 'legs' ? 1.05 : frame === 'feet' ? 0.42 : frame === 'neck' ? 0.36 : frame === 'chest' ? 0.45 : frame === 'hips' ? 0.55 : frame === 'seat' ? 0.22 : Hm * 1.08;
+  const cy = frame === 'upper' ? Hm * 0.8 : frame === 'legs' ? 0.5 : frame === 'feet' ? 0.16 : frame === 'neck' ? Hm * 0.84 : frame === 'chest' ? Hm * 0.71 : frame === 'hips' ? Hm * 0.53 : frame === 'seat' ? Hm * 0.5 : Hm * 0.52;
+  const cam = new THREE.PerspectiveCamera(10, colW / rowH, 0.1, 200);
+  const dist = (span / 2) / Math.tan((cam.fov * Math.PI) / 360);
+  studio.floor.visible = frame !== 'upper';
+  const draw = () => {
+    r.setScissorTest(true);
+    r.autoClear = false;
+    r.setClearColor('#C9CCC8');
+    r.clear();
+    rows.forEach((row, k) => {
+      const y = Hpx - (k + 1) * rowH;
+      views.forEach((v, i) => {
+        r.setViewport(i * colW, y, colW, rowH);
+        r.setScissor(i * colW, y, colW, rowH);
+        r.clearDepth();
+        for (const o of views) o.object.visible = o === v;
+        const az = row === 'side' ? Math.PI / 2 : row === 'back' ? Math.PI : row === 'three' ? Math.PI / 5 : 0;
+        const p = v.object.position;
+        cam.position.set(p.x + Math.sin(az) * dist, cy + 0.05, p.z - Math.cos(az) * dist);
+        cam.lookAt(p.x, cy, p.z);
+        cam.updateProjectionMatrix();
+        studio.aimShadow(new THREE.Vector3(p.x, 0.9, p.z), 1.6);
+        r.render(studio.scene, cam);
+      });
+    });
+    r.setScissorTest(false);
+  };
+  r.setAnimationLoop(draw);
+  const labels = document.createElement('div');
+  Object.assign(labels.style, { position: 'absolute', left: '0', right: '0', top: '0', display: 'flex' });
+  for (const o of outfits) {
+    const d = document.createElement('div');
+    d.textContent = `${o.label}${o.bottom ? ` / ${o.top?.style}` : ''}`;
+    Object.assign(d.style, { flex: '1', font: '13px Georgia, serif', color: '#343231', padding: '4px 6px' });
+    labels.appendChild(d);
+  }
+  root.appendChild(labels);
+  const tris = views.map((v) => v.triangles());
+  humanCaption(root, `Clothes on ${base.name}'s body (${base.appearance.chest > 0.4 ? 'feminine' : 'masculine'}), pose ${pose}. Triangles ${Math.min(...tris)}..${Math.max(...tris)}.`, 'bl');
+  (window as unknown as { __clothes: unknown }).__clothes = clothesDebug;
+  await Promise.all(views.map((v) => v.ready));
+  requestAnimationFrame(() => requestAnimationFrame(ready));
+};
+
+export default scene;

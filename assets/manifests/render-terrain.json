@@ -1,0 +1,19 @@
+{
+  "owner": "render-terrain",
+  "assets": [
+    { "id": "grass_ground", "set": "ground/grass_mown", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "forrest_ground_01", "set": "ground/grass_rough", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "withered_grass", "set": "ground/grass_dry", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "brushed_concrete", "set": "ground/concrete", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "dense_sand", "set": "ground/sand", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "forest_leaves_02", "set": "ground/forest_moss", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "forest_leaves_04", "set": "ground/forest_needles", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "mud_forest", "set": "ground/forest_dirt", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "mossy_rock", "set": "ground/rock_moss", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "rock_boulder_dry", "set": "ground/rock_grey", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "dry_ground_rocks", "set": "ground/desert_hardpan", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "red_laterite_soil_stones", "set": "ground/desert_red", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "gravelly_sand", "set": "ground/desert_wash", "maps": ["albedo", "normal", "rough", "disp"] },
+    { "id": "rock_face", "set": "ground/rock_red", "maps": ["albedo", "normal", "rough", "disp"] }
+  ]
+}

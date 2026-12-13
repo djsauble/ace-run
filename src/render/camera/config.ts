@@ -1,0 +1,126 @@
+/** Camera framing numbers (DESIGN §13). Lengths in meters, angles in degrees, times in seconds. */
+export const CAM = {
+  aim: {
+    back: 5.5,
+    up: 2.6,
+    /** Shift to the side away from the golfer's body so the aim line is not hidden behind them. */
+    side: 0.45,
+    fov: 50,
+    /** Where the view aims down the line when no landing is known. */
+    lookDist: 55,
+    lookMin: 25,
+    lookMax: 120,
+    /** View pitch on flat ground; the golfer sits in the lower third. */
+    pitch: -3,
+    pitchMin: -14,
+    pitchMax: 8,
+    /** How much of the ground's rise toward the look point the pitch follows. */
+    terrainFollow: 0.7,
+    /** Top of a tall golfer's head above the lie, and how far below frame center it must stay. */
+    headY: 1.95,
+    headMarginDeg: 4,
+    /** Smoothing for a landing that jumps when the shot changes. */
+    lookDistTau: 0.3,
+    lookOffsetTau: 0.06,
+    /** In the trees the aim camera moves in toward the release no closer than this fraction of its distance. */
+    minPull: 0.6,
+    /** Clear air it keeps from a crown before moving in (m). Other shots keep more. */
+    crownMargin: 0.5,
+  },
+  putt: {
+    back: 3.4,
+    up: 1.55,
+    side: 0.75,
+    fov: 42,
+    /** The view aims at the chains: this far above the basket's ground point. */
+    chainsY: 0.95,
+    minDist: 3,
+    maxDist: 24,
+  },
+  target: { back: 16, up: 24, ahead: 6, fov: 45 },
+  map: { fov: 40, margin: 14, frame: 1.12 },
+  hold: { fov: 40 },
+  orbit: { fov: 45 },
+  flyover: {
+    /** Start this far short of the basket along the path. */
+    startBefore: 14,
+    startUp: 6,
+    /** Extra height mid-sweep, so the hole reads from above its trees' lower branches. */
+    midUp: 14,
+    fovStart: 52,
+    fovMid: 60,
+    lookStart: 14,
+    lookEnd: 55,
+  },
+  flight: {
+    /** Hold behind the release this long before the chase. */
+    hold: 0.3,
+    /** The chase eases in over this long. */
+    chaseIn: 1.1,
+    behind: 4.5,
+    above: 1.5,
+    /** Off to the aim side, so the trail reads as a curve rather than a line out of the lens. */
+    side: 1.2,
+    lookAheadMax: 14,
+    lookAheadPerSpeed: 0.5,
+    fovChase: 55,
+    fovLand: 42,
+    /** Start moving to the landing view this long before the disc first touches anything. */
+    landLead: 1.4,
+    landBlend: 2.0,
+    /** Average speed of the swing to the landing view (m/s); far swings take longer. */
+    landSwingSpeed: 12,
+    landUp: 1.5,
+    landAhead: -4,
+    landDists: [11, 8, 14],
+    /** Fraction of the disc's travel after landing the side camera follows. */
+    landFollow: 0.6,
+    headingTau: 0.45,
+    anchorTauXZ: 0.12,
+    anchorTauY: 0.3,
+    vdirTau: 0.2,
+    lookTau: 0.25,
+    trackTau: 0.07,
+    /** Below this horizontal speed the chase heading holds still. */
+    headingMinSpeed: 2.5,
+    /** After a trunk or rock hit with the landing this close to the chase camera, hold behind instead of swinging to the side (m). */
+    hitHoldRange: 18,
+    hitBackOff: 3,
+    /** The flight view never turns faster than this (deg/s). */
+    maxTurnDeg: 110,
+    /** The disc stays inside this fraction of the vertical half field of view while it flies. */
+    frameKeep: 0.65,
+    /** Least ground distance from camera to disc once the chase is under way (m). */
+    keepOut: 4,
+    puttFovEnd: 36,
+    puttPush: 1.5,
+  },
+  blend: {
+    default: 0.9,
+    toTarget: 0.8,
+    fromTarget: 0.6,
+    toMap: 0.8,
+    fromMap: 0.7,
+    toFlight: 0.45,
+    toHold: 1.0,
+    jump: 0.7,
+  },
+  /** Moving in past a trunk that hides the subject: time constants in and back out (s). */
+  sight: { inTau: 0.2, outTau: 0.8 },
+  /** A wanted shot of the same kind that moves more than this in one frame starts a blend. */
+  jump: { pos: 2, lookDeg: 12, fov: 4 },
+  limits: {
+    groundClearance: 0.6,
+    /** Footprint sampled around the camera so the near plane never clips a slope. */
+    groundProbe: 0.7,
+    trunkClearance: 0.6,
+    maxSightRaise: 25,
+  },
+  shake: {
+    decay: 7,
+    yawDeg: 0.9,
+    pitchDeg: 0.9,
+    rollDeg: 0.6,
+    pos: 0.04,
+  },
+} as const;

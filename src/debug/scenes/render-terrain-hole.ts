@@ -1,0 +1,251 @@
+/**
+ * A real hole: buildHoleWorld, the environment, and buildHoleView.
+ *
+ *   /?scene=render-terrain-hole&course=cedar-hollow&hole=1&cam=tee&time=midday&quality=high
+ *
+ * course: a course id, or stress | stress-links | stress-desert. cam: tee | mid | basket | low |
+ * top | water (the nearest water) | at=x,y,z&look=x,y,z. Also: wind=<m/s>, hud=0, props=0 (terrain
+ * only), fov=<deg>, fps=<seconds> (measure, then report), mem=<n> (build and dispose n views and
+ * compare renderer.info.memory), switch=1 (step through every tier), t=<seconds> (advance time),
+ * debug=1..4 (ground albedo, roughness, normals, surface slots), hide=<name prefixes>, off=ao,bloom.
+ * Results land in window.__RENDER_TERRAIN__.
+ */
+import { Timer, Vector3 } from 'three';
+import { headingToDir } from '../../core/math';
+import { defaultSettings } from '../../core/storage';
+import type { CourseDef, DebugScene, GraphicsQuality, HoleView, HoleWorld, TimeOfDayId, Vec3, WindState } from '../../core/types';
+import { buildHoleWorld, stressCourse } from '../../course';
+import { courseById } from '../../courses';
+import { buildHoleView } from '../../render/holeView';
+import { QUALITY_ORDER } from '../../render/quality';
+import { createAceRenderer, type AceRenderer, type FrameStats } from '../../render/renderer';
+import { createTerrainView, setTerrainDebugView } from '../../render/terrain';
+
+declare global {
+  interface Window {
+    __RENDER_TERRAIN__?: Record<string, unknown>;
+  }
+}
+
+const TIMES: TimeOfDayId[] = ['morning', 'midday', 'golden', 'overcast'];
+
+function pick<T extends string>(value: string | null, options: readonly T[], fallback: T): T {
+  return value && (options as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+function courseFor(id: string): CourseDef {
+  if (id === 'stress') return stressCourse('forest');
+  if (id === 'stress-links') return stressCourse('links');
+  if (id === 'stress-desert') return stressCourse('desert');
+  return courseById(id);
+}
+
+const scene: DebugScene = async ({ canvas, root, params, ready }) => {
+  const course = courseFor(params.get('course') ?? 'cedar-hollow');
+  const holeNo = Number(params.get('hole') ?? 1);
+  const time = pick(params.get('time'), TIMES, course.defaultTime);
+  const quality = pick(params.get('quality'), QUALITY_ORDER, 'high');
+  const camName = params.get('cam') ?? 'tee';
+  const withProps = params.get('props') !== '0';
+  const out: Record<string, unknown> = { course: course.id, hole: holeNo, time, quality, cam: camName };
+  window.__RENDER_TERRAIN__ = out;
+
+  const settings = { ...defaultSettings(), graphics: quality as GraphicsQuality };
+  const gr = await createAceRenderer(canvas, settings, { initialEnvironment: null });
+  const world = buildHoleWorld(course, holeNo);
+  const t0 = performance.now();
+  const build = (): Promise<{ object: HoleView['object']; update: HoleView['update']; dispose: () => void }> =>
+    withProps ? buildHoleView(gr, world) : createTerrainView(gr, world);
+  const [, firstView] = await Promise.all([gr.setEnvironment(course.theme, time), build()]);
+  let view = firstView;
+  out.buildMs = Math.round(performance.now() - t0);
+  gr.scene.add(view.object);
+  // hide=a,b hides objects whose names start with any of these (ace-backdrop, ace-grass, ...).
+  const hide = (params.get('hide') ?? '').split(',').filter(Boolean);
+  if (hide.length) view.object.traverse((o) => { if (hide.some((h) => o.name.startsWith(h))) o.visible = false; });
+  const off = (params.get('off') ?? '').split(',').filter((p): p is 'ao' | 'bloom' => p === 'ao' || p === 'bloom');
+  if (off.length) gr.setPostDisabled(off);
+  const debugView = Number(params.get('debug') ?? 0);
+  if (debugView) setTerrainDebugView(view.object, debugView);
+
+  const windSpeed = Number(params.get('wind') ?? 3);
+  const wind: WindState = { heading: 0.8, speed: windSpeed, gust: 0.3 };
+  const cam = gr.camera;
+  cam.fov = Number(params.get('fov') ?? 55);
+  placeCamera(gr, world, camName, params);
+
+  const hud = document.createElement('pre');
+  Object.assign(hud.style, {
+    position: 'absolute', left: '12px', bottom: '12px', margin: '0', padding: '8px 12px',
+    background: 'var(--ink)', color: 'var(--paper)', borderLeft: '4px solid var(--lime)',
+    font: '13px/1.35 ui-monospace, Menlo, monospace', whiteSpace: 'pre',
+    display: params.get('hud') === '0' ? 'none' : 'block',
+  });
+  root.replaceChildren(hud);
+
+  const timer = new Timer();
+  let frame = 0;
+  let waiters: { at: number; resolve: () => void }[] = [];
+  const advance = Number(params.get('t') ?? 0);
+  let first = true;
+  const loop = (t: number) => {
+    timer.update(t);
+    let dt = Math.min(0.1, timer.getDelta());
+    if (first && advance > 0) dt = advance;
+    first = false;
+    view.update(dt, cam, wind);
+    gr.render(dt);
+    frame++;
+    waiters = waiters.filter((w) => (frame >= w.at ? (w.resolve(), false) : true));
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  const frames = (n: number) => new Promise<void>((resolve) => waiters.push({ at: frame + n, resolve }));
+  const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+  await frames(6);
+
+  const memRuns = Number(params.get('mem') ?? 0);
+  if (memRuns > 0) {
+    // Baseline: this view gone, everything it shared released.
+    view.dispose();
+    await frames(3);
+    const mem = () => ({ ...gr.three.info.memory, programs: gr.three.info.programs?.length ?? 0 });
+    const baseline = mem();
+    const runs: Record<string, number>[] = [];
+    for (let i = 0; i < memRuns; i++) {
+      const v = await build();
+      gr.scene.add(v.object);
+      view = v;
+      await frames(4);
+      const during = mem();
+      v.dispose();
+      await frames(3);
+      runs.push({ ...mem(), duringGeometries: during.geometries, duringTextures: during.textures });
+    }
+    out.memory = { baseline, runs, returned: runs.every((r) => r.geometries === baseline.geometries && r.textures === baseline.textures) };
+    view = await build();
+    gr.scene.add(view.object);
+    await frames(4);
+  }
+
+  if (params.get('switch') === '1') {
+    const tiers: Record<string, FrameStats> = {};
+    for (const q of QUALITY_ORDER) {
+      gr.setQuality(q, 1);
+      await frames(10);
+      tiers[q] = gr.stats();
+    }
+    gr.setQuality(quality, 1);
+    await frames(6);
+    out.tiers = tiers;
+  }
+
+  const fpsSeconds = Number(params.get('fps') ?? 0);
+  if (fpsSeconds > 0) {
+    await sleep(fpsSeconds * 1000);
+    out.info = gr.info();
+  } else {
+    await frames(4);
+  }
+  const s = gr.stats();
+  out.stats = s;
+  const env = gr.environmentInfo();
+  hud.textContent = [
+    `${course.name} ${holeNo} · ${world.theme} · ${time} · cam ${camName} · build ${out.buildMs} ms`,
+    `${s.quality} ${s.width}×${s.height} · ${s.fps ? `${s.fps} fps · ` : ''}${s.drawCalls} draws · ${(s.triangles / 1000).toFixed(0)}k tris · cpu ${s.cpuMs} ms`,
+    `geo ${s.geometries} · tex ${s.textures} · programs ${s.programs} · sky ${env?.sky} (${env?.source})`,
+    out.memory ? `memory: ${JSON.stringify(out.memory)}`.slice(0, 160) : '',
+  ].filter(Boolean).join('\n');
+  await frames(2);
+  ready();
+};
+
+function pathAt(world: HoleWorld, along: number): { p: Vec3; dir: Vector3 } {
+  const P = world.path;
+  let acc = 0;
+  for (let i = 1; i < P.length; i++) {
+    const seg = Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
+    if (acc + seg >= along || i === P.length - 1) {
+      const t = seg > 0 ? Math.min(1, Math.max(0, (along - acc) / seg)) : 0;
+      const p = { x: P[i - 1].x + (P[i].x - P[i - 1].x) * t, y: 0, z: P[i - 1].z + (P[i].z - P[i - 1].z) * t };
+      p.y = world.heightAt(p.x, p.z);
+      return { p, dir: new Vector3(P[i].x - P[i - 1].x, 0, P[i].z - P[i - 1].z).normalize() };
+    }
+    acc += seg;
+  }
+  return { p: { ...P[0] }, dir: new Vector3(0, 0, -1) };
+}
+
+function placeCamera(gr: AceRenderer, world: HoleWorld, name: string, params: URLSearchParams): void {
+  const cam = gr.camera;
+  const L = world.lengthM.pro;
+  const ground = (x: number, z: number) => world.heightAt(x, z);
+  const pos = new Vector3();
+  const look = new Vector3();
+  const at = params.get('at')?.split(',').map(Number);
+  const lk = params.get('look')?.split(',').map(Number);
+  if (at && at.length === 3 && lk && lk.length === 3) {
+    pos.set(at[0], at[1], at[2]);
+    look.set(lk[0], lk[1], lk[2]);
+  } else if (name === 'mid') {
+    const { p, dir } = pathAt(world, L * 0.45);
+    pos.set(p.x - dir.x * 8, 0, p.z - dir.z * 8);
+    pos.y = ground(pos.x, pos.z) + 2.2;
+    const q = pathAt(world, L * 0.75).p;
+    look.set(q.x, q.y + 1, q.z);
+  } else if (name === 'basket') {
+    const b = world.basket;
+    const { p } = pathAt(world, Math.max(0, L - 16));
+    pos.set(p.x, ground(p.x, p.z) + 1.6, p.z);
+    look.set(b.x, b.y + 0.8, b.z);
+  } else if (name === 'low') {
+    const { p, dir } = pathAt(world, L * 0.3);
+    const right = new Vector3(-dir.z, 0, dir.x);
+    const hw = world.pathInfo(p.x, p.z).halfWidth;
+    pos.set(p.x + right.x * (hw + 1.5), 0, p.z + right.z * (hw + 1.5));
+    pos.y = ground(pos.x, pos.z) + 0.45;
+    const q = pathAt(world, L * 0.3 + 14).p;
+    look.set(q.x + right.x * hw * 0.6, ground(q.x, q.z) + 0.2, q.z + right.z * hw * 0.6);
+  } else if (name === 'top') {
+    const b = world.bounds;
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+    const ext = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+    const t = world.tees.pro;
+    const away = new Vector3(t.x - cx, 0, t.z - cz).normalize();
+    pos.set(cx + away.x * ext * 0.45, ground(cx, cz) + ext * 0.5, cz + away.z * ext * 0.45);
+    look.set(cx, ground(cx, cz), cz);
+  } else if (name === 'water' && world.water.length > 0) {
+    // Stand on the shore of the nearest pond or creek, looking across it.
+    const body = world.water.find((w) => w.kind === 'pond') ?? world.water[0];
+    let cx = 0, cz = 0;
+    for (const v of body.polygon) { cx += v.x; cz += v.z; }
+    cx /= body.polygon.length;
+    cz /= body.polygon.length;
+    if (body.kind === 'sea') {
+      const t = world.tees.pro;
+      cx = t.x; cz = t.z;
+    }
+    let best = body.polygon[0];
+    let bd = Infinity;
+    for (const v of body.polygon) {
+      const d = Math.hypot(v.x - world.tees.pro.x, v.z - world.tees.pro.z);
+      if (d < bd) { bd = d; best = v; }
+    }
+    const away = new Vector3(best.x - cx, 0, best.z - cz).normalize();
+    pos.set(best.x + away.x * 6, 0, best.z + away.z * 6);
+    pos.y = ground(pos.x, pos.z) + 1.7;
+    look.set(cx, body.level, cz);
+  } else {
+    const t = world.tees.pro;
+    const d = headingToDir(t.heading);
+    pos.set(t.x - d.x * 3.5, t.y + 1.75, t.z - d.z * 3.5);
+    const q = pathAt(world, Math.min(L, 45)).p;
+    look.set(q.x, q.y + 1.0, q.z);
+  }
+  cam.position.copy(pos);
+  cam.lookAt(look);
+  cam.updateProjectionMatrix();
+}
+
+export default scene;

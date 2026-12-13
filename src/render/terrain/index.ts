@@ -1,0 +1,113 @@
+/**
+ * The hole's ground, water, grass, boundary lines, and backdrop (DESIGN §11, Ground).
+ *
+ * createTerrainView builds everything for one HoleWorld and adds nothing to the scene itself:
+ * the caller adds `object`. update() follows the camera (grass, reflections) and the wind;
+ * dispose() frees every GPU resource the view made. Shared ground textures are reference
+ * counted per renderer, so building the next hole before disposing the last reuses them.
+ */
+import { Group, type Object3D, type PerspectiveCamera } from 'three';
+import type { GameRenderer, HoleWorld, WindState } from '../../core/types';
+import { asAceRenderer } from '../renderer';
+import { createBackdrop } from './backdrop';
+import { createGrass } from './grass';
+import { createLines } from './lines';
+import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
+import { buildSplat } from './splat';
+import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
+import { createWater, seaOutline } from './water';
+
+export interface TerrainView {
+  object: Object3D;
+  update(dt: number, camera: PerspectiveCamera, wind: WindState): void;
+  dispose(): void;
+}
+
+/** Debug views of the ground shader: 0 off, 1 albedo, 2 roughness, 3 normals, 4 surface slots. */
+const debugViews = new WeakMap<Object3D, (view: number) => void>();
+export function setTerrainDebugView(root: Object3D, mode: number): void {
+  root.traverse((o) => debugViews.get(o)?.(mode));
+}
+
+export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Promise<TerrainView> {
+  const ace = asAceRenderer(gr);
+  const arraysRef = acquireGroundArrays(ace, world.theme);
+  const noiseRef = acquireNoiseTexture(ace);
+  const waterRef = world.water.length > 0 ? acquireWaterNormals(ace) : null;
+  const releases = [arraysRef.release, noiseRef.release];
+  if (waterRef) releases.push(waterRef.release);
+  const disposers: (() => void)[] = [];
+  try {
+    const [arrays, noise, waterNormals] = await Promise.all([arraysRef.value, noiseRef.value, waterRef?.value ?? null]);
+    const splat = buildSplat(world);
+    disposers.push(() => splat.dispose());
+
+    const sea: SeaInfo | null = seaOutline(world);
+
+    const ground = createGroundMaterial({ world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, sea });
+    disposers.push(() => ground.material.dispose());
+    const meshes = makeGroundMeshes(world, ground.material, sea);
+    disposers.push(() => {
+      meshes.grid.geometry.dispose();
+      meshes.skirt.geometry.dispose();
+    });
+
+    const root = new Group();
+    root.name = 'ace-terrain';
+    root.add(meshes.grid, meshes.skirt);
+    debugViews.set(root, (m) => ground.setDebug(m));
+
+    const grass = createGrass({ world, splat, noise, shared: ground.uniforms });
+    disposers.push(() => grass.dispose());
+    root.add(...grass.meshes);
+
+    const water = waterNormals
+      ? createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes })
+      : null;
+    if (water?.mesh) root.add(water.mesh);
+    if (water) disposers.push(() => water.dispose());
+
+    const lines = createLines(world);
+    root.add(lines.object);
+    disposers.push(() => lines.dispose());
+
+    const backdrop = createBackdrop(ace, world, sea);
+    root.add(...backdrop.object);
+    disposers.push(() => backdrop.dispose());
+
+    ace.setFogBaseHeight(splat.baseHeight);
+
+    const applyQuality = () => {
+      const q = ace.quality();
+      ground.setDetail(q.id === 'low' ? 'low' : 'full');
+      grass.setBudget(q.grassBlades);
+      water?.setReflection(q.water.reflection, q.water.size);
+      setGroundAnisotropy(ace, arrays);
+    };
+    applyQuality();
+    const offQuality = ace.onQualityChange(applyQuality);
+    disposers.push(offQuality);
+
+    let disposed = false;
+    return {
+      object: root,
+      update(dt, camera, wind) {
+        if (disposed) return;
+        grass.update(dt, wind);
+        water?.update(dt, camera, wind);
+        backdrop.update();
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        root.removeFromParent();
+        for (const d of disposers.splice(0)) d();
+        for (const r of releases.splice(0)) r();
+      },
+    };
+  } catch (err) {
+    for (const d of disposers.splice(0)) d();
+    for (const r of releases.splice(0)) r();
+    throw err;
+  }
+}

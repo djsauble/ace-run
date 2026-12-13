@@ -1,0 +1,1566 @@
+/**
+ * The director (DESIGN §17): runs a round from the first tee to the last putt. It reads the current
+ * player's device, runs the round engine, calls physics, and drives the renderer, camera, effects,
+ * HUD, and sound. One stage at a time; every scripted beat can be cut short with a press.
+ */
+import type { PerspectiveCamera } from 'three';
+import { throwTiming } from '../core/constants';
+import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAngle } from '../core/math';
+import { hashSeed } from '../core/rng';
+import type {
+  BotPersona, CameraShot, CaddieContext, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
+  DiscView, LieInfo, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext, SwingController,
+  SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField,
+} from '../core/types';
+import { buildHoleWorld } from '../course';
+import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
+import { createRound } from '../game';
+import { createSwingController } from '../input';
+import { computeRelease, createWindField, defaultSetup, predictFlight, simulateThrow } from '../physics';
+import { asAceRenderer, isAceRenderer } from '../render/renderer';
+import { meshHeightAt } from '../render/terrain/splat';
+import { clearCallouts, setPlayerStats } from '../ui';
+import type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
+import { playBot, type BotTurn } from './round/bots';
+import {
+  adviseShot, loadAi, puttAdvice, putterFor, sortedBag, swingContextFor, warmCaddieFor, type Advice,
+} from './round/caddie';
+import {
+  distanceGain, lieAtDistance, panOf, positionAt, speedAt, throwDuration, throwLieFor, travelAt,
+} from './round/geometry';
+import { clearHoldHeading } from './round/holdView';
+import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
+import { PreviewClient } from './round/preview';
+import { SwingReplay } from './round/replay';
+import { RoundScene } from './round/scene';
+import { HINTS, announceLine, outcomeBeat } from './round/voice';
+
+export type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
+
+/** Pacing, in seconds of game time (divided by opts.timeScale). */
+const PACE = {
+  introS: 6,
+  botAimS: 0.9,
+  outcomeAutoS: 1.5,
+  outcomeGraceS: 0.25,
+  summaryAutoS: 2.5,
+  /** Flight runs this much faster while skip is held. */
+  hurry: 4,
+  /** After the power locks, the reach-back finishes deepening over this long (s). */
+  backFillS: 0.3,
+};
+
+/** Aim rates (rad/s) and look-around rates. */
+const AIM = {
+  turn: degToRad(40),
+  fine: degToRad(8),
+  lookPadYaw: 1.8,
+  lookPadPitch: 1.1,
+  lookMouse: 0.004,
+  lookYawMax: 1.6,
+  lookPitchMax: 0.55,
+  /** Minimum real time between preview runs while the setup keeps changing (ms). */
+  previewGapMs: 40,
+};
+
+/** A new turn whose lie is farther than this from the camera cuts instead of blending (m). */
+const CUT_BEYOND_M = 30;
+/** An outcome hold this far round the disc from the camera cuts instead of blending. */
+const HOLD_CUT_RAD = degToRad(100);
+
+const STYLES: ThrowStyle[] = ['backhand', 'forehand', 'tomahawk', 'thumber'];
+const SHOTS: ShotType[] = ['drive', 'approach', 'roller', 'putt'];
+
+interface Seat {
+  index: number;
+  cfg: PlayerConfig;
+  golfer: GolferDef;
+  difficulty: DifficultyDef;
+  bag: DiscDef[];
+  persona: BotPersona | null;
+  swing: SwingController;
+  /** The last setup thrown, for difficulties without caddie auto. */
+  last: ShotSetup | null;
+  connected: boolean;
+}
+
+/** Extra hooks for debug scenes and tests. Not part of the Director contract. */
+export interface DirectorDebug {
+  engine(): RoundEngine | null;
+  previewStats(): { lastMs: number; maxMs: number; runs: number; turnMaxMs: number; turnLastMs: number; mainThread: number };
+  /** The aim as the director holds it: caddie power, preview, and the throw lie. */
+  aim(): { powerTarget: number; prediction: { landing: Vec3; rest: Vec3; carry: number; total: number } | null; lie: Vec3 | null; note: string };
+  /** The last thrown disc's rest point, or null. */
+  lastRest(): Vec3 | null;
+  /** The last throw's swing, setup, and release speed. */
+  lastThrow(): { swing: SwingResult; setup: ShotSetup; releaseSpeed: number } | null;
+}
+
+export function createDirector(deps: DirectorDeps): Director & { debug: DirectorDebug } {
+  return new RoundDirector(deps);
+}
+
+class RoundDirector implements Director {
+  private readonly deps: DirectorDeps;
+  private stage: DirectorStage = 'idle';
+  private isActive = false;
+  private isPaused = false;
+  private error: string | null = null;
+  private gen = 0;
+  private roundOverCbs: (() => void)[] = [];
+  private fps = 60;
+
+  private engine: RoundEngine | null = null;
+  private config: RoundConfig | null = null;
+  private scene: RoundScene | null = null;
+  private seats: Seat[] = [];
+  private timeScale = 1;
+  private startDistanceM = 0;
+  private retries = 0;
+  private stageT = 0;
+  private standings: Standing[] = [];
+  private windFields = new Map<string, WindField>();
+
+  // Turn and aim.
+  private turnInfo: TurnInfo | null = null;
+  private seat: Seat | null = null;
+  private lie: LieInfo | null = null;
+  private setup: ShotSetup | null = null;
+  private advice: Advice | null = null;
+  private powerTarget = 1;
+  private caddieNote = '';
+  private bot: BotTurn | null = null;
+  private view: 'aim' | 'target' | 'map' = 'aim';
+  private cardHeld = false;
+  private look = { yaw: 0, pitch: 0 };
+  private prediction: FlightPrediction | null = null;
+  private previewDirty = true;
+  private poseDirty = true;
+  private lastPreviewAt = -Infinity;
+  private preview = { lastMs: 0, maxMs: 0, runs: 0, turnMaxMs: 0, turnLastMs: 0, mainThread: 0 };
+  private previews: PreviewClient | null = null;
+  /** Preview ids below this were asked for an earlier turn. */
+  private previewFloor = 0;
+  private announced = false;
+  private lastSeat = -1;
+  private armedShot: ShotType | null = null;
+  private armedPower = -1;
+
+  // Swing, throw, flight, outcome.
+  private swingState: SwingState | null = null;
+  /** Seconds since the power locked, for the reach-back that finishes after the lock. */
+  private sinceLock = 0;
+  private replay = new SwingReplay();
+  private lockTicked = false;
+  private swingResult: SwingResult | null = null;
+  private thrownSetup: ShotSetup | null = null;
+  private result: ThrowResult | null = null;
+  private golferT = 0;
+  private forwardS = 0.42;
+  private releaseAtS = 0.26;
+  private flightT = 0;
+  private flightEnd = 0;
+  private eventIdx = 0;
+  private lastOutcome: ThrowOutcome | null = null;
+  private outcomeLie: LieInfo | null = null;
+  private summaryDone = false;
+  private nextLoading = false;
+  private prebuildPending = false;
+  private roundOverFired = false;
+
+  // Reused per frame.
+  private hud: HudModel | null = null;
+  private readonly shotAim: Extract<CameraShot, { kind: 'aim' }> = {
+    kind: 'aim', lie: { x: 0, y: 0, z: 0 }, heading: 0, putt: false, look: { yaw: 0, pitch: 0 }, landing: null,
+  };
+  private readonly shotTarget: Extract<CameraShot, { kind: 'target' }> = {
+    kind: 'target', lie: { x: 0, y: 0, z: 0 }, heading: 0, landing: { x: 0, y: 0, z: 0 },
+  };
+  private readonly shotMap: CameraShot = { kind: 'map' };
+  private readonly shotFlyover: Extract<CameraShot, { kind: 'flyover' }> = { kind: 'flyover', progress: 0 };
+  private shotFlight: Extract<CameraShot, { kind: 'flight' }> | null = null;
+  private readonly shotHold: Extract<CameraShot, { kind: 'hold' }> = {
+    kind: 'hold', target: { x: 0, y: 0, z: 0 }, distance: 6, heading: 0, height: 1.6,
+  };
+  private readonly shotOrbit: Extract<CameraShot, { kind: 'orbit' }> = {
+    kind: 'orbit', target: { x: 0, y: 0, z: 0 }, distance: 7, height: 2.4, speed: 0.18,
+  };
+  private readonly mapAim = { from: { x: 0, y: 0, z: 0 }, heading: 0, landing: null as Vec3 | null };
+  private mapLies: { position: Vec3; color: string }[] = [];
+  private readonly tmpV: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly handPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly handQuat: Quat = { x: 0, y: 0, z: 0, w: 1 };
+  private handDisc: DiscView | null = null;
+  private flyDisc: DiscView | null = null;
+  private readonly tmpV2: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmp2: Vec2 = { x: 0, z: 0 };
+
+  readonly debug: DirectorDebug = {
+    engine: () => this.engine,
+    previewStats: () => ({ ...this.preview }),
+    aim: () => ({
+      powerTarget: this.powerTarget,
+      prediction: this.prediction
+        ? { landing: { ...this.prediction.landing }, rest: { ...this.prediction.rest }, carry: this.prediction.carry, total: this.prediction.total }
+        : null,
+      lie: this.lie ? { ...this.lie.position } : null,
+      note: this.caddieNote,
+    }),
+    lastRest: () => (this.result ? { ...this.result.rest.position } : null),
+    lastThrow: () =>
+      this.result && this.swingResult && this.thrownSetup
+        ? { swing: { ...this.swingResult }, setup: { ...this.thrownSetup }, releaseSpeed: this.result.stats.releaseSpeed }
+        : null,
+  };
+
+  constructor(deps: DirectorDeps) {
+    this.deps = deps;
+    try {
+      deps.input.onDevicesChanged(() => this.onDevicesChanged());
+    } catch {
+      // An input without device events still drives the round.
+    }
+    deps.ui.on('dismissed', (id) => {
+      if (id === 'holeSummary' && this.stage === 'holeSummary') this.summaryDone = true;
+    });
+    deps.ui.on('resume', () => this.resume());
+  }
+
+  /* ───────────────────────────── Contract ───────────────────────────── */
+
+  get active(): boolean {
+    return this.isActive;
+  }
+
+  get paused(): boolean {
+    return this.isPaused;
+  }
+
+  on(event: 'roundOver', cb: () => void): void {
+    if (event === 'roundOver') this.roundOverCbs.push(cb);
+  }
+
+  pause(): void {
+    if (!this.isActive || this.isPaused) return;
+    this.isPaused = true;
+    this.deps.audio.setFlight(0, 0);
+  }
+
+  resume(): void {
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    // Any seat whose pad is back is live again.
+    for (const s of this.seats) s.connected = this.deps.input.device(s.cfg.device).connected;
+  }
+
+  applySettings(): void {
+    const s = this.deps.settings;
+    this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume);
+    if (!this.scene) return;
+    this.scene.gr.setQuality(s.graphics, s.resolutionScale);
+    this.scene.camera.setSettings(s);
+    if (!s.showTrail) this.scene.fx.setTrail(null, 0, '#000');
+  }
+
+  snapshot(): DirectorSnapshot {
+    const e = this.engine;
+    const played = e ? this.holesPlayed() : 0;
+    const rows = e ? e.scorecard().rows : [];
+    return {
+      active: this.isActive,
+      paused: this.isPaused,
+      stage: this.stage,
+      holeNumber: e ? e.config.holes[e.state.holeIndex] ?? 0 : 0,
+      holeIndex: e ? e.state.holeIndex : -1,
+      playerIndex: this.turnInfo?.playerIndex ?? -1,
+      throwNumber: this.turnInfo?.throwNumber ?? 0,
+      scores: e ? e.state.players.map((p) => p.scores.slice(0, played)) : [],
+      toPar: rows.map((r) => r.toPar),
+      lastOutcome: this.lastOutcome ? structuredClone(this.lastOutcome) : null,
+      swing: this.stage === 'swing' && this.swingState ? structuredClone(this.swingState) : null,
+      setup: (this.stage === 'aim' || this.stage === 'swing') && this.setup ? { ...this.setup } : null,
+      fps: Math.round(this.fps * 10) / 10,
+      error: this.error,
+    };
+  }
+
+  async startRound(config: RoundConfig, opts: RoundOptions = {}): Promise<void> {
+    this.endRound();
+    const gen = ++this.gen;
+    const { ui, settings, audio } = this.deps;
+    this.isActive = true;
+    this.isPaused = false;
+    this.error = null;
+    this.stage = 'loading';
+    this.config = config;
+    this.timeScale = clamp(Number.isFinite(opts.timeScale) ? opts.timeScale! : 1, 0.05, 100);
+    this.startDistanceM = opts.startDistanceM && opts.startDistanceM > 0 ? opts.startDistanceM : 0;
+    this.roundOverFired = false;
+    this.lastOutcome = null;
+    this.retries = 0;
+    try {
+      if (ui.current() !== 'loading') ui.show('loading');
+      ui.hud.setVisible(false);
+      ui.holeCard(null);
+      ui.setLoading(0.02, 'Walking to the first tee.');
+
+      const [gr] = await Promise.all([this.deps.renderer(), loadAi()]);
+      if (gen !== this.gen) return;
+      gr.setQuality(settings.graphics, settings.resolutionScale);
+      ui.setLoading(0.08, 'Reading the course.');
+      await nextFrame();
+      if (gen !== this.gen) return;
+
+      const engine = createRound(config);
+      this.engine = engine;
+      const previews = new PreviewClient();
+      previews.onResult = (id, p, ms) => this.onPreview(id, p, ms);
+      previews.onFail = () => {
+        this.previewDirty = true;
+      };
+      this.previews = previews;
+      this.seats = config.players.map((cfg, index) => {
+        const golfer = golferById(cfg.golferId);
+        const persona = opts.autoplay?.[index] ? PERSONAS[opts.autoplay[index]!] ?? null : null;
+        return {
+          index,
+          cfg,
+          golfer,
+          difficulty: DIFFICULTIES[cfg.difficulty] ?? DIFFICULTIES.amateur,
+          bag: sortedBag(golfer),
+          persona,
+          swing: createSwingController(cfg.swing),
+          last: null,
+          connected: this.deps.input.device(cfg.device).connected,
+        };
+      });
+      const world = engine.world();
+      const scene = new RoundScene(gr, settings, this.seats.length);
+      this.scene = scene;
+      this.hud = createHudModel(this.seats[0].bag[0]);
+
+      ui.setLoading(0.12, `Laying out hole ${world.number}.`);
+      const ace = isAceRenderer(gr) ? asAceRenderer(gr) : null;
+      ace?.assets.resetProgress();
+      scene.prebuild(world);
+      const stopBar = this.trackAssets(gen, 0.12, 0.6, `Building hole ${world.number}.`);
+      try {
+        await Promise.all([gr.setEnvironment(engine.course.theme, config.timeOfDay), scene.takeHole(world).then((v) => scene.showHole(world, v))]);
+      } finally {
+        stopBar();
+      }
+      if (gen !== this.gen) return;
+
+      // Golfers are slow to build the first time; yield between them so the bar moves.
+      const unique = [...new Map(this.seats.map((s) => [s.golfer.id, s.golfer])).values()];
+      for (let i = 0; i < unique.length; i++) {
+        ui.setLoading(0.6 + (0.35 * i) / unique.length, `${unique[i].name} laces up.`);
+        await nextFrame();
+        if (gen !== this.gen) return;
+        await scene.addGolfer(unique[i]);
+        if (gen !== this.gen) return;
+      }
+      ui.setLoading(0.96, 'The caddie walks the course.');
+      await nextFrame();
+      if (gen !== this.gen) return;
+      for (const s of this.seats) warmCaddieFor(s.golfer, s.bag);
+
+      if (this.startDistanceM > 0) {
+        engine.state.players.forEach((p, i) => {
+          p.lie = lieAtDistance(world, this.startDistanceM, this.seats[i].golfer);
+        });
+      }
+      audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume);
+      audio.setAmbience(engine.course.theme, engine.windState().speed);
+      this.refreshStandings();
+      ui.setLoading(1, 'On the tee.');
+      // The caddie's first read is the slowest; let it run while the loading screen is still up.
+      this.beginHole();
+      ui.show('none');
+    } catch (err) {
+      if (gen !== this.gen) return;
+      this.fail(err);
+      this.stage = 'idle';
+      ui.setLoading(1, `The round could not start. ${this.error ?? ''}`);
+      throw err;
+    }
+  }
+
+  update(dt: number): void {
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    if (dt > 0 && Number.isFinite(dt)) this.fps += (1 / Math.max(1e-3, dt) - this.fps) * Math.min(1, dt * 2);
+    if (!this.isActive || !this.scene || this.stage === 'loading' || this.stage === 'idle') return;
+    try {
+      if (!this.isPaused) this.tick(step);
+    } catch (err) {
+      this.fail(err);
+    }
+    try {
+      this.frame(this.isPaused ? 0 : step);
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+
+  endRound(): void {
+    this.gen++;
+    const { ui, audio } = this.deps;
+    if (this.scene) {
+      this.scene.dispose();
+      this.scene = null;
+    }
+    this.previews?.dispose();
+    this.previews = null;
+    if (this.isActive) {
+      audio.setFlight(0, 0);
+      audio.setAmbience(null, 0);
+      ui.hud.setVisible(false);
+      ui.holeCard(null);
+    }
+    this.isActive = false;
+    this.isPaused = false;
+    this.stage = 'idle';
+    this.engine = null;
+    this.seats = [];
+    this.turnInfo = null;
+    this.seat = null;
+    this.result = null;
+    this.handDisc = null;
+    this.flyDisc = null;
+    this.lastSeat = -1;
+    this.windFields.clear();
+  }
+
+  /* ───────────────────────────── Frame ───────────────────────────── */
+
+  private tick(dt: number): void {
+    switch (this.stage) {
+      case 'intro': return this.tickIntro(dt);
+      case 'aim': return this.tickAim(dt);
+      case 'swing': return this.tickSwing(dt);
+      case 'throw': return this.tickThrow(dt);
+      case 'flight': return this.tickFlight(dt);
+      case 'outcome': return this.tickOutcome(dt);
+      case 'holeSummary': return this.tickSummary(dt);
+      case 'results': return this.tickResults();
+      default: return;
+    }
+  }
+
+  private frame(dt: number): void {
+    const scene = this.scene!;
+    const e = this.engine;
+    this.deps.audio.update(dt);
+    scene.frame(dt, e ? e.windState() : CALM);
+  }
+
+  /* ───────────────────────────── Hole ───────────────────────────── */
+
+  private beginHole(): void {
+    const e = this.engine!;
+    const scene = this.scene!;
+    const world = e.world();
+    this.windFields.clear();
+    // The last hole's lines would sit over this hole's card.
+    clearCallouts(this.deps.ui);
+    this.previews?.setHole(e.course.id, world.number);
+    this.deps.audio.setAmbience(e.course.theme, e.windState().speed);
+    e.startHole();
+    this.prepareTurn();
+    const { ui, settings } = this.deps;
+    ui.hud.setVisible(false);
+    if (settings.fastPlay) {
+      this.enterAim();
+      this.setAimCamera();
+      scene.camera.cut();
+      return;
+    }
+    ui.holeCard({
+      courseName: e.course.name,
+      number: world.number,
+      name: world.name,
+      par: world.par,
+      lengthM: world.lengthM[this.seats[0]?.cfg.tee ?? 'pro'],
+      tip: world.tip,
+      units: settings.units,
+    });
+    this.stage = 'intro';
+    this.stageT = 0;
+    this.shotFlyover.progress = 0;
+    scene.camera.set(this.shotFlyover);
+    scene.camera.cut();
+  }
+
+  private tickIntro(dt: number): void {
+    this.stageT += dt * this.timeScale;
+    const p = clamp(this.stageT / PACE.introS, 0, 1);
+    this.shotFlyover.progress = p;
+    this.scene!.camera.set(this.shotFlyover);
+    // Ask for the first preview behind the flyover; it is drawn when aim begins.
+    this.updatePreview();
+    const skipped = anyPress(this.deps.input.any());
+    if (p >= 1 || skipped) {
+      this.deps.ui.holeCard(null);
+      this.enterAim();
+      if (skipped) {
+        this.setAimCamera();
+        this.scene!.camera.cut();
+      }
+    }
+  }
+
+  /* ───────────────────────────── Turn ───────────────────────────── */
+
+  /** Who is up, from where, and with what shot. The caddie runs here, once per lie. */
+  private prepareTurn(): void {
+    const t0 = performance.now();
+    this.prepareTurnInner();
+    const ms = performance.now() - t0;
+    this.preview.turnLastMs = ms;
+    this.preview.turnMaxMs = Math.max(this.preview.turnMaxMs, ms);
+  }
+
+  private prepareTurnInner(): void {
+    const e = this.engine!;
+    const scene = this.scene!;
+    const world = e.world();
+    const t = e.turn();
+    if (!t) throw new Error(`no turn in phase ${e.state.phase}`);
+    const seat = this.seats[t.playerIndex];
+    this.turnInfo = t;
+    this.seat = seat;
+    this.lie = throwLieFor(t.lie, world.tees[seat.cfg.tee] ?? null);
+    this.prediction = null;
+    this.previewFloor = this.previews?.peekId ?? 0;
+    scene.fx.setPrediction(null, seat.cfg.color, seat.difficulty.preview);
+    scene.fx.setPuttLine(null, null, seat.cfg.color);
+    this.previewDirty = true;
+    this.poseDirty = true;
+    this.view = 'aim';
+    this.look.yaw = 0;
+    this.look.pitch = 0;
+    this.announced = false;
+    this.bot = null;
+    this.swingState = null;
+
+    scene.showOnlyGolfer(seat.golfer.id);
+    scene.setResting(seat.index, null);
+    this.updateLieMarkers();
+
+    const ctx = this.caddieContext(seat);
+    if (seat.persona) {
+      const seed = hashSeed(this.config!.seed, 'bot', world.number, seat.index, t.throwNumber, this.retries);
+      this.bot = playBot(seat.persona, seed, ctx, seat.cfg.swing, () => this.adviceFor(seat, ctx), (s, p) => this.swingContext(seat, s.shot, p));
+      this.setup = { ...this.bot.setup };
+      this.powerTarget = clamp(this.bot.powerTarget, 0.05, 1);
+      this.advice = null;
+      this.caddieNote = this.bot.note;
+    } else {
+      const a = this.adviceFor(seat, ctx);
+      this.advice = a;
+      this.powerTarget = a.power;
+      this.caddieNote = a.note;
+      let setup = { ...a.setup };
+      if (!seat.difficulty.caddieAuto && seat.last && !a.putt) {
+        // Without caddie auto the player keeps their disc and style; the caddie only aims.
+        const disc = seat.bag.find((d) => d.id === seat.last!.discId) ?? discById(a.setup.discId);
+        const shot = seat.last.shot === 'putt' ? 'drive' : seat.last.shot;
+        setup = defaultSetup(seat.golfer, disc, seat.last.style, shot, a.setup.heading);
+        this.caddieNote = '';
+      }
+      this.setup = setup;
+    }
+    this.placeGolfer(true);
+  }
+
+  private adviceFor(seat: Seat, ctx: CaddieContext): Advice {
+    const lie = ctx.lie;
+    if (lie.inCircle2 && !lie.onTee) {
+      return puttAdvice(ctx.world, ctx.wind, seat.golfer, putterFor(seat.golfer, seat.bag), lie, seat.difficulty);
+    }
+    return adviseShot(ctx);
+  }
+
+  private caddieContext(seat: Seat): CaddieContext {
+    return {
+      world: this.engine!.world(),
+      wind: this.windFor(seat.difficulty),
+      golfer: seat.golfer,
+      bag: seat.bag,
+      lie: this.lie!,
+      difficulty: seat.difficulty,
+    };
+  }
+
+  /** The hole's wind as this difficulty feels it. RoundEngine.wind() is unscaled. */
+  private windFor(d: DifficultyDef): WindField {
+    let w = this.windFields.get(d.id);
+    if (!w) {
+      const e = this.engine!;
+      w = createWindField(e.windState(), e.world(), this.windSeed(), d.windScale);
+      this.windFields.set(d.id, w);
+    }
+    return w;
+  }
+
+  /** The engine's own seed for the hole's field, so scaled fields gust the same way. */
+  private windSeed(): number {
+    const e = this.engine!;
+    return hashSeed(e.config.seed, 'windField', e.config.holes[e.state.holeIndex]);
+  }
+
+  private swingContext(seat: Seat, shot: ShotType, power: number): SwingContext {
+    return swingContextFor(this.lie, seat.difficulty, shot, power);
+  }
+
+  private placeGolfer(pose: boolean): void {
+    const seat = this.seat!;
+    const setup = this.setup!;
+    const lie = this.lie!;
+    const scene = this.scene!;
+    const g = scene.golfer(seat.golfer.id);
+    if (!g) return;
+    const p = lie.position;
+    const y = lie.onTee ? p.y : meshHeightAt(scene.world!, p.x, p.z);
+    this.tmpV.x = p.x;
+    this.tmpV.y = y;
+    this.tmpV.z = p.z;
+    if (pose) {
+      g.setThrowPose(setup.style, setup.shot, 'address', 0);
+      // The catalog disc rides the hand socket and is the same object that flies.
+      g.setHeldDisc(null);
+      const dv = scene.disc(seat.index, discById(setup.discId));
+      if (this.handDisc && this.handDisc !== dv) this.handDisc.setVisible(false);
+      this.handDisc = dv;
+      dv.setVisible(true);
+      scene.camera.setAimSide(aimSide(seat.golfer, setup.style, setup.shot));
+    }
+    g.setPlacement(this.tmpV, setup.heading);
+    if (!lie.onTee) {
+      // The feet stand behind the lie. On a slope the ground there is not the ground under the lie,
+      // so the golfer would hover or sink; seat them on it. The hand moves with them a little.
+      const f = g.object.position;
+      const fy = meshHeightAt(scene.world!, f.x, f.z);
+      if (Math.abs(fy - this.tmpV.y) > 0.01) {
+        this.tmpV.y = fy;
+        g.setPlacement(this.tmpV, setup.heading);
+      }
+    }
+    this.holdDisc();
+  }
+
+  /** Put the disc in the golfer's hand for this frame's pose. */
+  private holdDisc(): void {
+    const dv = this.handDisc;
+    const g = this.seat ? this.scene?.golfer(this.seat.golfer.id) : null;
+    if (!dv || !g) return;
+    g.handSocket(this.handPos, this.handQuat);
+    dv.setPose(this.handPos, this.handQuat);
+  }
+
+  private updateLieMarkers(): void {
+    const e = this.engine!;
+    const fx = this.scene!.fx;
+    const markers: { position: Vec3; color: string }[] = [];
+    const lies: { position: Vec3; color: string }[] = [];
+    e.state.players.forEach((p, i) => {
+      if (!p.lie || p.holedOut || p.pickedUp) return;
+      const color = this.seats[i].cfg.color;
+      lies.push({ position: p.lie.position, color });
+      if (i !== this.seat?.index) markers.push({ position: p.lie.position, color });
+    });
+    fx.setLieMarkers(markers);
+    this.mapLies = lies;
+  }
+
+  private enterAim(): void {
+    const seat = this.seat!;
+    this.stage = 'aim';
+    this.stageT = 0;
+    this.view = 'aim';
+    this.cardHeld = false;
+    this.deps.ui.hud.setVisible(true);
+    if (!this.announced && this.seats.length > 1) {
+      this.announced = true;
+      if (this.lastSeat !== seat.index) clearCallouts(this.deps.ui);
+      this.deps.ui.callout(announceLine(seat.cfg.name, this.turnInfo!.forScore), 'neutral');
+    }
+    this.lastSeat = seat.index;
+    if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
+    if (this.prediction) this.applyPrediction(this.prediction);
+    this.placeGolfer(true);
+  }
+
+  /* ───────────────────────────── Aim ───────────────────────────── */
+
+  private tickAim(dt: number): void {
+    const seat = this.seat!;
+    if (seat.persona) {
+      this.stageT += dt * this.timeScale;
+      if (this.stageT >= PACE.botAimS || anyPress(this.deps.input.any())) this.startBotSwing();
+    } else {
+      const dev = this.deps.input.device(seat.cfg.device);
+      this.readAim(dev, seat, dt);
+      if (this.stage !== 'aim') return;
+    }
+    this.updatePreview();
+    if (this.poseDirty) {
+      this.poseDirty = false;
+      this.placeGolfer(true);
+    }
+    this.holdDisc();
+    this.setAimCamera();
+    this.writeHud('aim');
+  }
+
+  private readAim(dev: DeviceState, seat: Seat, dt: number): void {
+    const s = this.setup!;
+    const ui = this.deps.ui;
+
+    // Scorecard while held. Nothing else reads input while it is up.
+    if (dev.held('scorecard')) {
+      if (!this.cardHeld) {
+        this.cardHeld = true;
+        ui.setScorecard(this.engine!.scorecard(), this.standings);
+        ui.show('scorecard');
+      }
+      return;
+    }
+    if (this.cardHeld) {
+      this.cardHeld = false;
+      if (ui.current() === 'scorecard') ui.show('none');
+    }
+    if (ui.current() !== 'none') return;
+
+    const ax = dev.axis('aimX');
+    if (ax !== 0) {
+      s.heading = wrapAngle(s.heading + ax * (dev.held('fine') ? AIM.fine : AIM.turn) * dt);
+      this.previewDirty = true;
+      this.placeGolfer(false);
+    }
+    if (dev.pressed('discNext')) this.cycleDisc(1);
+    if (dev.pressed('discPrev')) this.cycleDisc(-1);
+    if (dev.pressed('styleCycle')) {
+      const style = STYLES[(STYLES.indexOf(s.style) + 1) % STYLES.length];
+      this.reseed(style, s.shot);
+    }
+    if (dev.pressed('shotCycle')) {
+      const shot = SHOTS[(SHOTS.indexOf(s.shot) + 1) % SHOTS.length];
+      this.reseed(s.style, shot);
+    }
+    if (dev.repeat('hyzerMore')) this.nudge('hyzerDeg', 1, -90, 90);
+    if (dev.repeat('hyzerLess')) this.nudge('hyzerDeg', -1, -90, 90);
+    if (dev.repeat('launchUp')) this.nudge('launchDeg', 1, -10, 50);
+    if (dev.repeat('launchDown')) this.nudge('launchDeg', -1, -10, 50);
+    if (dev.repeat('noseUp')) this.nudge('noseDeg', 0.5, -15, 15);
+    if (dev.repeat('noseDown')) this.nudge('noseDeg', -0.5, -15, 15);
+    if (dev.pressed('resetAim') && this.advice) {
+      this.setup = { ...this.advice.setup };
+      this.powerTarget = this.advice.power;
+      this.caddieNote = this.advice.note;
+      this.previewDirty = true;
+      this.poseDirty = true;
+    }
+    if (dev.pressed('mapView')) this.view = this.view === 'map' ? 'aim' : 'map';
+    if (this.view !== 'map') this.view = dev.held('targetView') ? 'target' : 'aim';
+
+    // Look around: raw pixels for the mouse, the right stick with LB on a pad.
+    if (dev.kind === 'kbm') {
+      const p = dev.pointer;
+      if (p && p.right) {
+        this.look.yaw += p.dx * AIM.lookMouse;
+        this.look.pitch -= p.dy * AIM.lookMouse;
+      }
+    } else {
+      this.look.yaw += dev.axis('lookX') * AIM.lookPadYaw * dt;
+      this.look.pitch += dev.axis('lookY') * AIM.lookPadPitch * dt;
+    }
+    this.look.yaw = clamp(this.look.yaw, -AIM.lookYawMax, AIM.lookYawMax);
+    this.look.pitch = clamp(this.look.pitch, -AIM.lookPitchMax, AIM.lookPitchMax);
+
+    // The swing: three-click starts on the press; analog when the stick or drag pulls back.
+    const ctl = seat.swing;
+    const shot = this.setup!.shot;
+    if (seat.cfg.swing === 'analog') {
+      // Re-arm only when the meter's context changes, so a slow pull is not reset mid-way.
+      if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.powerTarget !== this.armedPower) this.armAnalog(seat);
+      const st = ctl.update(dt, dev.swingInput());
+      if (st.phase === 'backswing') this.enterSwing(st);
+    } else if (dev.pressed('swing')) {
+      ctl.start(this.swingContext(seat, shot, this.powerTarget));
+      this.enterSwing(ctl.update(dt, dev.swingInput()));
+    }
+
+    // A glance, not a new aim: the view drifts back when nothing is looking.
+    const looking = dev.kind === 'kbm' ? !!dev.pointer?.right : dev.axis('lookX') !== 0 || dev.axis('lookY') !== 0;
+    if (!looking && (this.look.yaw !== 0 || this.look.pitch !== 0)) {
+      const k = Math.exp(-dt * 4);
+      this.look.yaw = Math.abs(this.look.yaw) < 1e-3 ? 0 : this.look.yaw * k;
+      this.look.pitch = Math.abs(this.look.pitch) < 1e-3 ? 0 : this.look.pitch * k;
+    }
+  }
+
+  private armAnalog(seat: Seat): void {
+    this.armedShot = this.setup!.shot;
+    this.armedPower = this.powerTarget;
+    seat.swing.start(this.swingContext(seat, this.armedShot, this.armedPower));
+  }
+
+  private cycleDisc(dir: number): void {
+    const seat = this.seat!;
+    const s = this.setup!;
+    const bag = seat.bag;
+    const i = indexOfDisc(bag, s.discId);
+    const disc = bag[(i + dir + bag.length) % bag.length];
+    s.discId = disc.id;
+    if (s.shot === 'putt' && this.lie!.inCircle2 && !this.lie!.onTee) {
+      // A new putter flies a new line: solve it again, keeping the player's choice of disc.
+      const a = puttAdvice(this.engine!.world(), this.windFor(seat.difficulty), seat.golfer, disc, this.lie!, seat.difficulty);
+      this.advice = a;
+      this.setup = { ...a.setup };
+      this.powerTarget = a.power;
+    }
+    this.previewDirty = true;
+    this.poseDirty = true;
+  }
+
+  /** New style or shot: fresh angles from defaultSetup, same heading. */
+  private reseed(style: ThrowStyle, shot: ShotType): void {
+    const seat = this.seat!;
+    const s = this.setup!;
+    const disc = discById(s.discId);
+    const wasPutt = s.shot === 'putt';
+    this.setup = defaultSetup(seat.golfer, disc, style, shot, s.heading);
+    const a = this.advice;
+    if (shot === 'putt' && a?.putt) {
+      this.setup.launchDeg = a.setup.launchDeg;
+      this.powerTarget = a.power;
+    } else if (a && a.setup.shot === shot) {
+      this.powerTarget = a.power;
+    } else if (wasPutt !== (shot === 'putt')) {
+      this.powerTarget = shot === 'putt' ? 0.6 : 1;
+    }
+    this.previewDirty = true;
+    this.poseDirty = true;
+  }
+
+  private nudge(key: 'hyzerDeg' | 'launchDeg' | 'noseDeg', by: number, lo: number, hi: number): void {
+    const s = this.setup!;
+    s[key] = clamp(Math.round((s[key] + by) * 2) / 2, lo, hi);
+    this.previewDirty = true;
+  }
+
+  /**
+   * Previews run in a worker: the newest setup goes out as soon as it changes. Without the worker,
+   * at most one runs per frame, and not more often than previewGapMs while the aim keeps moving.
+   */
+  private updatePreview(): void {
+    if (!this.previewDirty) return;
+    const seat = this.seat!;
+    const s = this.setup!;
+    const d = seat.difficulty;
+    const e = this.engine!;
+    const world = e.world();
+    const client = this.previews;
+    if (client?.async) {
+      this.previewDirty = false;
+      client.request({
+        courseId: e.course.id,
+        hole: world.number,
+        golferId: seat.golfer.id,
+        setup: s,
+        power: this.powerTarget,
+        lie: this.lie!,
+        wind: d.preview === 'full' ? { state: e.windState(), seed: this.windSeed(), scale: d.windScale } : null,
+      });
+      return;
+    }
+    const now = performance.now();
+    if (now - this.lastPreviewAt < AIM.previewGapMs) return;
+    this.previewDirty = false;
+    this.lastPreviewAt = now;
+    const wind = d.preview === 'full' ? this.windFor(d) : null;
+    const p = predictFlight(world, wind, seat.golfer, discById(s.discId), s, this.powerTarget, this.lie!);
+    this.preview.mainThread++;
+    this.notePreviewMs(performance.now() - now);
+    this.applyPrediction(p);
+  }
+
+  private onPreview(id: number, p: FlightPrediction, ms: number): void {
+    // A late answer for an earlier turn, or for a shot already thrown.
+    if (id < this.previewFloor || (this.stage !== 'aim' && this.stage !== 'swing' && this.stage !== 'intro')) return;
+    if (!this.seat || !this.setup) return;
+    this.notePreviewMs(ms);
+    if (this.stage === 'intro') this.prediction = p;
+    else this.applyPrediction(p);
+  }
+
+  private notePreviewMs(ms: number): void {
+    this.preview.lastMs = ms;
+    this.preview.maxMs = Math.max(this.preview.maxMs, ms);
+    this.preview.runs++;
+  }
+
+  private applyPrediction(p: FlightPrediction): void {
+    const seat = this.seat!;
+    const s = this.setup!;
+    const scene = this.scene!;
+    const d = seat.difficulty;
+    this.prediction = p;
+    scene.fx.setPrediction(p, seat.cfg.color, d.preview);
+    if (s.shot === 'putt' && d.puttAssist !== 'none') {
+      const lp = this.lie!.position;
+      const dir = headingToDir(s.heading, this.tmpV2);
+      const len = Math.max(1, this.lie!.distanceToBasket);
+      const from = { x: lp.x, y: lp.y, z: lp.z };
+      const to = { x: lp.x + dir.x * len, y: lp.y, z: lp.z + dir.z * len };
+      scene.fx.setPuttLine(from, to, seat.cfg.color);
+    } else {
+      scene.fx.setPuttLine(null, null, seat.cfg.color);
+    }
+  }
+
+  private setAimCamera(): void {
+    const scene = this.scene!;
+    const s = this.setup!;
+    const lie = this.lie!;
+    const landing = this.prediction ? this.prediction.landing : null;
+    if (this.view === 'map') {
+      scene.camera.set(this.shotMap);
+    } else if (this.view === 'target') {
+      const t = this.shotTarget;
+      copyVec(lie.position, t.lie);
+      t.heading = s.heading;
+      if (landing) copyVec(landing, t.landing);
+      else {
+        const dir = headingToDir(s.heading, this.tmpV2);
+        t.landing.x = lie.position.x + dir.x * 60;
+        t.landing.y = lie.position.y;
+        t.landing.z = lie.position.z + dir.z * 60;
+      }
+      scene.camera.set(t);
+    } else {
+      const a = this.shotAim;
+      copyVec(lie.position, a.lie);
+      a.heading = s.heading;
+      a.putt = s.shot === 'putt' || (lie.inCircle2 && !lie.onTee);
+      a.look.yaw = this.look.yaw;
+      a.look.pitch = this.look.pitch;
+      a.landing = landing;
+      scene.camera.set(a);
+    }
+  }
+
+  /* ───────────────────────────── Swing ───────────────────────────── */
+
+  private enterSwing(st: SwingState): void {
+    this.stage = 'swing';
+    this.stageT = 0;
+    this.swingState = st;
+    this.lockTicked = false;
+    this.sinceLock = 0;
+    this.view = 'aim';
+  }
+
+  private startBotSwing(): void {
+    const seat = this.seat!;
+    const b = this.bot!;
+    this.replay.start(this.swingContext(seat, b.setup.shot, this.powerTarget), b.swing);
+    this.enterSwing(this.replay.state);
+  }
+
+  private tickSwing(dt: number): void {
+    const seat = this.seat!;
+    const s = this.setup!;
+    const scene = this.scene!;
+    let st: SwingState;
+    if (seat.persona) {
+      const hurry = this.deps.input.any().held('skip') ? PACE.hurry : 1;
+      st = this.replay.update(dt * this.timeScale * hurry);
+    } else {
+      const dev = this.deps.input.device(seat.cfg.device);
+      st = seat.swing.update(dt, dev.swingInput());
+      if (dev.pressed('back') && st.phase !== 'done') {
+        seat.swing.cancel();
+        st = seat.swing.state;
+      }
+    }
+    this.swingState = st;
+    const g = scene.golfer(seat.golfer.id);
+    if (st.phase === 'backswing') {
+      g?.setThrowPose(s.style, s.shot, 'backswing', clamp(st.power, 0, 1));
+    } else if ((st.phase === 'forward' || st.phase === 'done') && st.lockedPower !== null) {
+      // The reach-back follows the meter up to the lock, then finishes on its own while the marker
+      // runs to the line. The character's forward motion only meets the release point from a full
+      // reach-back: from a short one it holds the stopped pose and the disc leaves from thin air.
+      this.sinceLock += seat.persona ? dt * this.timeScale : dt;
+      const from = clamp(st.lockedPower, 0, 1);
+      const k = clamp(this.sinceLock / PACE.backFillS, 0, 1);
+      g?.setThrowPose(s.style, s.shot, 'backswing', from + (1 - from) * k * k * (3 - 2 * k));
+    }
+    this.holdDisc();
+    if (st.lockedPower !== null && !this.lockTicked) {
+      this.lockTicked = true;
+      this.deps.audio.play('meterLock', { intensity: 0.6 });
+    }
+    this.setAimCamera();
+    this.writeHud('swing');
+
+    if (st.phase === 'cancelled') {
+      g?.setThrowPose(s.style, s.shot, 'address', 0);
+      this.enterAim();
+      return;
+    }
+    if (st.phase === 'done' && st.result && (!seat.persona || this.replay.finished)) {
+      if (st.result.quality === 'perfect') {
+        this.deps.audio.play('meterPerfect', { intensity: 0.8 });
+        this.rumble(seat, 0.35, 70);
+      }
+      this.launch(seat.persona ? this.bot!.swing : st.result);
+    }
+  }
+
+  /* ───────────────────────────── Throw ───────────────────────────── */
+
+  private launch(swing: SwingResult): void {
+    const seat = this.seat!;
+    const s = { ...this.setup! };
+    const e = this.engine!;
+    const world = e.world();
+    const scene = this.scene!;
+    const t = this.turnInfo!;
+    const seed = hashSeed(e.config.seed, 'throw', world.number, seat.index, t.throwNumber, this.retries);
+    const disc = discById(s.discId);
+    const release = computeRelease({ golfer: seat.golfer, disc, setup: s, swing, lie: this.lie!, difficulty: seat.difficulty, seed });
+    // A fresh field per throw: gust time starts at zero on every throw, so a new seed varies them.
+    const wind = createWindField(e.windState(), world, hashSeed(seed, 'wind'), seat.difficulty.windScale);
+    this.result = simulateThrow(world, wind, disc, release, { seed });
+    this.swingResult = swing;
+    this.thrownSetup = s;
+    seat.last = { ...s };
+    const timing = throwTiming(s.style, s.shot);
+    this.forwardS = timing.forwardS;
+    this.releaseAtS = timing.forwardS * timing.releaseT;
+    this.golferT = 0;
+    // Start the forward motion from a full reach-back (see tickSwing), so the hand is on the release point at releaseT.
+    scene.golfer(seat.golfer.id)?.setThrowPose(s.style, s.shot, 'backswing', 1);
+    scene.fx.setPrediction(null, seat.cfg.color, seat.difficulty.preview);
+    scene.fx.setPuttLine(null, null, seat.cfg.color);
+    this.stage = 'throw';
+    this.stageT = 0;
+  }
+
+  private tickThrow(dt: number): void {
+    this.golferT += dt * this.timeScale;
+    this.poseForward();
+    this.holdDisc();
+    this.setAimCamera();
+    this.writeHud('swing');
+    if (this.golferT >= this.releaseAtS) this.startFlight();
+  }
+
+  private poseForward(): void {
+    const s = this.thrownSetup!;
+    const g = this.scene!.golfer(this.seat!.golfer.id);
+    if (g && this.golferT <= this.forwardS + 0.1) g.setThrowPose(s.style, s.shot, 'forward', clamp(this.golferT / this.forwardS, 0, 1));
+  }
+
+  private startFlight(): void {
+    const seat = this.seat!;
+    const scene = this.scene!;
+    const r = this.result!;
+    const s = this.thrownSetup!;
+    this.stage = 'flight';
+    this.flightT = 0;
+    this.flightEnd = throwDuration(r);
+    this.eventIdx = 0;
+    const dv = this.handDisc ?? scene.disc(seat.index, discById(s.discId));
+    this.handDisc = null;
+    this.flyDisc = dv;
+    dv.setFromThrow(r, 0);
+    dv.setVisible(true);
+    const cam = scene.threeCamera;
+    const p0 = positionAt(r, 0, this.tmpV);
+    this.deps.audio.play('release', { intensity: clamp(r.stats.releaseSpeed / 30, 0.2, 1), pan: panOf(cam, p0.x, p0.y, p0.z) });
+    this.shotFlight = { kind: 'flight', result: r, t: 0, putt: s.shot === 'putt' };
+    scene.camera.set(this.shotFlight);
+  }
+
+  /* ───────────────────────────── Flight ───────────────────────────── */
+
+  private tickFlight(dt: number): void {
+    const seat = this.seat!;
+    const scene = this.scene!;
+    const r = this.result!;
+    const hurry = this.deps.input.any().held('skip') ? PACE.hurry : 1;
+    const step = dt * this.timeScale * hurry;
+    this.golferT += step;
+    this.poseForward();
+    this.flightT = Math.min(this.flightEnd, this.flightT + step);
+    const t = this.flightT;
+    this.flyDisc?.setFromThrow(r, t);
+    scene.fx.setTrail(this.deps.settings.showTrail ? r : null, t, seat.cfg.color);
+    const shot = this.shotFlight!;
+    shot.t = t;
+    scene.camera.set(shot);
+
+    const cam = scene.threeCamera;
+    const events = r.events;
+    while (this.eventIdx < events.length && events[this.eventIdx].t <= t) {
+      this.playEvent(events[this.eventIdx], seat, cam);
+      this.eventIdx++;
+    }
+
+    const p = positionAt(r, t, this.tmpV);
+    const speed = t >= this.flightEnd ? 0 : speedAt(r, t);
+    this.deps.audio.setFlight(speed, panOf(cam, p.x, p.y, p.z));
+    const hud = this.hud!;
+    // Measured from the engine's lie, as distanceThrownM is, so the readout ends on the callout's number.
+    const from = this.turnInfo!.lie.position;
+    hud.flight.distanceM = dist2D(from.x, from.z, p.x, p.z);
+    hud.flight.heightM = Math.max(0, p.y - this.engine!.world().heightAt(p.x, p.z));
+    hud.flight.speed = speed;
+    this.writeHud('flight');
+
+    if (t >= this.flightEnd) this.resolve();
+  }
+
+  private playEvent(ev: FlightEvent, seat: Seat, cam: PerspectiveCamera): void {
+    const { audio } = this.deps;
+    const scene = this.scene!;
+    const p = ev.position;
+    const pan = panOf(cam, p.x, p.y, p.z);
+    const k = distanceGain(cam, p.x, p.y, p.z);
+    const intensity = clamp(ev.intensity * k, 0.05, 1);
+    switch (ev.type) {
+      case 'trunk':
+        audio.play('trunk', { intensity, pan });
+        scene.camera.shake(ev.intensity * 0.8);
+        this.rumble(seat, 0.3 + 0.6 * ev.intensity, 140);
+        break;
+      case 'foliage':
+        audio.play('foliage', { intensity, pan });
+        break;
+      case 'rock':
+        audio.play('rock', { intensity, pan });
+        scene.camera.shake(ev.intensity * 0.4);
+        break;
+      case 'ground':
+        audio.play('ground', { intensity, pan, surface: ev.surface });
+        break;
+      case 'skip':
+        audio.play('skip', { intensity, pan, surface: ev.surface });
+        break;
+      case 'water':
+        audio.play('splash', { intensity, pan });
+        break;
+      case 'chains':
+      case 'cage':
+      case 'pole':
+      case 'band': {
+        audio.play(ev.type, { intensity, pan });
+        travelAt(this.result!, ev.t, this.tmp2);
+        scene.hole?.basket.hit(ev.type, clamp(ev.intensity, 0, 1.5), this.tmp2);
+        if (ev.type === 'chains') {
+          if (ev.intensity > 0.45) scene.camera.shake(ev.intensity * 0.5);
+          this.rumble(seat, 0.25 + 0.5 * ev.intensity, 120);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private rumble(seat: Seat, strength: number, ms: number): void {
+    if (!this.deps.settings.rumble || seat.persona || seat.cfg.device === 'kbm') return;
+    this.deps.input.rumble(seat.cfg.device, strength, ms);
+  }
+
+  /* ───────────────────────────── Outcome ───────────────────────────── */
+
+  private resolve(): void {
+    const seat = this.seat!;
+    const scene = this.scene!;
+    const e = this.engine!;
+    const r = this.result!;
+    const { audio, ui, settings } = this.deps;
+    audio.setFlight(0, 0);
+    const o = e.resolveThrow(this.thrownSetup!, this.swingResult!, r);
+    this.lastOutcome = o;
+    this.outcomeLie = o.newLie;
+    this.refreshStandings();
+    const beat = outcomeBeat(o, settings.units);
+    for (const line of beat.lines) ui.callout(line.text, line.tone);
+    if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
+    const g = scene.golfer(seat.golfer.id);
+    g?.play(beat.reaction && !settings.fastPlay ? beat.reaction : 'idle');
+    scene.setResting(seat.index, this.flyDisc);
+    this.flyDisc = null;
+    scene.fx.setTrail(null, 0, seat.cfg.color);
+
+    // Hold on the disc from the side the camera is already on, or circle the basket after a make.
+    const rest = r.rest.position;
+    if (o.holed && r.rest.inBasket) {
+      const b = e.world().basket;
+      this.shotOrbit.target.x = b.x;
+      this.shotOrbit.target.y = b.y + 1.0;
+      this.shotOrbit.target.z = b.z;
+      this.shotOrbit.distance = 5;
+      this.shotOrbit.height = 1.2;
+      scene.camera.set(this.shotOrbit);
+    } else {
+      // Behind the disc on its line to the basket, so the shot left reads at a glance; turned to
+      // the nearest clear bearing when that spot is in the trees.
+      const world = e.world();
+      const b = world.basket;
+      const far = dist2D(rest.x, rest.z, b.x, b.z) > 0.5;
+      const cam = scene.threeCamera.position;
+      const camH = dirToHeading(rest.x - cam.x, rest.z - cam.z);
+      let h = far ? dirToHeading(b.x - rest.x, b.z - rest.z) : camH;
+      if (!Number.isFinite(h)) h = this.thrownSetup!.heading;
+      copyVec(rest, this.shotHold.target);
+      this.shotHold.distance = 5;
+      this.shotHold.height = 1.7;
+      this.shotHold.heading = clearHoldHeading(world, rest, h, Number.isFinite(camH) ? camH : h, this.shotHold.distance, this.shotHold.height);
+      scene.camera.set(this.shotHold);
+      // From the far side of the disc a blend sweeps right over it, looking straight down; cut instead.
+      if (Number.isFinite(camH) && Math.abs(angleDiff(this.shotHold.heading, camH)) > HOLD_CUT_RAD) scene.camera.cut();
+    }
+    this.hud!.flight.distanceM = o.distanceThrownM;
+    this.hud!.flight.heightM = 0;
+    this.hud!.flight.speed = 0;
+    this.stage = 'outcome';
+    this.stageT = 0;
+    this.updateLieMarkersAfterThrow();
+  }
+
+  private updateLieMarkersAfterThrow(): void {
+    const e = this.engine!;
+    const lies: { position: Vec3; color: string }[] = [];
+    e.state.players.forEach((p, i) => {
+      if (p.lie && !p.holedOut && !p.pickedUp) lies.push({ position: p.lie.position, color: this.seats[i].cfg.color });
+    });
+    this.mapLies = lies;
+  }
+
+  private tickOutcome(dt: number): void {
+    const seat = this.seat!;
+    this.stageT += dt;
+    const any = this.deps.input.any();
+    const practice = this.config!.mode === 'practice';
+    if (practice && !seat.persona && this.deps.input.device(seat.cfg.device).pressed('retry')) {
+      this.retry();
+      return;
+    }
+    this.writeHud('result');
+    const auto = seat.persona || this.deps.settings.fastPlay;
+    const autoAfter = PACE.outcomeAutoS / (seat.persona ? this.timeScale : 1);
+    if ((this.stageT >= PACE.outcomeGraceS && anyPress(any)) || (auto && this.stageT >= autoAfter)) this.advance();
+  }
+
+  private retry(): void {
+    const seat = this.seat!;
+    this.engine!.retry();
+    this.retries++;
+    this.scene!.setResting(seat.index, null);
+    this.refreshStandings();
+    this.prepareTurn();
+    this.enterAim();
+  }
+
+  private advance(): void {
+    const e = this.engine!;
+    const phase = e.advance();
+    if (phase === 'turn') {
+      this.prepareTurn();
+      this.enterAim();
+      // A new player across the hole: cut to them rather than fly the camera over.
+      const cam = this.scene!.threeCamera.position;
+      const p = this.lie!.position;
+      if (Math.hypot(cam.x - p.x, cam.z - p.z) > CUT_BEYOND_M) {
+        this.setAimCamera();
+        this.scene!.camera.cut();
+      }
+    } else if (phase === 'holeDone') {
+      this.enterSummary();
+    } else if (phase === 'roundDone') {
+      this.enterResults();
+    }
+  }
+
+  /* ───────────────────────────── Between holes ───────────────────────────── */
+
+  private enterSummary(): void {
+    const e = this.engine!;
+    const { ui } = this.deps;
+    const last = e.state.holeIndex >= e.config.holes.length - 1;
+    this.refreshStandings();
+    if (last) {
+      e.advance();
+      this.enterResults();
+      return;
+    }
+    ui.setScorecard(e.scorecard(), this.standings);
+    ui.hud.setVisible(false);
+    clearCallouts(ui);
+    ui.show('holeSummary');
+    this.stage = 'holeSummary';
+    this.stageT = 0;
+    this.summaryDone = false;
+    this.nextLoading = false;
+    this.turnInfo = null;
+    this.orbitBasket();
+    this.prebuildPending = true;
+  }
+
+  private tickSummary(dt: number): void {
+    const e = this.engine!;
+    const { ui } = this.deps;
+    this.stageT += dt;
+    this.scene!.camera.set(this.shotOrbit);
+    if (this.prebuildPending && this.stageT > 0) {
+      // A frame after the summary shows, so it paints before the world build blocks.
+      this.prebuildPending = false;
+      this.scene!.prebuild(buildHoleWorld(e.course, e.config.holes[e.state.holeIndex + 1]));
+    }
+    if (!this.summaryDone && this.seats.every((s) => s.persona) && this.stageT >= PACE.summaryAutoS / this.timeScale) {
+      if (ui.current() === 'holeSummary') ui.show('none');
+      this.summaryDone = true;
+    }
+    if (!this.summaryDone || this.nextLoading) return;
+    this.nextLoading = true;
+    if (e.advance() !== 'intro') {
+      this.enterResults();
+      return;
+    }
+    const world = e.world();
+    const scene = this.scene!;
+    if (!scene.isReady(world)) {
+      ui.show('loading');
+      ui.setLoading(0.5, `Walking to hole ${world.number}.`);
+    }
+    const gen = this.gen;
+    scene
+      .takeHole(world)
+      .then((view) => {
+        if (gen !== this.gen) {
+          view.dispose();
+          return;
+        }
+        scene.showHole(world, view);
+        this.beginHole();
+        if (ui.current() === 'loading') ui.show('none');
+      })
+      .catch((err: unknown) => {
+        if (gen === this.gen) this.fail(err);
+      });
+  }
+
+  private enterResults(): void {
+    const e = this.engine!;
+    const { ui } = this.deps;
+    this.refreshStandings();
+    ui.setScorecard(e.scorecard(), this.standings);
+    setPlayerStats(ui, e.state.players.map((p) => ({ ...p.stats })));
+    ui.hud.setVisible(false);
+    clearCallouts(ui);
+    ui.show('results');
+    this.stage = 'results';
+    this.turnInfo = null;
+    this.orbitBasket();
+    this.deps.audio.setFlight(0, 0);
+    if (!this.roundOverFired) {
+      this.roundOverFired = true;
+      for (const cb of this.roundOverCbs) {
+        try {
+          cb();
+        } catch (err) {
+          this.fail(err);
+        }
+      }
+    }
+  }
+
+  private tickResults(): void {
+    this.scene!.camera.set(this.shotOrbit);
+  }
+
+  private orbitBasket(): void {
+    const b = this.engine!.world().basket;
+    const o = this.shotOrbit;
+    o.target.x = b.x;
+    o.target.y = b.y + 1;
+    o.target.z = b.z;
+    o.distance = 9;
+    o.height = 3.5;
+    o.speed = 0.12;
+    this.scene!.camera.set(o);
+  }
+
+  /* ───────────────────────────── HUD ───────────────────────────── */
+
+  private refreshStandings(): void {
+    this.standings = this.engine ? this.engine.standings() : [];
+  }
+
+  private writeHud(phase: 'aim' | 'swing' | 'flight' | 'result'): void {
+    const hud = this.hud;
+    const seat = this.seat;
+    const t = this.turnInfo;
+    const e = this.engine;
+    if (!hud || !seat || !t || !e) return;
+    const { ui, settings } = this.deps;
+    const vm = hud.vm;
+    const world = e.world();
+    const s = phase === 'aim' || phase === 'swing' ? this.setup! : this.thrownSetup ?? this.setup!;
+    vm.units = settings.units;
+    vm.phase = phase;
+    vm.device = seat.cfg.device;
+    vm.hole.number = world.number;
+    vm.hole.par = world.par;
+    vm.hole.lengthM = world.lengthM[seat.cfg.tee];
+    vm.hole.name = world.name;
+    vm.player.name = seat.cfg.name;
+    vm.player.color = seat.cfg.color;
+    vm.player.toPar = standingOf(this.standings, seat.index)?.toPar ?? 0;
+    vm.player.throwNumber = t.throwNumber;
+    vm.player.forScore = t.forScore;
+    // After a throw the lie panel shows what is left.
+    writeLie(vm, phase === 'result' ? this.outcomeLie ?? t.lie : this.lie!, t.isPutt);
+    if (phase === 'result' && this.lastOutcome) vm.lie.distanceM = this.lastOutcome.distanceLeftM;
+    const ws = this.windFor(seat.difficulty).state;
+    vm.wind.speed = ws.speed;
+    vm.wind.rel = wrapAngle(ws.heading - s.heading);
+    const bag = seat.bag;
+    const di = indexOfDisc(bag, s.discId);
+    writeShot(vm, s, bag[di] ?? discById(s.discId), di, bag.length);
+    const p = this.prediction;
+    if ((phase === 'aim' || phase === 'swing') && p && seat.difficulty.preview !== 'none') {
+      hud.prediction.carryM = p.carry;
+      hud.prediction.totalM = p.total;
+      vm.prediction = hud.prediction;
+    } else {
+      vm.prediction = null;
+    }
+    const putt = this.advice?.putt;
+    vm.makeChance = (phase === 'aim' || phase === 'swing') && s.shot === 'putt' && putt && this.advice?.setup.discId === s.discId ? putt.makeChance : null;
+    vm.swing = phase === 'swing' ? this.swingState : null;
+    vm.powerTarget = phase === 'swing' || phase === 'aim' ? this.powerTarget : null;
+    vm.flight = phase === 'flight' || phase === 'result' ? hud.flight : null;
+    vm.standings = this.standings;
+    vm.caddieNote = phase === 'aim' ? this.caddieNote : '';
+    const mech = seat.cfg.swing;
+    if (seat.persona) vm.hints = phase === 'result' ? HINTS.result(false) : HINTS.watch;
+    else if (phase === 'aim') vm.hints = HINTS.aim(mech);
+    else if (phase === 'swing') vm.hints = HINTS.swing(mech, this.swingState?.phase ?? 'ready');
+    else if (phase === 'flight') vm.hints = HINTS.flight;
+    else vm.hints = HINTS.result(this.config!.mode === 'practice');
+    ui.hud.update(vm);
+
+    // Mini map: every lie, and the aim line while aiming.
+    if (phase === 'aim' || phase === 'swing') {
+      const a = this.mapAim;
+      copyVec(this.lie!.position, a.from);
+      a.heading = s.heading;
+      a.landing = p ? p.landing : null;
+      ui.hud.setMap(world, this.mapLies, a);
+    } else {
+      ui.hud.setMap(world, this.mapLies, null);
+    }
+  }
+
+  /* ───────────────────────────── Misc ───────────────────────────── */
+
+  private holesPlayed(): number {
+    const e = this.engine!;
+    const ph = e.state.phase;
+    return e.state.holeIndex + (ph === 'holeDone' || ph === 'roundDone' ? 1 : 0);
+  }
+
+  private onDevicesChanged(): void {
+    if (!this.isActive) return;
+    const input = this.deps.input;
+    for (const s of this.seats) {
+      if (s.persona || s.cfg.device === 'kbm') continue;
+      const now = input.device(s.cfg.device).connected;
+      if (s.connected && !now && !this.isPaused) {
+        this.pause();
+        const n = Number(s.cfg.device.slice(3)) + 1;
+        this.deps.ui.callout(`Gamepad ${n} dropped. Paused.`, 'bad');
+        this.deps.ui.show('pause');
+      }
+      s.connected = now;
+    }
+  }
+
+  /** Feed the asset loader's progress into the loading bar while a hole builds. */
+  private trackAssets(gen: number, from: number, to: number, label: string): () => void {
+    const gr = this.scene?.gr;
+    const ace = gr && isAceRenderer(gr) ? asAceRenderer(gr) : null;
+    if (!ace) return () => {};
+    const id = setInterval(() => {
+      if (gen !== this.gen) return;
+      const p = ace.assets.progress();
+      this.deps.ui.setLoading(from + (to - from) * p.fraction, p.current ? `${label} ${p.current}.` : label);
+    }, 100);
+    return () => clearInterval(id);
+  }
+
+  private fail(err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(err);
+    if (typeof window !== 'undefined' && window.__ERROR__ === undefined) window.__ERROR__ = msg;
+    if (msg !== this.error) {
+      this.error = msg;
+      try {
+        this.deps.ui.callout(`Something broke. ${msg}`, 'bad');
+      } catch {
+        // The UI is the last place to report from; if it throws too, the snapshot still has it.
+      }
+    }
+  }
+}
+
+const CALM = { heading: 0, speed: 0, gust: 0 };
+
+/** Any press that moves a scripted beat along. */
+function anyPress(dev: DeviceState): boolean {
+  return dev.pressed('skip') || dev.pressed('confirm') || dev.pressed('swing');
+}
+
+/**
+ * The aim camera sits right of the line by default, which suits a right-handed backhand. Golfers
+ * whose body sits right of the release need it on the left, or they hide the basket.
+ */
+function aimSide(golfer: GolferDef, style: ThrowStyle, shot: ShotType): 1 | -1 {
+  const right = golfer.handedness === 'right';
+  const forehandLike = shot !== 'putt' && (style === 'forehand' || style === 'tomahawk');
+  return right !== forehandLike ? 1 : -1;
+}
+
+function indexOfDisc(bag: DiscDef[], id: string): number {
+  for (let i = 0; i < bag.length; i++) if (bag[i].id === id) return i;
+  return 0;
+}
+
+function copyVec(a: Vec3, out: Vec3): Vec3 {
+  out.x = a.x;
+  out.y = a.y;
+  out.z = a.z;
+  return out;
+}
+
+/** Let the loading bar paint. A hidden tab never fires rAF, so a timer backs it up. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
+    setTimeout(go, 50);
+  });
+}

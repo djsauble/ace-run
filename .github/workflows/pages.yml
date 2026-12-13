@@ -1,0 +1,58 @@
+# Builds the game and publishes it to GitHub Pages at https://<owner>.github.io/<repo>/.
+#
+# Vite only, with no typecheck, so a type error never blocks a deploy (npm run typecheck checks types).
+# The site's base path comes from the repository name, so a rename needs no change here.
+#
+# Friend photos: set the repository variable FRIEND_PHOTOS to 0 (Settings > Secrets and variables >
+# Actions > Variables) and run this workflow again to publish without them. Unset keeps them.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time. A newer push waits rather than cancelling a deploy halfway.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/configure-pages@v6
+
+      - name: Build
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_FRIEND_PHOTOS: ${{ vars.FRIEND_PHOTOS }}
+        run: npx vite build --base="$BASE_PATH"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,176 @@
+/**
+ * Caddie and bot numbers (DESIGN §8, §19). Owned by caddie-bot; the balance pass may edit them.
+ * Costs are in strokes: the caddie picks the shot with the fewest expected strokes to hole out.
+ */
+import type { BotPersona, SurfaceType } from '../core/types';
+
+export interface CaddieTuning {
+  /** Expected strokes to hole out from a resting spot, by distance to the basket (m). Piecewise linear. */
+  strokes: [number, number][];
+  /** Past the last row, strokes grow by this much per meter. */
+  strokesPerMBeyond: number;
+  /** A rest this close counts as one stroke: the gimme. */
+  gimmeM: number;
+
+  /** Stroke and distance: OB or water, then a throw from the edge. */
+  obPenalty: number;
+  hazardPenalty: number;
+  mandoPenalty: number;
+  /** The perfect flight meets a trunk: a real one scatters. */
+  trunkHitPenalty: number;
+  /** Share of the distance left at a crown that a branch strike costs. Perfect previews fly through canopies; real throws do not. */
+  canopyLossShare: number;
+  /** A crown within nearCrownM of the lie costs nearCrownLossShare instead. */
+  nearCrownM: number;
+  nearCrownLossShare: number;
+  /** Trunks this far off the line (m) can be clipped by a real throw; a clipped throw costs this much more. */
+  trunkRiskReachM: number;
+  treeHitLoss: number;
+  /** Extra effective distance for a spot with no clear look forward (m). */
+  jailedM: number;
+  /** Cost of the next lie, by surface. */
+  lieCost: Record<SurfaceType, number>;
+
+  /** A line needs this much room beside a trunk, away from its ends (m). */
+  trunkClearanceM: number;
+  /** A line whose branch-strike chance passes this is not clear. */
+  canopyClear: number;
+  /** Cell size of the per-hole cache of "clear next shot" distances (m). */
+  lookCellM: number;
+
+  /** Risk model: one sigma of heading (deg) and power for a typical player, before attributes and difficulty. */
+  riskHeadingSdDeg: number;
+  riskPowerSd: number;
+  /** Extra sideways spread from shape misses, per meter of shot at riskShapeRefM; it grows with length. */
+  riskShapeFrac: number;
+  riskShapeRefM: number;
+  /** Extra distance spread, as a fraction of the shot. */
+  riskDistFrac: number;
+  /** Rings of eight risk samples: radius in sigmas, and the share of the spread each stands for. */
+  riskRings: { radius: number; weight: number }[];
+  /** Weight of the planned rest itself; the rings share the rest. */
+  riskCenterWeight: number;
+
+  /** Air-only probes per suggestion, and full previews. A count, not a clock, so the caddie stays deterministic. */
+  maxProbes: number;
+  maxFullProbes: number;
+  /** Probes per shape while steering a shot onto its target. */
+  refineProbes: number;
+  /** Close enough to the target (m), and as a fraction of the shot. */
+  refineTolM: number;
+  refineTolFrac: number;
+  /** Discs tried per target. */
+  shortlist: number;
+  /** Layup targets along the path: spacing (m) and how many to probe. */
+  layupStepM: number;
+  layupTargets: number;
+  /** Also try the best layup no farther than this share of the best one's distance. */
+  shortLayupFrac: number;
+  /** Off the fairway, open spots are sought all around the lie at these distances (m). */
+  fanDistancesM: number[];
+  /** Angles tried on the best shapes (deg). */
+  hyzerVariantsDeg: number[];
+  /** Launch change for a low line under the crowns (deg). */
+  lowLaunchDeg: number;
+  /** Strokes added for the golfer's other style, so it wins only when clearly better. */
+  otherStylePenalty: number;
+  /** Strokes added for a tomahawk or thumber, the escape shots. */
+  overhandPenalty: number;
+  /** When the best shot covers less than this share of the way to its target, try overhands, with this many extra probes. */
+  escapeShare: number;
+  escapeProbes: number;
+  /** Strokes per degree of hyzer or anhyzer: a flat throw is easier to repeat. */
+  anglePenaltyPerDeg: number;
+  /** Extra sideways spread per radian between the aim and where it rests: big curves are touchy. */
+  riskCurveFrac: number;
+  /** Strokes per unit of power below lowPowerFloor: a half-power drive is a poor approach. */
+  lowPowerPenalty: number;
+  lowPowerFloor: number;
+  /** Slide after landing by surface (m), for air-only probes. */
+  slideM: Record<SurfaceType, number>;
+  /** Horizontal distance gained per meter the ground drops (or lost per meter it rises). */
+  dropGainM: number;
+  /** distance ∝ speed^speedExponent, for first guesses at power. */
+  speedExponent: number;
+
+  bot: {
+    /** Sweet-spot forgiveness = 1 / lie.errorFactor ^ this. 1 on clean lies. */
+    forgivenessPower: number;
+    /** Chance of a badly held press, and how much wider it is, per persona. */
+    tailChance: Record<BotPersona['id'], number>;
+    tailScale: number;
+    /** Aim slip on putts, as a fraction of the persona's slip, when the game does not aim the putt. */
+    puttSlipScale: number;
+  };
+}
+
+export const caddieTuning: CaddieTuning = {
+  strokes: [
+    [0, 1.0], [3, 1.0], [5, 1.13], [7.5, 1.28], [10, 1.55], [15, 1.84], [20, 1.93],
+    [30, 2.12], [50, 2.32], [80, 2.52], [110, 2.78], [140, 3.0], [200, 3.45], [260, 3.85],
+  ],
+  strokesPerMBeyond: 1 / 130,
+  gimmeM: 3,
+
+  obPenalty: 1.1,
+  hazardPenalty: 1.0,
+  mandoPenalty: 1.1,
+  trunkHitPenalty: 0.15,
+  canopyLossShare: 0.4,
+  nearCrownM: 20,
+  nearCrownLossShare: 0.75,
+  trunkRiskReachM: 4,
+  treeHitLoss: 0.15,
+  jailedM: 35,
+  lieCost: {
+    tee: 0, fairway: 0, green: 0, path: 0, water: 0,
+    rough: 0.05, deepRough: 0.14, forestFloor: 0.1, dirt: 0.02, sand: 0.12, rock: 0.07,
+  },
+
+  trunkClearanceM: 1.1,
+  canopyClear: 0.35,
+  lookCellM: 3,
+
+  riskHeadingSdDeg: 3.4,
+  riskPowerSd: 0.045,
+  riskShapeFrac: 0.03,
+  riskShapeRefM: 100,
+  riskDistFrac: 0.01,
+  // Median radii of the 25–75% and outer 25% annuli of a 2D normal; the inner 25% is the center.
+  riskRings: [{ radius: 1.18, weight: 0.5 }, { radius: 2.04, weight: 0.25 }],
+  riskCenterWeight: 0.25,
+
+  maxProbes: 32,
+  maxFullProbes: 4,
+  refineProbes: 3,
+  refineTolM: 2.5,
+  refineTolFrac: 0.03,
+  shortlist: 3,
+  layupStepM: 8,
+  layupTargets: 2,
+  fanDistancesM: [12, 25, 40, 60],
+  shortLayupFrac: 0.75,
+  hyzerVariantsDeg: [18, -15],
+  lowLaunchDeg: -4,
+  otherStylePenalty: 0.12,
+  anglePenaltyPerDeg: 0.002,
+  overhandPenalty: 0.15,
+  escapeShare: 0.35,
+  escapeProbes: 8,
+  riskCurveFrac: 0.25,
+  lowPowerPenalty: 0.35,
+  lowPowerFloor: 0.6,
+  slideM: {
+    tee: 4, fairway: 4, green: 4, path: 3, rough: 0.8, deepRough: 0.2, forestFloor: 1.2,
+    dirt: 3, sand: 0, rock: 4.5, water: 0,
+  },
+  dropGainM: 1.5,
+  speedExponent: 2,
+
+  bot: {
+    forgivenessPower: 1,
+    tailChance: { novice: 0.2, casual: 0.06, skilled: 0.02, expert: 0 },
+    tailScale: 2.2,
+    puttSlipScale: 0.25,
+  },
+};

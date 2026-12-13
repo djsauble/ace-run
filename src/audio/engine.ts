@@ -1,0 +1,416 @@
+/**
+ * The audio engine. Nothing touches Web Audio until unlock(), and when there is no Web Audio
+ * every method is a quiet no-op. Each sound is a short-lived graph that disconnects itself when
+ * it ends; caps per sound and overall keep a burst of calls from piling up nodes.
+ */
+import { clamp } from '../core/math';
+import { createRng } from '../core/rng';
+import { defaultSettings } from '../core/storage';
+import type { AudioEngine, SfxId, SurfaceType, ThemeId } from '../core/types';
+import { createBed, type AmbienceBed } from './ambience';
+import { makeNoiseBank, Voice, type NoiseBank } from './dsp';
+import { DEFAULT_INTENSITY, RECIPES, VOICE_CAP } from './sfx';
+
+export interface AudioEngineOptions {
+  /** Use this context instead of opening one, e.g. an OfflineAudioContext to measure sounds. */
+  context?: BaseAudioContext;
+  seed?: number;
+  /** Soft safety clip on the master bus. Default true. Off lets a lab see each sound's raw peak. */
+  limiter?: boolean;
+}
+
+export interface AudioStats {
+  /** Sound effects still holding nodes. */
+  voices: number;
+  /** Live nodes across effects, flight, and ambience. */
+  nodes: number;
+  flight: boolean;
+  /** Ambience beds, counting one that is fading out. */
+  beds: number;
+}
+
+export interface AudioEngineDebug extends AudioEngine {
+  readonly context: BaseAudioContext | null;
+  stats(): AudioStats;
+  /** Schedule ambience events up to this context time. update() does this as time passes. */
+  pump(until: number): void;
+}
+
+/** Most effects at once. Past this the oldest is cut. */
+export const MAX_VOICES = 32;
+/** Scheduling lead so a sound never starts in the past. */
+const LEAD = 0.005;
+/** How far ahead ambience events are scheduled. */
+const LOOKAHEAD = 2;
+
+interface Playing {
+  id: SfxId;
+  v: Voice;
+  stolen: boolean;
+}
+
+interface Flight {
+  nodes: AudioNode[];
+  src: AudioBufferSourceNode;
+  lfo: OscillatorNode;
+  bp: BiquadFilterNode;
+  bp2: BiquadFilterNode;
+  lfoFreq: AudioParam;
+  level: GainNode;
+  pan: StereoPannerNode;
+  /** Context time to tear down, once the whir has faded. Infinity while flying. */
+  stopAt: number;
+}
+
+function openContext(): BaseAudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const g = globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+  const Ctor = g.AudioContext ?? g.webkitAudioContext;
+  return Ctor ? new Ctor({ latencyHint: 'interactive' }) : null;
+}
+
+/** A transparent curve below 0.65 that bends smoothly to a ceiling just under -1 dBFS. */
+function safetyCurve(): Float32Array<ArrayBuffer> {
+  const n = 4097;
+  const c = new Float32Array(n);
+  const knee = 0.65;
+  const room = 0.24;
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    const a = Math.abs(x);
+    const y = a <= knee ? a : knee + room * Math.tanh((a - knee) / room);
+    c[i] = Math.sign(x) * y;
+  }
+  return c;
+}
+
+export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDebug {
+  let ctx: BaseAudioContext | null = null;
+  let disabled = false;
+  let realtime = false;
+  let noise: NoiseBank | null = null;
+  let master: GainNode | null = null;
+  let sfxBus: GainNode | null = null;
+  let ambBus: GainNode | null = null;
+  const busNodes: AudioNode[] = [];
+  const rng = createRng(opts.seed ?? 0x5eed);
+  let serial = 0;
+  let warned = false;
+
+  const defaults = defaultSettings();
+  const vol = { master: defaults.masterVolume, sfx: defaults.sfxVolume, ambience: defaults.ambienceVolume };
+  let wantAmbience: { theme: ThemeId | null; wind: number } = { theme: null, wind: 0 };
+
+  const playing: Playing[] = [];
+  let flight: Flight | null = null;
+  let bed: AmbienceBed | null = null;
+  const fadingBeds: { bed: AmbienceBed; end: number }[] = [];
+
+  // Sliders feel even when the gain is the square of the setting.
+  const curve = (x: number) => clamp(x, 0, 1) ** 2;
+
+  function open(): boolean {
+    if (ctx) return true;
+    if (disabled) return false;
+    try {
+      ctx = opts.context ?? openContext();
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) {
+      disabled = true;
+      return false;
+    }
+    realtime = typeof AudioContext !== 'undefined' && ctx instanceof AudioContext;
+    try {
+      noise = makeNoiseBank(ctx, rng.fork('noise'));
+      master = ctx.createGain();
+      sfxBus = ctx.createGain();
+      ambBus = ctx.createGain();
+      sfxBus.connect(master);
+      ambBus.connect(master);
+      busNodes.push(master, sfxBus, ambBus);
+      if (opts.limiter ?? true) {
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = safetyCurve();
+        shaper.oversample = 'none';
+        master.connect(shaper);
+        shaper.connect(ctx.destination);
+        busNodes.push(shaper);
+      } else {
+        master.connect(ctx.destination);
+      }
+      master.gain.value = curve(vol.master);
+      sfxBus.gain.value = curve(vol.sfx);
+      ambBus.gain.value = curve(vol.ambience);
+    } catch {
+      ctx = null;
+      disabled = true;
+      return false;
+    }
+    applyAmbience();
+    return true;
+  }
+
+  /* ───────────── Effects ───────────── */
+
+  function disposeVoice(p: Playing): void {
+    const i = playing.indexOf(p);
+    if (i >= 0) playing.splice(i, 1);
+    if (p.v.done) return;
+    p.v.done = true;
+    for (const s of p.v.sources) {
+      s.onended = null;
+      try {
+        s.stop();
+      } catch {
+        // Already stopped.
+      }
+    }
+    for (const n of p.v.nodes) n.disconnect();
+  }
+
+  /** Cut a voice quickly without a click. It cleans up when its sources end. */
+  function steal(p: Playing, now: number): void {
+    p.stolen = true;
+    const g = p.v.out.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(0, now + 0.015);
+    for (const s of p.v.sources) {
+      try {
+        s.stop(now + 0.02);
+      } catch {
+        // Already stopped.
+      }
+    }
+    p.v.end = Math.min(p.v.end, now + 0.02);
+  }
+
+  function makeRoom(id: SfxId, now: number): void {
+    let same = 0;
+    let active = 0;
+    let stolen = 0;
+    for (const p of playing) {
+      if (p.stolen) {
+        stolen++;
+        continue;
+      }
+      active++;
+      if (p.id === id) same++;
+    }
+    // Cut voices fade for 20 ms; a flood of calls inside that window must not grow the list.
+    if (stolen >= MAX_VOICES) {
+      const oldest = playing.find((p) => p.stolen);
+      if (oldest) disposeVoice(oldest);
+    }
+    if (same >= VOICE_CAP[id]) {
+      const oldest = playing.find((p) => !p.stolen && p.id === id);
+      if (oldest) {
+        steal(oldest, now);
+        active--;
+      }
+    }
+    if (active >= MAX_VOICES) {
+      const oldest = playing.find((p) => !p.stolen);
+      if (oldest) steal(oldest, now);
+    }
+  }
+
+  function play(id: SfxId, o?: { intensity?: number; pan?: number; surface?: SurfaceType }): void {
+    if (!ctx || !noise || !sfxBus) return;
+    if (vol.master <= 0 || vol.sfx <= 0) return;
+    const recipe = RECIPES[id];
+    if (!recipe) return;
+    const now = ctx.currentTime;
+    makeRoom(id, now);
+    const v = new Voice(ctx, noise, rng.fork(serial++), now + LEAD);
+    const p: Playing = { id, v, stolen: false };
+    try {
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = clamp(o?.pan ?? 0, -1, 1);
+      v.nodes.push(pan);
+      v.out.connect(pan);
+      pan.connect(sfxBus);
+      const intensity = clamp(Number.isFinite(o?.intensity) ? (o?.intensity as number) : DEFAULT_INTENSITY, 0, 1);
+      recipe(v, { intensity, surface: o?.surface });
+    } catch (err) {
+      if (!warned) {
+        warned = true;
+        console.warn(`audio: ${id} failed`, err);
+      }
+      disposeVoice(p);
+      return;
+    }
+    playing.push(p);
+    let left = v.sources.length;
+    if (left === 0) {
+      disposeVoice(p);
+      return;
+    }
+    for (const s of v.sources) {
+      s.onended = () => {
+        if (--left === 0) disposeVoice(p);
+      };
+    }
+  }
+
+  /* ───────────── Flight whir ───────────── */
+
+  function buildFlight(now: number): Flight {
+    const c = ctx as BaseAudioContext;
+    const src = c.createBufferSource();
+    src.buffer = (noise as NoiseBank).white;
+    src.loop = true;
+    // Two band-passes in series: one alone leaves enough highs that the whir never darkens as it slows.
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.3;
+    bp.frequency.value = 600;
+    const bp2 = c.createBiquadFilter();
+    bp2.type = 'bandpass';
+    bp2.Q.value = 0.9;
+    bp2.frequency.value = 600;
+    // The spinning disc flutters the air it cuts.
+    const am = c.createGain();
+    am.gain.value = 0.75;
+    const lfo = c.createOscillator();
+    lfo.frequency.value = 12;
+    const depth = c.createGain();
+    depth.gain.value = 0.25;
+    const level = c.createGain();
+    level.gain.value = 0;
+    const pan = c.createStereoPanner();
+    src.connect(bp);
+    bp.connect(bp2);
+    bp2.connect(am);
+    lfo.connect(depth);
+    depth.connect(am.gain);
+    am.connect(level);
+    level.connect(pan);
+    pan.connect(sfxBus as GainNode);
+    src.start(now);
+    lfo.start(now);
+    return { nodes: [src, bp, bp2, am, lfo, depth, level, pan], src, lfo, bp, bp2, lfoFreq: lfo.frequency, level, pan, stopAt: Infinity };
+  }
+
+  function teardownFlight(): void {
+    if (!flight) return;
+    try {
+      flight.src.stop();
+      flight.lfo.stop();
+    } catch {
+      // Already stopped.
+    }
+    for (const n of flight.nodes) n.disconnect();
+    flight = null;
+  }
+
+  function setFlight(speed: number, pan: number): void {
+    if (!ctx || !noise) return;
+    const now = ctx.currentTime;
+    const s = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+    if (s < 0.5) {
+      if (flight && flight.stopAt === Infinity) {
+        flight.level.gain.setTargetAtTime(0, now, 0.05);
+        flight.stopAt = now + 0.5;
+      }
+      return;
+    }
+    if (!flight) flight = buildFlight(now);
+    flight.stopAt = Infinity;
+    const x = clamp(s / 30, 0, 1.2);
+    // White noise through the band-pass near 1 kHz, brought to unit RMS, then to the whir level.
+    const norm = 4 / Math.sqrt(((Math.PI / 2) * (1000 / 1.3)) / (ctx.sampleRate / 2));
+    flight.level.gain.setTargetAtTime(0.05 * norm * x ** 1.5, now, 0.06);
+    flight.bp.frequency.setTargetAtTime(220 + 42 * s, now, 0.05);
+    flight.bp2.frequency.setTargetAtTime(220 + 42 * s, now, 0.05);
+    flight.lfoFreq.setTargetAtTime(8 + 0.5 * s, now, 0.1);
+    flight.pan.pan.setTargetAtTime(clamp(Number.isFinite(pan) ? pan : 0, -1, 1), now, 0.05);
+  }
+
+  /* ───────────── Ambience ───────────── */
+
+  function applyAmbience(): void {
+    if (!ctx || !noise || !ambBus) return;
+    const now = ctx.currentTime;
+    const { theme, wind } = wantAmbience;
+    if (bed && bed.theme === theme) {
+      bed.setWind(wind, now);
+      return;
+    }
+    if (bed) {
+      fadingBeds.push({ bed, end: bed.fadeOut(now, 1.2) });
+      bed = null;
+    }
+    if (theme) {
+      bed = createBed(ctx, noise, rng.fork(`bed${serial++}`), theme, ambBus, wind, now + LEAD);
+      bed.schedule(now + LOOKAHEAD);
+    }
+  }
+
+  /* ───────────── Housekeeping ───────────── */
+
+  function sweep(now: number): void {
+    for (let i = playing.length - 1; i >= 0; i--) {
+      const p = playing[i];
+      // onended does this; the sweep is a backstop for engines that drop the event.
+      if (p.v.end + 0.25 < now) disposeVoice(p);
+    }
+    if (flight && now > flight.stopAt) teardownFlight();
+    for (let i = fadingBeds.length - 1; i >= 0; i--) {
+      if (fadingBeds[i].end + 0.1 < now) {
+        fadingBeds[i].bed.dispose();
+        fadingBeds.splice(i, 1);
+      }
+    }
+    bed?.sweep(now);
+  }
+
+  return {
+    get context() {
+      return ctx;
+    },
+    unlock() {
+      if (!open() || !ctx) return;
+      if (realtime && ctx.state !== 'running') {
+        (ctx as AudioContext).resume().catch(() => {
+          // Still locked; the next gesture tries again.
+        });
+      }
+    },
+    setVolumes(m, s, a) {
+      vol.master = Number.isFinite(m) ? clamp(m, 0, 1) : vol.master;
+      vol.sfx = Number.isFinite(s) ? clamp(s, 0, 1) : vol.sfx;
+      vol.ambience = Number.isFinite(a) ? clamp(a, 0, 1) : vol.ambience;
+      if (!ctx || !master || !sfxBus || !ambBus) return;
+      const now = ctx.currentTime;
+      master.gain.setTargetAtTime(curve(vol.master), now, 0.03);
+      sfxBus.gain.setTargetAtTime(curve(vol.sfx), now, 0.03);
+      ambBus.gain.setTargetAtTime(curve(vol.ambience), now, 0.03);
+    },
+    play,
+    setAmbience(theme, windSpeed) {
+      wantAmbience = { theme, wind: Number.isFinite(windSpeed) ? Math.max(0, windSpeed) : 0 };
+      applyAmbience();
+    },
+    setFlight,
+    update() {
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      sweep(now);
+      bed?.schedule(now + LOOKAHEAD);
+    },
+    pump(until) {
+      bed?.schedule(until);
+    },
+    stats() {
+      let nodes = 0;
+      for (const p of playing) nodes += p.v.nodes.length;
+      if (flight) nodes += flight.nodes.length;
+      if (bed) nodes += bed.nodeCount();
+      for (const f of fadingBeds) nodes += f.bed.nodeCount();
+      return { voices: playing.length, nodes, flight: flight !== null, beds: (bed ? 1 : 0) + fadingBeds.length };
+    },
+  };
+}
