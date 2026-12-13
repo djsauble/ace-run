@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createRng } from '../../core/rng';
 import { analyzeSound, loopSeamRatio } from '../analysis';
 import { addGlide, grainCurve, makeNoise, normalize, renderModes } from '../dsp';
-import { createAudio, createAudioEngine } from '../index';
+import { defaultSettings } from '../../core/storage';
+import { createAudio, createAudioEngine, DEFAULT_MUSIC_VOLUME, musicLevel, PAUSED_MUSIC } from '../index';
 
 const SR = 48000;
 
@@ -64,11 +65,32 @@ describe('engine without Web Audio', () => {
       a.setAmbience(null, 0);
       a.setFlight(25, -0.2);
       a.setFlight(0, 0);
+      a.setVolumes(0.5, 0.5, 0.5, 0.3);
+      a.setMusic?.('menu');
+      a.setMusic?.('round');
+      a.setMusic?.(null);
       a.update(0.016);
     }).not.toThrow();
     const e = createAudioEngine();
     e.unlock();
     expect(e.context).toBeNull();
     expect(e.stats()).toEqual({ voices: 0, nodes: 0, flight: false, beds: 0 });
+    expect(e.musicStats()).toBeNull();
+  });
+});
+
+describe('music level', () => {
+  it('reads a missing setting as the default, and softens it while paused', () => {
+    const s = defaultSettings();
+    expect(s.musicVolume).toBe(DEFAULT_MUSIC_VOLUME);
+    expect(musicLevel(s)).toBe(DEFAULT_MUSIC_VOLUME);
+    const old = { ...s };
+    delete old.musicVolume;
+    expect(musicLevel(old)).toBe(DEFAULT_MUSIC_VOLUME);
+    expect(musicLevel({ ...s, musicVolume: 0.8 }, true)).toBeCloseTo(0.8 * PAUSED_MUSIC, 10);
+    // Paused is quieter but never silent, and zero stays zero.
+    expect(musicLevel(s, true)).toBeGreaterThan(0);
+    expect(musicLevel(s, true)).toBeLessThan(musicLevel(s));
+    expect(musicLevel({ ...s, musicVolume: 0 }, true)).toBe(0);
   });
 });

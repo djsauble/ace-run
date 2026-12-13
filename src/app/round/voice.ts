@@ -1,6 +1,7 @@
 /** What the round says and plays: outcome lines, reactions, announcements, and control hints. */
 import { formatDistance } from '../../core/units';
 import type { Callout, CharacterClip, InputAction, SfxId, SwingMechanic, ThrowOutcome } from '../../core/types';
+import { reliefOf, type ReliefObstacle } from '../../game';
 import { CALLOUT_TEXT } from '../../ui';
 
 export type Tone = 'good' | 'bad' | 'neutral' | 'epic';
@@ -26,6 +27,8 @@ export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm'): OutcomeBeat {
     const t = CALLOUT_TEXT[c];
     if (t) lines.push({ text: t.text, tone: t.tone });
   }
+  const relief = reliefOf(o);
+  if (relief) lines.push({ text: RELIEF_TEXT[relief.obstacle], tone: 'neutral' });
   if (!o.holed && !o.pickedUp) {
     const line = `${formatDistance(o.distanceThrownM, units)}. ${formatDistance(o.distanceLeftM, units)} left.`;
     lines.push({ text: line, tone: 'neutral' });
@@ -51,11 +54,19 @@ export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm'): OutcomeBeat {
   } else if (o.holed) {
     sfx = { id: 'clap', intensity: 0.3 };
     reaction = 'wave';
-  } else if (o.callouts.includes('treeHit') || o.callouts.includes('hazard')) {
+  } else if (o.callouts.includes('treeHit') || o.callouts.includes('hazard') || relief) {
     reaction = 'shrug';
   }
   return { lines, sfx, reaction };
 }
+
+/** Free relief from an obstacle, said once: where it lay, and that the drop costs nothing. */
+export const RELIEF_TEXT: Record<ReliefObstacle, string> = {
+  shrub: 'In the brush. Free relief.',
+  sage: 'In the sage. Free relief.',
+  trunk: 'Against the trunk. Free relief.',
+  rock: 'In the rocks. Free relief.',
+};
 
 /** "Dane is up. For birdie." */
 export function announceLine(name: string, forScore: string): string {
@@ -63,9 +74,13 @@ export function announceLine(name: string, forScore: string): string {
   return f ? `${name} is up. ${f}.` : `${name} is up.`;
 }
 
-type Hints = { action: InputAction; label: string }[];
+type Hints = { action: InputAction; label: string; glyph?: string }[];
 
-/* Constant lists, so the HUD's diff sees the same array and touches no DOM. */
+/*
+ * Constant lists, so the HUD's diff sees the same array and touches no DOM. A `glyph` names the
+ * control where the action's own button would mislead: the analog swing is the right stick or a
+ * mouse drag, and on a keyboard Esc pauses, so Backspace is what cancels a swing.
+ */
 const AIM: Hints = [
   { action: 'swing', label: 'Swing' },
   { action: 'discNext', label: 'Disc' },
@@ -78,24 +93,35 @@ const AIM: Hints = [
   { action: 'resetAim', label: 'Caddie' },
   { action: 'scorecard', label: 'Card' },
 ];
-const AIM_ANALOG: Hints = [{ action: 'swing', label: 'Pull back, flick' }, ...AIM.slice(1)];
-const SWING_READY: Hints = [{ action: 'swing', label: 'Start' }, { action: 'back', label: 'Cancel' }];
-const SWING_BACK: Hints = [{ action: 'swing', label: 'Lock power' }, { action: 'back', label: 'Cancel' }];
+const STICK = 'RS';
+const DRAG = 'Drag';
+const KEY_CANCEL = 'Bksp';
+const AIM_ANALOG_PAD: Hints = [{ action: 'swing', label: 'Pull back, flick', glyph: STICK }, ...AIM.slice(1)];
+const AIM_ANALOG_MOUSE: Hints = [{ action: 'swing', label: 'Pull back, flick', glyph: DRAG }, ...AIM.slice(1)];
+const SWING_READY_PAD: Hints = [{ action: 'swing', label: 'Start' }, { action: 'back', label: 'Cancel' }];
+const SWING_READY_KEYS: Hints = [{ action: 'swing', label: 'Start' }, { action: 'back', label: 'Cancel', glyph: KEY_CANCEL }];
+const SWING_BACK_PAD: Hints = [{ action: 'swing', label: 'Lock power' }, { action: 'back', label: 'Cancel' }];
+const SWING_BACK_KEYS: Hints = [{ action: 'swing', label: 'Lock power' }, { action: 'back', label: 'Cancel', glyph: KEY_CANCEL }];
 const SWING_FWD: Hints = [{ action: 'swing', label: 'Release on the line' }];
-const SWING_ANALOG: Hints = [{ action: 'swing', label: 'Flick through' }, { action: 'back', label: 'Cancel' }];
+const SWING_ANALOG_PAD: Hints = [{ action: 'swing', label: 'Flick through', glyph: STICK }, { action: 'back', label: 'Cancel' }];
+const SWING_ANALOG_MOUSE: Hints = [
+  { action: 'swing', label: 'Flick through', glyph: DRAG },
+  { action: 'back', label: 'Cancel', glyph: KEY_CANCEL },
+];
 const FLIGHT: Hints = [{ action: 'skip', label: 'Hold to hurry' }];
 const RESULT: Hints = [{ action: 'skip', label: 'Next' }];
 const RESULT_PRACTICE: Hints = [{ action: 'skip', label: 'Next' }, { action: 'retry', label: 'Retry' }];
 const WATCH: Hints = [{ action: 'skip', label: 'Hurry' }];
 const NONE: Hints = [];
 
+/** `pad` is true when the seat plays on a gamepad, false for keyboard and mouse. */
 export const HINTS = {
-  aim: (m: SwingMechanic): Hints => (m === 'analog' ? AIM_ANALOG : AIM),
-  swing: (m: SwingMechanic, phase: string): Hints => {
-    if (m === 'analog') return SWING_ANALOG;
-    if (phase === 'backswing') return SWING_BACK;
+  aim: (m: SwingMechanic, pad: boolean): Hints => (m !== 'analog' ? AIM : pad ? AIM_ANALOG_PAD : AIM_ANALOG_MOUSE),
+  swing: (m: SwingMechanic, phase: string, pad: boolean): Hints => {
+    if (m === 'analog') return pad ? SWING_ANALOG_PAD : SWING_ANALOG_MOUSE;
+    if (phase === 'backswing') return pad ? SWING_BACK_PAD : SWING_BACK_KEYS;
     if (phase === 'forward' || phase === 'done') return SWING_FWD;
-    return SWING_READY;
+    return pad ? SWING_READY_PAD : SWING_READY_KEYS;
   },
   flight: FLIGHT,
   result: (practice: boolean): Hints => (practice ? RESULT_PRACTICE : RESULT),

@@ -1,25 +1,47 @@
 /**
  * Far scenery past the fog curtain (DESIGN §11, Ground: backdrop): forested ridges and a tree
- * line, low dunes with headlands and islands out to sea, or mesas and distant ranges.
+ * line, low dunes with headlands and islands out to sea, or mesas and buttes in red-rock country.
  *
  * Each layer is a band of silhouette around the camera, drawn at infinity (it moves with the
  * camera, like the sky) and just in front of the sky's depth, so any real geometry hides it. Its
  * color is the haze's own color toward that direction, darkened by how much ridge shows through,
  * so it sits in the same air as the fogged terrain in front of it.
+ *
+ * Rock layers (mesas, headland cliffs) are shaded as landforms: a talus slope under a cliff under
+ * a caprock, sandstone beds, buttresses that catch the sun or fall into shade, and the side walls
+ * of each butte lit or shadowed by where the sun is.
  */
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, NoBlending, ShaderMaterial, UniformsLib, Vector3, Vector4, type IUniform } from 'three';
 import { createNoise2D } from '../../core/noise';
-import { hashSeed } from '../../core/rng';
+import { createRng, hashSeed, type Rng } from '../../core/rng';
 import type { HoleWorld, ThemeId, Vec2 } from '../../core/types';
 import type { AceRenderer } from '../renderer';
+import { THEME_GROUND } from './layers';
+
+/** One column of a layer: the top elevation, and for rock layers its landform. */
+interface Column {
+  /** Top elevation (degrees above the horizon). */
+  el: number;
+  /** Height of the landform's top here (degrees), for its beds. 0 for plain ridges. */
+  top?: number;
+  /** Where the cliff starts, as a fraction of `top`; below is talus. */
+  cliff?: number;
+  /** -1..1: a side wall facing toward lower (-1) or higher (+1) azimuth. */
+  face?: number;
+}
 
 interface LayerDef {
   segments: number;
-  /** Top elevation (degrees above the horizon) by azimuth (radians, heading convention). */
-  profile: (a: number) => number;
+  /** The layer's shape by azimuth (radians, heading convention). */
+  profile: (a: number) => Column;
   /** 0 clear .. 1 fully hazed. */
   haze: number;
   tint: [number, number, number];
+  /** 0 plain silhouette, 1 rock landforms (mesas, sea cliffs). */
+  mode?: 0 | 1;
+  /** Rock layers: caprock and talus albedo (linear). The tint is the cliff. */
+  cap?: [number, number, number];
+  talus?: [number, number, number];
 }
 
 const DEG = Math.PI / 180;
@@ -52,6 +74,108 @@ function pointInPoly(x: number, z: number, poly: Vec2[]): boolean {
   return inside;
 }
 
+/** Signed angle a - b wrapped to (-PI, PI]. */
+function angleDelta(a: number, b: number): number {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d <= -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+const smooth01 = (t: number) => {
+  const x = Math.min(1, Math.max(0, t));
+  return x * x * (3 - 2 * x);
+};
+
+/** A mesa or butte seen from far away: a flat top, a cliff, and a talus apron, all in degrees. */
+interface Landform {
+  /** Center azimuth (radians). */
+  a: number;
+  /** Half-width of the flat top (degrees of azimuth). */
+  w: number;
+  /** Height of the top (degrees of elevation). */
+  h: number;
+  /** Fraction of the height where the cliff meets the talus. */
+  cliff: number;
+  /** Width of the cliff band and of the talus apron (degrees of azimuth). */
+  cliffW: number;
+  talusW: number;
+  /** A shoulder: a lower bench on one side, as a fraction of the height (0 for none). */
+  bench: number;
+  benchSide: number;
+}
+
+function makeLandforms(rng: Rng, n: number, opts: { hMin: number; hMax: number; wMin: number; wMax: number; buttes: number; focus?: number; spread?: number }): Landform[] {
+  const out: Landform[] = [];
+  for (let i = 0; i < n; i++) {
+    const butte = rng.next() < opts.buttes;
+    const a = opts.focus !== undefined && i === 0
+      ? opts.focus + rng.range(-1, 1) * (opts.spread ?? 0.4)
+      : rng.next() * Math.PI * 2;
+    const h = rng.range(opts.hMin, opts.hMax) * (butte ? 1.1 : 1);
+    // Buttes are blocks, not spires: their tops are a good fraction of their height across.
+    const w = butte ? h * rng.range(0.3, 0.6) : rng.range(opts.wMin, opts.wMax);
+    const cliff = rng.range(0.28, 0.45);
+    out.push({
+      a,
+      w,
+      h,
+      cliff,
+      // Walls stand nearly straight; the talus spreads about one and a half times its height.
+      cliffW: h * rng.range(0.02, 0.05),
+      talusW: h * cliff * rng.range(1.3, 2.3),
+      bench: butte ? 0 : rng.next() < 0.5 ? rng.range(0.55, 0.75) : 0,
+      benchSide: rng.next() < 0.5 ? -1 : 1,
+    });
+  }
+  return out;
+}
+
+/** The tallest landform over an azimuth, with its beds and which way its wall faces. */
+function landformColumn(forms: Landform[], a: number, jag: (a: number) => number): Column {
+  let best: Column = { el: -1, top: 0, cliff: 0.4, face: 0 };
+  for (const f of forms) {
+    const dDeg = angleDelta(a, f.a) / DEG;
+    const side = Math.sign(dDeg) || 1;
+    let d = Math.abs(dDeg);
+    let h = f.h;
+    let w = f.w;
+    // A lower shoulder on one side widens the form.
+    if (f.bench > 0 && side === f.benchSide && d > w) {
+      const bw = w * 0.9;
+      if (d <= w + bw) {
+        d = 0;
+        h = f.h * f.bench;
+        w = 0;
+      } else {
+        d -= bw;
+        h = f.h * f.bench;
+      }
+    }
+    let el: number;
+    let face = 0;
+    if (d <= w) {
+      el = h;
+    } else if (d <= w + f.cliffW) {
+      // The cliff drops nearly straight from the rim to the head of the talus.
+      const t = (d - w) / f.cliffW;
+      el = h - (h - h * f.cliff) * t;
+      face = side;
+    } else if (d <= w + f.cliffW + f.talusW) {
+      // Talus: steep under the cliff, flattening toward the plain.
+      const t = (d - w - f.cliffW) / f.talusW;
+      el = h * f.cliff * (1 - t) ** 1.7;
+      face = side * 0.5 * (1 - t);
+    } else {
+      continue;
+    }
+    // Ragged rims and cliffs: the caprock breaks back in steps.
+    el += jag(a) * Math.min(0.5, h * 0.025) * (d <= w ? 1 : 0.4);
+    if (el > best.el) best = { el, top: f.h, cliff: f.cliff, face };
+  }
+  return best;
+}
+
 function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | null): LayerDef[] {
   const seed = hashSeed(world.courseId, world.number, 'backdrop');
   const n1 = ringNoise(hashSeed(seed, 1));
@@ -60,8 +184,8 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | 
   const n4 = ringNoise(hashSeed(seed, 4));
   if (theme === 'forest') {
     return [
-      { segments: 512, haze: 0.8, tint: [0.07, 0.09, 0.08], profile: (a) => 4.2 + 2.6 * fbm(n1, a, 2.2, 4) },
-      { segments: 768, haze: 0.64, tint: [0.05, 0.07, 0.05], profile: (a) => 2.6 + 1.9 * fbm(n2, a, 3.1, 4) },
+      { segments: 512, haze: 0.8, tint: [0.07, 0.09, 0.08], profile: (a) => ({ el: 4.2 + 2.6 * fbm(n1, a, 2.2, 4) }) },
+      { segments: 768, haze: 0.64, tint: [0.05, 0.07, 0.05], profile: (a) => ({ el: 2.6 + 1.9 * fbm(n2, a, 3.1, 4) }) },
       {
         segments: 6144, haze: 0.46, tint: [0.035, 0.055, 0.035],
         profile: (a) => {
@@ -73,25 +197,44 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | 
           const rnd = 0.5 + 0.5 * n4(cell * 0.71, 2.1);
           const stand = Math.max(0, 0.35 + fbm(n4, a, 14, 2));
           const spire = Math.max(0, 1 - Math.abs(f - 0.5) * 2.4);
-          return ridge + spire * (0.15 + 0.7 * rnd) * Math.min(1, stand * 1.6);
+          return { el: ridge + spire * (0.15 + 0.7 * rnd) * Math.min(1, stand * 1.6) };
         },
       },
     ];
   }
   if (theme === 'desert') {
-    const mesa = (f: (a: number, freq: number) => number, g: (a: number, freq: number) => number, a: number, freq: number, top: number) => {
-      // Flat tops at uneven heights, steep rims, a second tier on some, and a talus apron.
-      const v = fbm(f, a, freq, 3);
-      const rim = Math.min(1, Math.max(0, (v - 0.12) * 9));
-      const tier = Math.min(1, Math.max(0, (v - 0.3) * 12));
-      const talus = Math.min(1, Math.max(0, (v + 0.15) * 2.2));
-      const height = top * (0.55 + 0.45 * (0.5 + 0.5 * g(a, freq * 0.7)));
-      return height * (0.62 * rim * rim * (3 - 2 * rim) + 0.22 * tier * tier * (3 - 2 * tier) + 0.18 * talus);
-    };
+    // Course-wide, so the skyline is the same landmark from every hole: one rng per course,
+    // turned a little per hole so each tee frames it differently.
+    const rng = createRng(hashSeed(world.courseId, 'mesas'));
+    const turn = (createRng(hashSeed(seed, 'turn')).next() - 0.5) * 0.9;
+    const far = makeLandforms(rng.fork('far'), 9, { hMin: 1.2, hMax: 2.4, wMin: 3, wMax: 11, buttes: 0.15 });
+    const mid = makeLandforms(rng.fork('mid'), 9, { hMin: 2.2, hMax: 3.8, wMin: 1.5, wMax: 7, buttes: 0.35, focus: turn, spread: 0.5 });
+    const near = makeLandforms(rng.fork('near'), 4, { hMin: 4.2, hMax: 7.5, wMin: 2.5, wMax: 9, buttes: 0.3, focus: -turn * 0.7 + 0.35, spread: 0.45 });
+    const jag = (a: number) => fbm(n4, a, 24, 3);
     return [
-      { segments: 768, haze: 0.66, tint: [0.24, 0.15, 0.12], profile: (a) => 1.1 + 1.6 * Math.max(0, fbm(n1, a, 2.5, 5) + 0.3) },
-      { segments: 2048, haze: 0.38, tint: [0.4, 0.17, 0.08], profile: (a) => 0.3 + mesa(n2, n4, a, 3.2, 3.4) },
-      { segments: 2048, haze: 0.26, tint: [0.38, 0.15, 0.07], profile: (a) => 0.2 + mesa(n3, n1, a, 5.5, 2.2) },
+      // A distant range under the haze, blue with distance.
+      { segments: 1024, haze: 0.72, tint: [0.2, 0.13, 0.12], profile: (a) => ({ el: 0.5 + 1.3 * Math.max(0, fbm(n1, a, 2.5, 5) + 0.35) }) },
+      {
+        segments: 4096, haze: 0.5, tint: [0.36, 0.15, 0.08], mode: 1, cap: [0.42, 0.3, 0.2], talus: [0.28, 0.14, 0.09],
+        profile: (a) => {
+          const c = landformColumn(far, a, jag);
+          return c.el > 0 ? c : { el: 0.15 + 0.25 * (0.5 + 0.5 * fbm(n2, a, 6, 3)) };
+        },
+      },
+      {
+        segments: 4096, haze: 0.32, tint: [0.42, 0.14, 0.06], mode: 1, cap: [0.48, 0.32, 0.19], talus: [0.29, 0.14, 0.1],
+        profile: (a) => {
+          const c = landformColumn(mid, a, jag);
+          return c.el > 0 ? c : { el: -0.5 };
+        },
+      },
+      {
+        segments: 6144, haze: 0.2, tint: [0.44, 0.14, 0.055], mode: 1, cap: [0.52, 0.34, 0.2], talus: [0.3, 0.14, 0.1],
+        profile: (a) => {
+          const c = landformColumn(near, a, (x) => fbm(n3, x, 30, 3));
+          return c.el > 0 ? c : { el: -0.5 };
+        },
+      },
     ];
   }
   // Links: low dunes inland; headlands and islands out to sea.
@@ -117,6 +260,24 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | 
     }
     return s / w;
   };
+  // Where the coast runs off to the horizon, a headland ends the land in a sea cliff.
+  const rng = createRng(hashSeed(seed, 'headlands'));
+  const heads: Headland[] = [];
+  for (let i = 0; i < SEA_STEPS; i++) {
+    const s0 = seaMask[i] >= 0.5;
+    const s1 = seaMask[(i + 1) % SEA_STEPS] >= 0.5;
+    if (s0 === s1) continue;
+    heads.push({
+      at: ((i + 0.5) / SEA_STEPS) * Math.PI * 2,
+      // +1 when the sea lies toward higher azimuth.
+      sea: s1 ? 1 : -1,
+      h: rng.range(1.3, 2.4),
+      top: rng.range(2, 5),
+      slope: rng.range(6, 11),
+      out: rng.range(0.6, 2.2),
+    });
+  }
+  const headJag = (a: number) => fbm(n3, a, 40, 3);
   return [
     {
       segments: 1024, haze: 0.74, tint: [0.1, 0.11, 0.07],
@@ -125,34 +286,84 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | 
         const land = 0.9 + 0.8 * fbm(n1, a, 3, 4);
         // Out to sea, only a few far islands break the horizon.
         const isle = Math.max(0, fbm(n2, a, 3, 3) - 0.42) * 7;
-        return land * (1 - s) + isle * s - 0.4 * s;
+        return { el: land * (1 - s) + isle * s - 0.4 * s };
       },
     },
     {
       segments: 1024, haze: 0.55, tint: [0.12, 0.12, 0.07],
       profile: (a) => {
         const s = seaSmooth(a);
-        // Headlands where the coast runs off to the horizon: high where land and sea meet.
-        const edge = 4 * s * (1 - s);
+        // Low dunes inland, dropping away where the sea opens.
         const dunes = 0.35 + 0.35 * fbm(n3, a, 6, 3);
-        const head = edge * (1.4 + 1.2 * fbm(n4, a, 4, 3));
-        return Math.max(dunes * (1 - s), head) - 0.2 * s;
+        return { el: dunes * (1 - s) - 0.4 * s };
       },
     },
+    {
+      segments: 3072, haze: 0.42, mode: 1, tint: [0.3, 0.285, 0.24], cap: [0.075, 0.088, 0.05], talus: [0.1, 0.105, 0.065],
+      profile: (a) => headlandColumn(heads, a, headJag) ?? { el: -0.5 },
+    },
   ];
+}
+
+/** A headland at a coast's turn to the horizon: a grassy top, a gentle landward flank, a sea cliff. */
+interface Headland {
+  /** Azimuth of the coast's turn (radians). */
+  at: number;
+  /** The side the sea is on: +1 toward higher azimuth. */
+  sea: number;
+  /** Height, top width, landward flank, and how far the cliff stands out to sea (degrees). */
+  h: number;
+  top: number;
+  slope: number;
+  out: number;
+}
+
+function headlandColumn(heads: Headland[], a: number, jag: (a: number) => number): Column | null {
+  let best: Column | null = null;
+  for (const hd of heads) {
+    // d > 0 runs out to sea, d < 0 back over the land.
+    const d = (angleDelta(a, hd.at) / DEG) * hd.sea - hd.out;
+    const cliffW = hd.h * 0.08;
+    let el: number;
+    let cliff = 0.3;
+    let face = 0;
+    if (d > cliffW) continue;
+    if (d > 0) {
+      el = hd.h * (1 - d / cliffW);
+      face = hd.sea;
+    } else if (d >= -hd.top) {
+      // The top swells to a crown and rolls over to the cliff.
+      const u = 1 + d / hd.top;
+      el = hd.h * (0.72 + 0.28 * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.62) / Math.sin(Math.PI * 0.62));
+    } else if (d >= -hd.top - hd.slope) {
+      const t = (-d - hd.top) / hd.slope;
+      el = hd.h * 0.72 * (1 - smooth01(t));
+      // Grass to the water's edge on the landward flank: no cliff there.
+      cliff = 1;
+      face = -hd.sea * 0.3;
+    } else {
+      continue;
+    }
+    el += jag(a) * hd.h * 0.05;
+    if (!best || el > best.el) best = { el, top: hd.h, cliff, face };
+  }
+  return best;
 }
 
 const VERTEX = /* glsl */ `
 attribute vec2 aDir;   // azimuth (heading), elevation (radians)
 attribute float aTop;  // 1 on the ridgeline, 0 at the base
+attribute vec3 aForm;  // landform top (radians), cliff fraction, side-wall facing
 uniform float uDepth;
 varying vec3 vDir;
 varying float vTop;
+varying vec3 vForm;
 void main() {
 	float c = cos( aDir.y );
 	vec3 d = vec3( sin( aDir.x ) * c, sin( aDir.y ), - cos( aDir.x ) * c );
 	vDir = d;
 	vTop = aTop;
+	vForm = aForm;
 	vec4 p = projectionMatrix * viewMatrix * vec4( cameraPosition + d * 1000.0, 1.0 );
 	// At infinity, just in front of the sky dome's depth; nearer layers a few depth steps nearer.
 	p.z = p.w * uDepth;
@@ -164,21 +375,76 @@ const FRAGMENT = /* glsl */ `
 uniform vec3 uFogColor;
 uniform vec3 uInscatter;
 uniform vec4 uSun;      // horizontal sun direction x, z, inscatter exponent, sun up 0..1
-uniform vec3 uTint;     // albedo of the far slopes
+uniform vec3 uSunDir;   // unit vector toward the sun
+uniform vec3 uTint;     // albedo of the far slopes (rock layers: the cliff)
+uniform vec3 uCap;
+uniform vec3 uTalus;
 uniform vec3 uSunIrr;   // sun color times irradiance
 uniform float uHaze;
+uniform float uMode;
+uniform vec4 uFloor;    // rock layers: albedo of the plain below the horizon, and its haze
 varying vec3 vDir;
 varying float vTop;
+varying vec3 vForm;
+
+float aceHash( float x ) {
+	return fract( sin( x * 127.1 + 3.7 ) * 43758.5453 );
+}
+float aceNoise1( float x ) {
+	float i = floor( x );
+	float f = fract( x );
+	f = f * f * ( 3.0 - 2.0 * f );
+	return mix( aceHash( i ), aceHash( i + 1.0 ), f );
+}
+
 void main() {
 	vec2 hz = normalize( vDir.xz + 1e-6 );
 	vec3 fogC = uFogColor + uInscatter * pow( max( dot( hz, uSun.xy ), 0.0 ), uSun.z );
-	float lit = 1.0;
 	// Haze is total at and below the horizon, where the fogged terrain meets it.
 	float haze = mix( 1.0, uHaze, smoothstep( -0.002, 0.02, vDir.y ) * smoothstep( 0.0, 0.5, vTop ) );
-	// Lit like distant ground: a share of the sun plus sky light about as bright as the horizon.
 	float sunUp = clamp( uSun.w, 0.0, 1.0 );
-	vec3 lightIn = uSunIrr * ( 0.25 + 0.35 * max( dot( hz, uSun.xy ), 0.0 ) ) * sunUp + uFogColor * 2.2;
-	vec3 c = mix( uTint * lightIn * 0.3183, fogC, haze );
+	vec3 c;
+	if ( uMode < 0.5 ) {
+		// Lit like distant ground: a share of the sun plus sky light about as bright as the horizon.
+		vec3 lightIn = uSunIrr * ( 0.25 + 0.35 * max( dot( hz, uSun.xy ), 0.0 ) ) * sunUp + uFogColor * 2.2;
+		c = mix( uTint * lightIn * 0.3183, fogC, haze );
+	} else {
+		float az = atan( vDir.x, - vDir.z );
+		float el = asin( clamp( vDir.y, -1.0, 1.0 ) );
+		float top = max( vForm.x, 1e-4 );
+		float f = el / top;
+		float cliffAt = vForm.y;
+		vec2 tang = vec2( - hz.y, hz.x );
+		// Buttresses and alcoves: the wall turns a little toward or away from the sun, unevenly,
+		// with darker recesses where it folds back.
+		float t1 = aceNoise1( az * 38.0 + 4.0 );
+		float t2 = aceNoise1( az * 131.0 + 9.0 );
+		float turn = ( t1 - 0.5 ) * 1.3 + ( t2 - 0.5 ) * 0.6;
+		float cliffK = smoothstep( cliffAt - 0.02, cliffAt + 0.04, f );
+		vec2 nH = normalize( - hz + tang * ( vForm.z * 3.0 + turn * 0.6 * cliffK ) );
+		float talusK = 1.0 - cliffK;
+		vec3 n = normalize( mix( vec3( nH.x, 0.0, nH.y ), vec3( nH.x * 0.55, 0.85, nH.y * 0.55 ), talusK ) );
+		float lambert = max( dot( n, uSunDir ), 0.0 );
+		float recess = 1.0 - 0.3 * smoothstep( 0.35, 0.1, aceNoise1( az * 260.0 ) ) * cliffK;
+		// Beds: a pale caprock over banded red walls over a striped talus slope, each bed a little
+		// paler or darker, with a recessed parting between beds.
+		float fb = f * 11.0 + ( aceNoise1( az * 22.0 ) - 0.5 ) * 0.7;
+		float bi = floor( fb );
+		float bh = aceHash( bi + 31.0 );
+		float parting = 1.0 - 0.12 * ( 1.0 - smoothstep( 0.0, 0.1 + fwidth( fb ), fract( fb ) ) );
+		vec3 wall = uTint * mix( vec3( 0.88, 0.9, 0.94 ), vec3( 1.06, 1.03, 0.98 ), bh ) * ( 0.9 + 0.16 * f );
+		float streak = smoothstep( 0.6, 0.9, aceNoise1( az * 300.0 ) ) * smoothstep( cliffAt, 1.0, f );
+		wall *= 1.0 - 0.18 * streak;
+		vec3 alb = mix( wall, uCap * ( 0.92 + 0.16 * bh ), smoothstep( 0.86, 0.9, f ) );
+		vec3 talusC = uTalus * mix( vec3( 0.85, 0.85, 0.95 ), vec3( 1.15, 1.08, 1.0 ), aceHash( floor( f * 16.0 ) + 5.0 ) );
+		alb = mix( alb, talusC, talusK ) * parting * recess;
+		// Sky light falls off on walls that face away from the open sky.
+		vec3 lightIn = uSunIrr * lambert * sunUp + uFogColor * ( 1.0 + 0.7 * n.y );
+		c = mix( alb * lightIn * 0.3183, fogC, uHaze );
+		// Below the horizon the plain runs on past the end of the ground mesh, in the same haze.
+		vec3 floorC = mix( uFloor.rgb * ( uSunIrr * max( uSunDir.y, 0.0 ) * sunUp + uFogColor * 1.7 ) * 0.3183, fogC, uFloor.w );
+		c = mix( floorC, c, smoothstep( -0.0012, 0.0012, vDir.y ) );
+	}
 	gl_FragColor = vec4( c, 1.0 );
 }
 `;
@@ -193,26 +459,37 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
   const fogColor = new Color();
   const inscatter = new Vector3();
   const sun = new Vector4(0, -1, 8, 0);
+  const sunDirU = new Vector3(0, 1, 0);
   const sunIrr = new Color();
   const shared = {
     uFogColor: { value: fogColor },
     uInscatter: { value: inscatter },
     uSun: { value: sun },
+    uSunDir: { value: sunDirU },
     uSunIrr: { value: sunIrr },
   };
   const meshes: Mesh[] = [];
   const layers = layersFor(world.theme, world, sea);
+  const look = THEME_GROUND[world.theme];
+  const floorAlb = look.slots.off.color;
+  const floor = { value: new Vector4(floorAlb[0], floorAlb[1], floorAlb[2], 0.5) };
+  // The plain past the skirt sits about this far away; its haze matches the skirt's far edge.
+  const floorDist = look.skirtReach + 0.5 * Math.max(world.bounds.maxX - world.bounds.minX, world.bounds.maxZ - world.bounds.minZ);
   // Farthest first, so nearer ridges draw over them.
   layers.forEach((L, li) => {
     const n = L.segments;
     const dir = new Float32Array((n + 1) * 2 * 2);
     const top = new Float32Array((n + 1) * 2);
+    const form = new Float32Array((n + 1) * 2 * 3);
     for (let i = 0; i <= n; i++) {
       const a = (i / n) * Math.PI * 2;
-      const el = Math.max(-1, L.profile(a)) * DEG;
+      const col = L.profile(a);
+      const el = Math.max(-1, col.el) * DEG;
       dir.set([a, -3 * DEG, a, el], i * 4);
       top[i * 2] = 0;
       top[i * 2 + 1] = 1;
+      const f = [(col.top ?? col.el) * DEG, col.cliff ?? 0, col.face ?? 0];
+      form.set([...f, ...f], i * 6);
     }
     const idx: number[] = [];
     for (let i = 0; i < n; i++) {
@@ -225,13 +502,18 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
     const geo = new BufferGeometry();
     geo.setAttribute('aDir', new BufferAttribute(dir, 2));
     geo.setAttribute('aTop', new BufferAttribute(top, 1));
+    geo.setAttribute('aForm', new BufferAttribute(form, 3));
     // three wants a position attribute to count vertices; the shader ignores it.
     geo.setAttribute('position', new BufferAttribute(new Float32Array((n + 1) * 2 * 3), 3));
     geo.setIndex(idx);
     const uniforms: Record<string, IUniform> = {
       ...shared,
       uTint: { value: new Vector3(...L.tint) },
+      uCap: { value: new Vector3(...(L.cap ?? L.tint)) },
+      uTalus: { value: new Vector3(...(L.talus ?? L.tint)) },
       uHaze: { value: L.haze },
+      uMode: { value: L.mode ?? 0 },
+      uFloor: floor,
       uDepth: { value: 1 - (2 + 3 * li) * 1e-6 },
     };
     // Drawn after the sky (transparent pass) and without depth, so ambient occlusion treats it as
@@ -254,8 +536,12 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
   const tmp = new Color();
   const update = () => {
     ace.fogColor(fogColor);
+    const density = (ace.scene.fog as { density?: number } | null)?.density ?? 0;
+    // Out to sea the water itself runs to the horizon; only the desert plain continues past the skirt.
+    floor.value.w = world.theme === 'desert' ? 1 - Math.exp(-density * look.fogScale * floorDist) : 1;
     ace.sunColor(sunIrr).multiplyScalar(ace.sunIntensity());
     const sd = ace.sunDirection();
+    sunDirU.set(sd.x, sd.y, sd.z).normalize();
     const live = fogUniforms.aceFogSun?.value;
     const ins = fogUniforms.aceFogInscatter?.value;
     const up = Math.max(0, Math.min(1, sd.y * 4));

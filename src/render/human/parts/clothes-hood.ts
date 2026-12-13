@@ -13,6 +13,9 @@ import type { PartContext } from './types';
 
 type V3 = [number, number, number];
 
+/** Share of the clearance the hood gives up toward its face opening. */
+const FRONT_SNUG = 0.55;
+
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -21,6 +24,8 @@ const smooth = (a: number, b: number, x: number) => {
 export interface HoodOptions {
   /** Clearance over the skull: room for a beanie, or for hair. */
   clearance: number;
+  /** Bind-space height below which the front comes in snug: a beanie's lower edge, or the brow. */
+  snugTop: number;
 }
 
 export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoop: number[], o: HoodOptions): Surf {
@@ -29,9 +34,9 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
   const eye: V3 = [(f.eyeL.x + f.eyeR.x) / 2, (f.eyeL.y + f.eyeR.y) / 2, (f.eyeL.z + f.eyeR.z) / 2];
   const cy = eye[1] + 0.012 * s;
   const cz = (f.backZ + f.foreheadZ) / 2;
-  const rx = f.halfWidth + 0.012 * s + o.clearance;
-  const ry = f.crownY - cy + o.clearance;
-  const rz = (f.backZ - f.foreheadZ) / 2 + o.clearance;
+  const rx0 = f.halfWidth + 0.012 * s;
+  const ry0 = f.crownY - cy;
+  const rz0 = (f.backZ - f.foreheadZ) / 2;
   const center: V3 = [0, cy, cz + 0.006 * s];
 
   // The neckline the hood is sewn to, by azimuth about the neck.
@@ -60,10 +65,14 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
   for (let i = 0; i <= nPhi; i++) {
     const phi = (i / nPhi) * Math.PI * 2;
     const sp = Math.sin(phi), cp = Math.cos(phi);
-    // Fuller at the back, where the peak of the hood hangs loose.
+    // Fuller at the back, where the peak of the hood hangs loose. Snug at the front below the
+    // beanie (or the brow): the drawcord pulls the opening in against the temples and cheeks, so no
+    // dark gap shows between the hood's edge and the head there.
     const back = Math.max(0, -cp);
-    const rzp = rz + 0.016 * s * back;
-    const ryp = ry + 0.006 * s * back;
+    const rx = rx0 + o.clearance;
+    const rzp = rz0 + o.clearance + 0.016 * s * back;
+    const ryp = ry0 + o.clearance + 0.006 * s * back;
+    const snug = FRONT_SNUG * o.clearance * smooth(0, 0.75, cp);
     const n = neckAt(phi);
     const col: number[] = [];
     const eq: V3 = [center[0] + rx * sp, center[1], center[2] - rzp * cp];
@@ -74,10 +83,10 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
       let p: V3;
       if (r <= nDome) {
         const beta = (Math.PI / 2) * (1 - r / nDome);
-        const cb = Math.cos(beta), sb = Math.sin(beta);
-        // Keep the pole a hair off axis so every column has its own top vertex.
-        const cbs = Math.max(cb, 0.02);
-        p = [center[0] + rx * cbs * sp, center[1] + ryp * sb, center[2] - rzp * cbs * cp];
+        // Every column meets at the crown; the cut drops the zero-area triangles there, leaving a fan.
+        const cb = r === 0 ? 0 : Math.cos(beta), sb = Math.sin(beta);
+        // The back's extra height fades out toward the crown, so every column reaches one apex.
+        p = [center[0] + rx * cb * sp, center[1] + (ryp - (ryp - ry0 - o.clearance) * (1 - cb)) * sb, center[2] - rzp * cb * cp];
       } else {
         const t = (r - nDome) / nCurt;
         // The sides hang from the widest point, then come in to the neckline.
@@ -85,6 +94,14 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
         const y = eq[1] + (nb[1] - eq[1]) * t;
         const az = Math.atan2(eq[0] + (nb[0] - eq[0]) * t, -((eq[2] + (nb[2] - eq[2]) * t) - b.neck[2]));
         p = [rho * Math.sin(az), y, b.neck[2] - rho * Math.cos(az)];
+      }
+      if (snug > 0) {
+        const k = snug * smooth(o.snugTop + 0.012 * s, o.snugTop - 0.01 * s, p[1]) * smooth(nb[1] + 0.01 * s, yJaw, p[1]);
+        const dx = p[0] - center[0], dz = p[2] - center[2], rh = Math.hypot(dx, dz);
+        if (rh > 1e-6 && k > 0) {
+          p[0] = center[0] + (dx / rh) * (rh - k);
+          p[2] = center[2] + (dz / rh) * (rh - k);
+        }
       }
       // Rides the head above the jaw; below, eases onto the neckline it is sewn to.
       const toBody = 0.85 * smooth(yJaw, nb[1] + 0.02 * s, p[1]) ** 0.7;

@@ -45,6 +45,9 @@ export interface CellStats {
   in33Tries: number;
   obPerRound: number;
   treeHitsPerRound: number;
+  /** Mean over rounds of the round's longest throw and longest holed putt (m), as the results screen shows them. */
+  longestThrowMean: number;
+  longestPuttMean: number;
   /** Mean tee shot on par 4s and 5s, and on every hole (m). */
   driveMean: number;
   teeShotMean: number;
@@ -75,12 +78,12 @@ export function aggregate(spec: CellSpec, reports: RoundReport[]): CellStats {
   const c: CellStats = {
     spec, theme: course.theme, wind, rounds: reports.length, toParMean: 0, toParSd: 0, holes, pars, holeMeans: [],
     fairwayHits: 0, fairwayTries: 0, c1xMakes: 0, c1xTries: 0, c2Makes: 0, c2Tries: 0, in33Makes: 0, in33Tries: 0,
-    obPerRound: 0, treeHitsPerRound: 0, driveMean: 0, teeShotMean: 0, blowupRate: 0, throwsPerRound: 0,
+    obPerRound: 0, treeHitsPerRound: 0, longestThrowMean: 0, longestPuttMean: 0, driveMean: 0, teeShotMean: 0, blowupRate: 0, throwsPerRound: 0,
     scrambles: 0, scrambleTries: 0, c1InReg: 0, birdiesPerRound: 0, cappedHoles: 0, msPerRound: 0,
     caddieMeanMs: 0, caddieMaxMs: 0, puttMeanMs: 0, puttMaxMs: 0,
   };
   let cSum = 0, cN = 0, pSum = 0, pN = 0;
-  let drives = 0, driveN = 0, tees = 0, teeN = 0, blow = 0, ob = 0, trees = 0, throws = 0, birdies = 0, ms = 0;
+  let drives = 0, driveN = 0, tees = 0, teeN = 0, blow = 0, ob = 0, trees = 0, throws = 0, birdies = 0, ms = 0, longT = 0, longP = 0;
   for (const r of reports) {
     ms += r.elapsedMs / Math.max(1, r.players.length);
     for (const p of r.players) {
@@ -98,6 +101,8 @@ export function aggregate(spec: CellSpec, reports: RoundReport[]): CellStats {
       c.c1InReg += s.c1InReg;
       ob += s.obCount;
       trees += s.treeHits;
+      longT += s.longestThrowM;
+      longP += s.longestPuttM;
       throws += s.throws;
       birdies += s.birdiesOrBetter;
       blow += p.blowups;
@@ -134,6 +139,8 @@ export function aggregate(spec: CellSpec, reports: RoundReport[]): CellStats {
   c.holeMeans = holeSums.map((s) => s / players);
   c.obPerRound = (ob / players) * (18 / Math.max(1, holes.length));
   c.treeHitsPerRound = trees / players;
+  c.longestThrowMean = longT / players;
+  c.longestPuttMean = longP / players;
   c.driveMean = driveN ? drives / driveN : 0;
   c.teeShotMean = teeN ? tees / teeN : 0;
   c.blowupRate = blow / (players * Math.max(1, holes.length));
@@ -264,9 +271,12 @@ export function evaluateTargets(cells: CellStats[]): TargetRow[] {
       const worst = Math.max(...means.map((m) => Math.abs(m - roster)));
       const who = per[means.findIndex((m) => Math.abs(m - roster) === worst)].g.id;
       out.push(row('Golfers', 'Skilled, Amateur: farthest golfer from the roster mean', 'within 1.5 strokes', worst, (x) => x <= 1.5, (x) => `${x.toFixed(2)} (${who})`));
+      // The stats the results screen shows (aces aside: nearly always zero, so a tie would hand every golfer a lead).
       const statsOf = (cs: CellStats[]) => ({
         score: -mean(cs.map((c) => c.toParMean)),
-        drive: mean(cs.map((c) => c.driveMean)),
+        longestThrow: mean(cs.map((c) => c.longestThrowMean)),
+        longestPutt: mean(cs.map((c) => c.longestPuttMean)),
+        fewTrees: -mean(cs.map((c) => c.treeHitsPerRound)),
         fairway: pct(cs.reduce((a, c) => a + c.fairwayHits, 0), cs.reduce((a, c) => a + c.fairwayTries, 0)),
         c1x: pct(cs.reduce((a, c) => a + c.c1xMakes, 0), cs.reduce((a, c) => a + c.c1xTries, 0)),
         c2: pct(cs.reduce((a, c) => a + c.c2Makes, 0), cs.reduce((a, c) => a + c.c2Tries, 0)),

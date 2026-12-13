@@ -255,6 +255,7 @@ export function bindBody(asset: HumanAsset, morphed: Float32Array, app: GolferAp
 
   /* Weights onto the rig's bones. */
   const mapped = mapWeights(asset, pos, rig, nSkinned);
+  smoothGirdle(asset, pos, rig, mapped);
 
   let crownY = 0, chinY = Infinity;
   for (let v = 0; v < nBody; v++) {
@@ -376,6 +377,116 @@ function polylineParam(pts: THREE.Vector3[], p: THREE.Vector3): number {
     }
   }
   return bestS;
+}
+
+/** Girdle smoothing: reach around each shoulder joint (times height), fade width, passes, rate. */
+const GIRDLE_R = 0.15, GIRDLE_FADE = 0.06, GIRDLE_PASSES = 12, GIRDLE_RATE = 0.6;
+
+/**
+ * Widen the weight transitions around each shoulder. MakeHuman hands the deltoid's cap, the
+ * clavicle's skin, and the armpit's folds to different bones with narrow seams between them, which
+ * is fine for an arm that moves 40 degrees but turns into creases and a ball-shaped cap when the arm
+ * swings 120 degrees and more, as a throw does. Diffusing the weights over the mesh near the joint
+ * spreads each seam over a few centimeters, so the pectoral, the lat, and the deltoid stretch from
+ * torso to arm the way skin does. The neck and head are left alone.
+ */
+function smoothGirdle(asset: HumanAsset, pos: Float32Array, rig: Rig, m: { bones: Uint16Array; weights: Float32Array; armness: Float32Array; legness: Float32Array }): void {
+  const nBody = asset.counts.body;
+  const H = rig.H;
+  const neckish = new Set([bi('neck'), bi('head')]);
+  const strength = new Float32Array(nBody);
+  const joints = [new THREE.Vector3(...rig.bind[bi('upperarm_R')]), new THREE.Vector3(...rig.bind[bi('upperarm_L')])];
+  const region: number[] = [];
+  for (let v = 0; v < nBody; v++) {
+    const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+    const J = joints[x >= 0 ? 0 : 1];
+    const d = Math.hypot(x - J.x, y - J.y, z - J.z);
+    let s = smooth(Math.max(0, Math.min(1, (GIRDLE_R * H - d) / (GIRDLE_FADE * H))));
+    for (let k = 0; k < 4; k++) if (neckish.has(m.bones[v * 4 + k]) && m.weights[v * 4 + k] > 0) s = 0;
+    if (s > 0) {
+      strength[v] = s;
+      region.push(v);
+    }
+  }
+  if (!region.length) return;
+  // Neighbors over the welded body mesh.
+  const nbr: Set<number>[] = new Array(nBody);
+  const idx = asset.index, rIdx = asset.rIdx;
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = rIdx[idx[t]], b = rIdx[idx[t + 1]], c = rIdx[idx[t + 2]];
+    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+      if (p >= nBody || q >= nBody || (!strength[p] && !strength[q])) continue;
+      (nbr[p] ??= new Set()).add(q);
+      (nbr[q] ??= new Set()).add(p);
+    }
+  }
+  // Dense weights for the region and its rim; everything else reads the mapped weights.
+  const slot = new Int32Array(nBody).fill(-1);
+  const list: number[] = [];
+  const touch = (v: number) => {
+    if (slot[v] < 0) {
+      slot[v] = list.length;
+      list.push(v);
+    }
+  };
+  for (const v of region) {
+    touch(v);
+    for (const q of nbr[v] ?? []) touch(q);
+  }
+  let W = new Float32Array(list.length * BONE_COUNT);
+  list.forEach((v, i) => {
+    for (let k = 0; k < 4; k++) W[i * BONE_COUNT + m.bones[v * 4 + k]] += m.weights[v * 4 + k];
+  });
+  const used: number[] = [];
+  for (let b = 0; b < BONE_COUNT; b++) {
+    for (let i = 0; i < list.length; i++) {
+      if (W[i * BONE_COUNT + b] > 0) {
+        used.push(b);
+        break;
+      }
+    }
+  }
+  let next = W.slice();
+  for (let pass = 0; pass < GIRDLE_PASSES; pass++) {
+    for (const v of region) {
+      const i = slot[v], ns = nbr[v];
+      if (!ns || !ns.size) continue;
+      const f = GIRDLE_RATE * strength[v] / ns.size;
+      for (const b of used) {
+        let avg = 0;
+        for (const q of ns) avg += W[slot[q] * BONE_COUNT + b];
+        next[i * BONE_COUNT + b] = W[i * BONE_COUNT + b] * (1 - GIRDLE_RATE * strength[v]) + avg * f;
+      }
+    }
+    [W, next] = [next, W];
+    next.set(W);
+  }
+  const armSet = new Set<number>(), legSet = new Set<number>();
+  BONE_NAMES.forEach((n, b) => {
+    if (/^(upperarm|forearm|elbow|hand|thumb|index|middle|ring|pinky)/.test(n)) armSet.add(b);
+    if (/^(thigh|knee|shin|foot|toe)/.test(n)) legSet.add(b);
+  });
+  const order: number[] = [];
+  for (const v of region) {
+    const i = slot[v];
+    order.length = 0;
+    for (let b = 0; b < BONE_COUNT; b++) if (W[i * BONE_COUNT + b] > 1e-4) order.push(b);
+    order.sort((a, b) => W[i * BONE_COUNT + b] - W[i * BONE_COUNT + a]);
+    let sum = 0, total = 0, arm = 0, leg = 0;
+    for (let k = 0; k < order.length; k++) {
+      const w = W[i * BONE_COUNT + order[k]];
+      if (k < 4) sum += w;
+      total += w;
+      if (armSet.has(order[k])) arm += w;
+      if (legSet.has(order[k])) leg += w;
+    }
+    for (let k = 0; k < 4; k++) {
+      m.bones[v * 4 + k] = k < order.length ? order[k] : 0;
+      m.weights[v * 4 + k] = k < order.length ? W[i * BONE_COUNT + order[k]] / sum : 0;
+    }
+    m.armness[v] = arm / (total || 1);
+    m.legness[v] = leg / (total || 1);
+  }
 }
 
 /** Rig weights for the first `count` morph vertices (body, then kept helpers). */

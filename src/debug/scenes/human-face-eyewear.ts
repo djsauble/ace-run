@@ -44,7 +44,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   });
   const W = r.domElement.width, Hpx = r.domElement.height;
   const cw = Math.floor(W / list.length), ch = Math.floor(Hpx / views.length);
-  const cam = new THREE.PerspectiveCamera(13, cw / ch, 0.05, 50);
+  const cam = new THREE.PerspectiveCamera(13, cw / ch, 0.05, 2.5);
   const head = new THREE.Vector3();
   const draw = () => {
     r.setScissorTest(true);

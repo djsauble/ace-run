@@ -14,6 +14,29 @@ import type { Frame } from './shape';
 
 const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
+/**
+ * How a skin tone becomes albedo. appearance.skinTone is how skin looks in a photo, not its albedo:
+ * the palest tones sit near 0.8 in linear luminance, brighter than real skin (about 0.4 to 0.6) and
+ * as bright as a white shirt, and the palest are nearly gray. Under the game's sun, sky, and tone
+ * curve they washed out to chalk. So luminance above a knee is compressed (the order of tones is
+ * kept), and a tone redder-than-green by less than real skin ever is gets its chroma lifted to that
+ * floor. Applied to the skin and the photo face together (a layer closing the 'face' stage), so
+ * face, neck, and body stay one color, and before any paint that has a color of its own.
+ */
+export function skinAlbedoTuning(tone: string): THREE.Vector3 {
+  const c = new THREE.Color(tone);
+  const L = lum(c);
+  const KNEE = 0.36, SLOPE = 0.35, MIN_RG = 1.4;
+  const scale = L <= KNEE ? 1 : (KNEE + (L - KNEE) * SLOPE) / L;
+  // Chroma k about the luminance so that red over green reaches MIN_RG: (L + (r-L)k) = MIN_RG (L + (g-L)k).
+  const den = c.r - L - MIN_RG * (c.g - L);
+  const k = c.r / Math.max(c.g, 1e-4) >= MIN_RG || den <= 1e-4 ? 1 : Math.min(1.8, ((MIN_RG - 1) * L) / den);
+  // As a gain per channel, so every texel shifts alike: the palest parts of the skin texture (hands,
+  // inner arms) are nearly gray, and scaling their chroma would leave them gray.
+  const gain = (x: number) => (Math.max(1e-4, L + (x - L) * k) / Math.max(x, 1e-4)) * scale;
+  return new THREE.Vector3(gain(c.r), gain(c.g), gain(c.b));
+}
+
 /** Which skin sources to blend and how to scale each toward the target tone (linear). */
 export function skinBlend(asset: HumanAsset, frame: Frame, tone: string) {
   const fem = frame === 'fem';
@@ -44,7 +67,17 @@ export interface BodyMaterialOptions {
 
 export function createBodyMaterial(o: BodyMaterialOptions): THREE.MeshPhysicalMaterial {
   const sb = skinBlend(o.asset, o.frame, o.skinTone);
-  const layers = composeLayers(o.layers);
+  const tune = skinAlbedoTuning(o.skinTone);
+  // Last of the 'face' stage: the skin and the photo face are tuned as one, before scalp, stubble,
+  // and clothes paint over them in their own colors.
+  const tuneLayer: SkinLayer = {
+    stage: 'face',
+    name: 'skinTune',
+    pars: 'uniform vec3 skinTuneGain;',
+    main: '  s.color *= skinTuneGain;',
+    uniforms: { skinTuneGain: { value: tune } },
+  };
+  const layers = composeLayers([...o.layers, tuneLayer]);
   const showBones = o.showBones ?? [];
   const uniforms = {
     ...o.dq,
@@ -129,7 +162,7 @@ material.specularColorBlended *= mix(1.0, 0.35, gCloth);`)
 }
 #endif`);
   };
-  mat.customProgramCacheKey = () => `human-body-v3-${o.boneCount}-${layers.key}`;
+  mat.customProgramCacheKey = () => `human-body-v4-${o.boneCount}-${layers.key}`;
   return mat;
 }
 
@@ -158,11 +191,14 @@ uniform vec3 uIris;`)
   float iris = 1.0 - smoothstep(0.1, 0.116, r);
   // Keep the source pattern as brightness around its mean, in the golfer's color.
   vec3 tinted = uIris * (0.25 + 1.5 * l / 0.32);
-  diffuseColor.rgb *= mix(t.rgb * vec3(1.0, 0.97, 0.95), tinted, iris);
+  // The white of the eye is never paper white, and the lids and lashes shade the ball toward its
+  // corners; without this the eyes glow out of a face in shade.
+  vec3 sclera = t.rgb * vec3(0.84, 0.8, 0.77) * (1.0 - 0.35 * smoothstep(0.13, 0.3, r));
+  diffuseColor.rgb *= mix(sclera, tinted, iris);
   diffuseColor.a *= t.a;
 }`);
   };
-  mat.customProgramCacheKey = () => 'human-eye-v1';
+  mat.customProgramCacheKey = () => 'human-eye-v2';
   return mat;
 }
 

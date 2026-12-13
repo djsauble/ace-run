@@ -110,7 +110,7 @@ export const CONTROL_ROWS: { action: string; kbm: string; pad: string }[] = [
   { action: 'Caddie reset', kbm: 'C', pad: 'Right stick click' },
   { action: 'Swing, 3-click', kbm: 'Space or left click', pad: 'A' },
   { action: 'Swing, analog', kbm: 'Left-drag down, flick up', pad: 'Right stick down, then up' },
-  { action: 'Skip or fast-forward', kbm: 'Space or Enter', pad: 'A' },
+  { action: 'Next, skip, or fast-forward (held)', kbm: 'Enter, or click Next', pad: 'B' },
   { action: 'Retry, in practice', kbm: 'R', pad: 'View, held' },
   { action: 'Pause', kbm: 'Esc', pad: 'Menu' },
   { action: 'Menus', kbm: 'Arrows or WASD, Enter, Esc', pad: 'D-pad or left stick, A, B' },

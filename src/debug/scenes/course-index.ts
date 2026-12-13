@@ -69,11 +69,11 @@ const courseIndex: DebugScene = ({ canvas, root, ready }) => {
       k.href = href;
       return k;
     };
-    links.append(a(`/?scene=course-sheet&course=${c.id}&page=1`, 'Sheet 1–9'));
-    if (c.holes.length > 9) links.append(a(`/?scene=course-sheet&course=${c.id}&page=2`, 'Sheet 10–18'));
+    links.append(a(`?scene=course-sheet&course=${c.id}&page=1`, 'Sheet 1–9'));
+    if (c.holes.length > 9) links.append(a(`?scene=course-sheet&course=${c.id}&page=2`, 'Sheet 10–18'));
     for (const hole of c.holes) {
-      links.append(a(`/?scene=course-map&course=${c.id}&hole=${hole.number}`, `${hole.number}`));
-      links.append(a(`/?scene=course-relief&course=${c.id}&hole=${hole.number}`, `${hole.number}r`));
+      links.append(a(`?scene=course-map&course=${c.id}&hole=${hole.number}`, `${hole.number}`));
+      links.append(a(`?scene=course-relief&course=${c.id}&hole=${hole.number}`, `${hole.number}r`));
     }
     sec.append(links);
     wrap.append(sec);

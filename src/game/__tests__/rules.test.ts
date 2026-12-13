@@ -65,6 +65,7 @@ describe('phases and turns', () => {
   });
 
   it('says what each throw is for', () => {
+    // 200 m is beyond Bo's reach from the tee, so the tee shot is for nothing yet.
     const { engine } = setup([4], { gimmeM: 0 });
     engine.startHole();
     const seen: string[] = [];
@@ -73,7 +74,44 @@ describe('phases and turns', () => {
       throwTo(engine, short(engine, 60 - i * 10));
       engine.advance();
     }
-    expect(seen).toEqual(['for an ace', 'for eagle', 'for birdie', 'for par', 'to save bogey']);
+    expect(seen).toEqual(['', 'for eagle', 'for birdie', 'for par', 'to save bogey']);
+  });
+
+  it('says nothing about holing out from beyond reach on a par 5', () => {
+    const { engine } = setup([5], { gimmeM: 0 });
+    engine.startHole();
+    const seen: string[] = [];
+    for (const left of [220, 60, 8]) {
+      seen.push(engine.turn()!.forScore);
+      throwTo(engine, short(engine, left));
+      engine.advance();
+    }
+    seen.push(engine.turn()!.forScore);
+    // Tee: nothing. From 220 m: nothing. From 60 m: eagle is on. From 8 m: birdie.
+    expect(seen).toEqual(['', '', 'for eagle', 'for birdie']);
+  });
+
+  it('counts penalties in what the next throw is for', () => {
+    const { engine } = setup([3], { gimmeM: 0 }, { world: () => ({ ob: [{ minX: 20, maxX: 60, minZ: -120, maxZ: -40 }] }) });
+    engine.startHole();
+    expect(engine.turn()!.forScore).toBe('for an ace');
+    const o = throwTo(engine, { x: 30, z: -80 }, { via: [{ x: 0, z: -80 }] });
+    expect(o.reason).toBe('ob');
+    engine.advance();
+    const t = engine.turn()!;
+    expect(t.throwNumber).toBe(3);
+    expect(t.forScore).toBe('for par');
+  });
+
+  it('is for an ace on a par 4 only when the golfer can reach it', () => {
+    // A 150 m par 4: the longest arm on the roster reaches it, a short one does not.
+    const short4 = { world: () => ({ basket: { x: 0, z: -150 } }) };
+    const big = setup([4], { players: [player(0, { golferId: 'dane' })] }, short4).engine;
+    big.startHole();
+    expect(big.turn()!.forScore).toBe('for an ace');
+    const small = setup([4], { players: [player(0, { golferId: 'priya' })] }, short4).engine;
+    small.startHole();
+    expect(small.turn()!.forScore).toBe('');
   });
 });
 

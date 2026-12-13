@@ -44,6 +44,7 @@ export function defaultSettings(): Settings {
     masterVolume: 0.8,
     sfxVolume: 0.8,
     ambienceVolume: 0.6,
+    musicVolume: 0.5,
     rumble: true,
     cameraShake: true,
     showTrail: true,

@@ -85,7 +85,8 @@ export const KBM_BINDINGS: Record<InputAction, KbmBinding[]> = {
   mapView: [{ key: 'KeyM' }],
   scorecard: [{ key: 'Tab' }],
   resetAim: [{ key: 'KeyC' }],
-  skip: [{ key: 'Space' }, { key: 'Enter' }],
+  // Never the swing button: a press meant for a menu or the next screen must not start a throw.
+  skip: [{ key: 'Enter' }, { key: 'NumpadEnter' }],
   retry: [{ key: 'KeyR' }],
   fine: [{ key: 'ShiftLeft' }, { key: 'ShiftRight' }],
 };
@@ -117,7 +118,8 @@ export const PAD_BINDINGS: Record<InputAction, PadBinding[]> = {
   mapView: [{ button: PAD.VIEW, tap: true }],
   scorecard: [{ button: PAD.LS }],
   resetAim: [{ button: PAD.RS }],
-  skip: [{ button: PAD.A }],
+  // B, not A: A swings, so a second player's Next could start a throw. In a swing, B still cancels.
+  skip: [{ button: PAD.B }],
   retry: [{ button: PAD.VIEW, holdS: 0.6 }],
   fine: [{ button: PAD.LT }],
 };

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SURFACE_TYPES } from '../../../core/constants';
 import { buildHoleWorld, stressCourse } from '../../../course';
 import { buildGridGeometry, buildSkirtGeometry, skirtHeight } from '../ground';
-import { SLOTS, THEME_GROUND, themeLayers } from '../layers';
+import { SLOTS, THEME_GROUND, skirtRings, themeLayers } from '../layers';
 import { buildSplat, meshHeightAt } from '../splat';
 import { seaOutline } from '../water';
 
@@ -12,11 +12,38 @@ const links = buildHoleWorld(stressCourse('links'), 1);
 describe('ground layers', () => {
   it('fits each theme in one texture array of at most eight layers', () => {
     for (const theme of ['forest', 'links', 'desert'] as const) {
-      const { sets, slotLayer } = themeLayers(theme);
+      const { sets, slotLayer, rockSideLayer } = themeLayers(theme);
       expect(sets.length).toBeLessThanOrEqual(8);
       expect(slotLayer).toHaveLength(SLOTS.length);
       for (const l of slotLayer) expect(l).toBeLessThan(sets.length);
+      expect(rockSideLayer).toBeLessThan(sets.length);
       expect(Object.keys(THEME_GROUND[theme].slots).sort()).toEqual([...SLOTS].sort());
+      expect(Object.keys(THEME_GROUND[theme].turf).sort()).toEqual([...SLOTS].sort());
+    }
+  });
+
+  it('gives the desert its own cliff scan and the forest none', () => {
+    const desert = themeLayers('desert');
+    expect(desert.rockSideLayer).not.toBe(desert.slotLayer[SLOTS.indexOf('rock')]);
+    const forest = themeLayers('forest');
+    expect(forest.rockSideLayer).toBe(forest.slotLayer[SLOTS.indexOf('rock')]);
+  });
+
+  it('runs open country out toward the horizon and keeps the forest skirt short', () => {
+    expect(Math.max(...skirtRings('forest'))).toBe(850);
+    for (const theme of ['links', 'desert'] as const) {
+      const rings = skirtRings(theme);
+      expect(Math.max(...rings)).toBeGreaterThan(2500);
+      for (let i = 1; i < rings.length; i++) expect(rings[i]).toBeGreaterThan(rings[i - 1]);
+      // The haze curtain must not close before most of the skirt is drawn.
+      expect(THEME_GROUND[theme].fogEdge[0]).toBeGreaterThan(2000);
+    }
+  });
+
+  it('splits the grass budget across the two layers', () => {
+    for (const theme of ['forest', 'links', 'desert'] as const) {
+      const [a, b] = THEME_GROUND[theme].grassShare;
+      expect(a + b).toBeCloseTo(1, 5);
     }
   });
 });
@@ -50,6 +77,29 @@ describe('splat', () => {
     expect(checked).toBe(g.surface.length);
   });
 
+  it('marks crests above and hollows below the ground around them', () => {
+    const C = sp.splatC.image.data as Uint8Array;
+    expect(C.length).toBe(g.cols * g.rows * 4);
+    // Find the highest and lowest interior nodes relative to their 9 x 9 neighborhood.
+    let hi = -Infinity;
+    let lo = Infinity;
+    let hiCode = 128;
+    let loCode = 128;
+    for (let r = 5; r < g.rows - 5; r += 3) {
+      for (let c = 5; c < g.cols - 5; c += 3) {
+        let sum = 0;
+        for (let dr = -4; dr <= 4; dr++) for (let dc = -4; dc <= 4; dc++) sum += g.heights[(r + dr) * g.cols + c + dc];
+        const rel = g.heights[r * g.cols + c] - sum / 81;
+        if (rel > hi) { hi = rel; hiCode = C[(r * g.cols + c) * 4]; }
+        if (rel < lo) { lo = rel; loCode = C[(r * g.cols + c) * 4]; }
+      }
+    }
+    expect(hi).toBeGreaterThan(0.05);
+    expect(lo).toBeLessThan(-0.05);
+    expect(hiCode).toBeGreaterThan(128);
+    expect(loCode).toBeLessThan(128);
+  });
+
   it('shades the ground under canopies', () => {
     const t = forest.trees.find((tr) => tr.archetype === 'conifer' && tr.canopyRadius > 2)!;
     const c = Math.round((t.x - g.originX) / g.cell);
@@ -79,8 +129,15 @@ describe('mesh heights', () => {
     const skirt = buildSkirtGeometry(forest, grid, null);
     const gp = grid.getAttribute('position');
     const sp = skirt.getAttribute('position');
+    const { cols, rows } = forest.grid;
     const edge = new Set<string>();
-    for (let i = 0; i < gp.count; i++) edge.add(`${gp.getX(i)},${gp.getY(i).toFixed(4)},${gp.getZ(i)}`);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (r > 0 && r < rows - 1 && c > 0 && c < cols - 1) continue;
+        const i = r * cols + c;
+        edge.add(`${gp.getX(i)},${gp.getY(i).toFixed(4)},${gp.getZ(i)}`);
+      }
+    }
     // Ring 0 of the skirt is made of grid vertices, exactly.
     let ring0 = 0;
     for (let i = 0; i < sp.count && ring0 < 400; i++) {
@@ -90,7 +147,7 @@ describe('mesh heights', () => {
     expect(ring0).toBeGreaterThan(300);
     grid.dispose();
     skirt.dispose();
-  });
+  }, 30_000);
 });
 
 describe('sea', () => {

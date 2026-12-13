@@ -203,7 +203,8 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
     ctx.setLineDash([]);
     const label = 'Caddie';
     const lw = ctx.measureText(label).width;
-    const lx = Math.min(w - lw - 2, Math.max(2, cx + 12));
+    // Right of the tick, or left of it when the tick is near the end, never over it.
+    const lx = cx + 12 + lw <= w - 2 ? cx + 12 : Math.max(2, cx - 12 - lw);
     ctx.fillText(label, lx, top - 6);
   }
 

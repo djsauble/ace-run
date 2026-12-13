@@ -85,7 +85,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const W = r.domElement.width, Hpx = r.domElement.height;
   const rows = views.length * heads.length;
   const cw = Math.floor(W / styles.length), ch = Math.floor(Hpx / rows);
-  const cam = new THREE.PerspectiveCamera(19, cw / ch, 0.05, 50);
+  const cam = new THREE.PerspectiveCamera(19, cw / ch, 0.05, 2.5);
   const head = new THREE.Vector3();
   const draw = () => {
     r.setScissorTest(true);
@@ -112,7 +112,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     }));
     r.setScissorTest(false);
   };
-  r.setAnimationLoop(draw);
+  // Dozens of golfers and a hundred viewports: draw once when everything is loaded, not every frame.
   const labels = document.createElement('div');
   Object.assign(labels.style, { position: 'absolute', left: '0', right: '0', top: '0', display: 'flex' });
   for (const s of styles) {
@@ -124,7 +124,11 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   root.appendChild(labels);
   humanCaption(root, `${heads.map((d) => `${d.name} (${hairOf(d)} hair)`).join(', ')}: every hat. Rows per head: ${views.join(', ')}.`, 'bl');
   await Promise.all(list.map((v) => v.ready));
-  requestAnimationFrame(() => requestAnimationFrame(ready));
+  draw();
+  requestAnimationFrame(() => {
+    draw();
+    requestAnimationFrame(ready);
+  });
 };
 
 export default scene;

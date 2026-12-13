@@ -7,7 +7,7 @@ import { Matrix4, Quaternion, Vector3, type PerspectiveCamera } from 'three';
 import { angleDiff, degToRad, dirToHeading, headingToDir } from '../../core/math';
 import type { CameraDirector, CameraShot, GameRenderer, HoleWorld, Settings } from '../../core/types';
 import { registerWorld } from '../fx/registry';
-import { approach, ScalarOffset, VecOffset } from './blend';
+import { approach, ScalarOffset, SignedOffset, VecOffset } from './blend';
 import { CAM } from './config';
 import { constrainDesired, constrainFinal, floorAt, foliageFraction, trunkSightFraction } from './constrain';
 import { buildHolePlan } from './holePlan';
@@ -104,6 +104,12 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   const lookOff = new VecOffset();
   const fovOff = new ScalarOffset();
   const headOff = new ScalarOffset();
+  // Blends into a hold or an orbit go round the subject, not through it: a straight line from the
+  // far side would pass over the disc, looking straight down at the grass.
+  let around = false;
+  const angOff = new SignedOffset();
+  const radOff = new SignedOffset();
+  const riseOff = new SignedOffset();
 
   const viewDir = new Vector3(0, 0, -1);
   let shakeAmp = 0;
@@ -231,13 +237,52 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   }
 
   /** Blend from where the camera would be now had it kept going, so a blend never stalls it for a frame. */
-  function startBlend(duration: number, dt: number): void {
-    tmp.copy(prevOut.pos).addScaledVector(outVel, dt).sub(desired.pos);
-    posOff.start(tmp, outVel, duration);
+  function startBlend(duration: number, dt: number, orbit: boolean): void {
+    around = false;
+    tmp.copy(prevOut.pos).addScaledVector(outVel, dt);
+    if (orbit && desired.hasSubject && startAround(tmp, duration)) posOff.clear();
+    else posOff.start(tmp.sub(desired.pos), outVel, duration);
     tmp.copy(prevOut.look).addScaledVector(lookVel, dt).sub(desired.look);
     lookOff.start(tmp, lookVel, duration);
     fovOff.start(prevOut.fov - desired.fov, duration);
     headOff.start(angleDiff(prevOut.heading, desired.heading), duration);
+  }
+
+  /**
+   * Start a blend in cylindrical coordinates about the subject: bearing, ground distance, and
+   * height each decay on their own, so the camera swings round at a steady distance. False when
+   * either end sits nearly over the subject, where the bearing means nothing.
+   */
+  function startAround(from: Vector3, duration: number): boolean {
+    const c = desired.subject!;
+    const fx = from.x - c.x, fz = from.z - c.z;
+    const dx = desired.pos.x - c.x, dz = desired.pos.z - c.z;
+    const r0 = Math.hypot(fx, fz);
+    const r1 = Math.hypot(dx, dz);
+    if (r0 < 0.75 || r1 < 0.75) return false;
+    // Bearing a = atan2(x, z); its rate is (z vx − x vz) / r².
+    const rate = (fz * outVel.x - fx * outVel.z) / (r0 * r0);
+    const radial = (fx * outVel.x + fz * outVel.z) / r0;
+    angOff.start(angleDiff(Math.atan2(fx, fz), Math.atan2(dx, dz)), rate, duration);
+    radOff.start(r0 - r1, radial, duration);
+    riseOff.start(from.y - desired.pos.y, outVel.y, duration);
+    around = true;
+    return true;
+  }
+
+  /** Where the camera sits partway through a blend round the subject. */
+  function applyAround(p: Vector3): void {
+    if (!angOff.active() && !radOff.active() && !riseOff.active()) {
+      around = false;
+      return;
+    }
+    const c = desired.subject!;
+    const dx = desired.pos.x - c.x, dz = desired.pos.z - c.z;
+    const a = Math.atan2(dx, dz) + angOff.value();
+    const r = Math.max(0.5, Math.hypot(dx, dz) + radOff.value());
+    p.x = c.x + Math.sin(a) * r;
+    p.z = c.z + Math.cos(a) * r;
+    p.y = desired.pos.y + riseOff.value();
   }
 
   /**
@@ -266,6 +311,10 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
     lookOff.clear();
     fovOff.clear();
     headOff.clear();
+    angOff.clear();
+    radOff.clear();
+    riseOff.clear();
+    around = false;
   }
 
   function applyToCamera(dt: number): void {
@@ -356,6 +405,9 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       lookOff.advance(step);
       fovOff.advance(step);
       headOff.advance(step);
+      angOff.advance(step);
+      radOff.advance(step);
+      riseOff.advance(step);
       if (!wanted) {
         applyToCamera(step);
         return;
@@ -367,14 +419,15 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         copyPose(prevOut, desired);
       }
 
+      const orbit = shot.kind === 'hold' || shot.kind === 'orbit';
       if (first || cutPending) {
         clearBlend();
         outVel.set(0, 0, 0);
         lookVel.set(0, 0, 0);
       } else if (kindChanged) {
-        startBlend(blendTime(active!.kind, shot.kind), step);
+        startBlend(blendTime(active!.kind, shot.kind), step, orbit);
       } else if (shot.kind !== 'flyover' && shot.kind !== 'flight' && jumped()) {
-        startBlend(CAM.blend.jump, step);
+        startBlend(CAM.blend.jump, step, orbit);
       }
       const wasReset = first || cutPending;
       first = false;
@@ -384,6 +437,7 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       hasPrevDesired = true;
 
       copyPose(desired, out);
+      if (around) applyAround(out.pos);
       out.pos.add(posOff.value(tmp));
       out.look.add(lookOff.value(tmp));
       out.fov += fovOff.value();
@@ -423,7 +477,7 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         target: { x: out.look.x, y: out.look.y, z: out.look.z },
         fov: out.fov,
         shot: active?.kind ?? null,
-        blending: posOff.active() || lookOff.active(),
+        blending: posOff.active() || lookOff.active() || around,
       };
     },
 

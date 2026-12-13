@@ -3,7 +3,7 @@ import { clamp, degToRad, dist2D, wrapAngle } from '../core/math';
 import { createRng, hashSeed } from '../core/rng';
 import type {
   Callout, CourseDef, GolferDef, HoleDef, HoleWorld, LieInfo, PlayerRoundState, RoundConfig, RoundEngine, RoundPhase,
-  RoundState, Scorecard, ShotSetup, Standing, SwingResult, ThrowOutcome, ThrowResult, TurnInfo, WindField,
+  RoundState, Scorecard, ShotSetup, Standing, SwingResult, ThrowOutcome, ThrowResult, TurnInfo, Vec3, WindField,
   WindPresetId, WindState,
 } from '../core/types';
 import { buildHoleWorld } from '../course';
@@ -13,8 +13,9 @@ import { WIND_PRESETS } from '../data/wind';
 import { createWindField, rollWind } from '../physics/wind';
 import { TUNING } from '../tuning';
 import { makeLie } from './lie';
-import { findMandoMiss, obReliefPoint } from './relief';
-import { forScore, scoreCallout } from './scoring';
+import { holeOutReach } from './reach';
+import { findMandoMiss, obReliefPoint, obstacleRelief, type ObstacleRelief } from './relief';
+import { forScore, scoreCallout, type ForScoreReach } from './scoring';
 import { BIG_DRIVE_M, C1X_MIN_M, PARKED_M, emptyStats } from './stats';
 
 /** What createRound needs from other modules. Tests inject fakes; createRound uses the real ones. */
@@ -43,6 +44,17 @@ export function createRound(config: RoundConfig): RoundEngine {
 
 export function createRoundWith(config: RoundConfig, deps: Partial<RoundDeps>): RoundEngine {
   return new Round(config, { ...defaultRoundDeps(), ...deps });
+}
+
+/** A ThrowOutcome plus what the contract has no slot for: free relief from an obstacle. */
+export interface RuledOutcome extends ThrowOutcome {
+  /** Set when the next lie was moved out of a shrub, or off a trunk or rock. */
+  relief: ObstacleRelief | null;
+}
+
+/** The relief on an outcome from this engine, or null. */
+export function reliefOf(o: ThrowOutcome | null | undefined): ObstacleRelief | null {
+  return (o as Partial<RuledOutcome> | null | undefined)?.relief ?? null;
 }
 
 /** Per-player facts about the hole in play that the contract state does not carry. */
@@ -157,12 +169,20 @@ class Round implements RoundEngine {
       playerIndex: st.current,
       lie: p.lie,
       throwNumber,
-      forScore: forScore(throwNumber, this.par()),
+      forScore: forScore(throwNumber, this.par(), this.reachFor(st.current, p.lie)),
       isPutt: p.lie.inCircle2 && !p.lie.onTee,
     };
   }
 
-  resolveThrow(setup: ShotSetup, _swing: SwingResult, result: ThrowResult): ThrowOutcome {
+  /** From the tee the hole is as long as its path; elsewhere, straight to the basket. */
+  private reachFor(pi: number, lie: LieInfo): ForScoreReach {
+    const world = this.world();
+    const tee = this.config.players[pi].tee;
+    const distanceM = lie.onTee ? Math.max(lie.distanceToBasket, world.lengthM[tee] ?? 0) : lie.distanceToBasket;
+    return { distanceM, reachM: holeOutReach(this.golfers[pi], lie) };
+  }
+
+  resolveThrow(setup: ShotSetup, _swing: SwingResult, result: ThrowResult): RuledOutcome {
     const st = this.st;
     if (st.phase !== 'turn' || st.current < 0) throw new Error(`resolveThrow outside a turn (phase ${st.phase})`);
     const pi = st.current;
@@ -192,6 +212,14 @@ class Round implements RoundEngine {
     let penalty = 0;
     let reason: ThrowOutcome['reason'] = null;
     let newLie: LieInfo | null = null;
+    let relief: ObstacleRelief | null = null;
+    // A lie in a shrub or against a trunk or rock gets free relief back along the line of play.
+    const lieFrom = (at: Vec3): { lie: LieInfo; relief: ObstacleRelief | null } => {
+      // A putt that will be given needs no relief, and relief must not carry it out of gimme range.
+      const given = this.config.gimmeM > 0 && dist2D(at.x, at.z, world.basket.x, world.basket.z) <= this.config.gimmeM;
+      const r = given ? null : obstacleRelief(world, at, lie.position);
+      return { lie: r ? makeLie(world, r.to.x, r.to.z, false, golfer) : makeLie(world, at.x, at.z, false, golfer), relief: r };
+    };
 
     const mando = findMandoMiss(world, result);
     if (mando) {
@@ -206,14 +234,16 @@ class Round implements RoundEngine {
         penalty = 1;
         const wet = result.rest.inWater || result.rest.surface === 'water' || world.surfaceAt(rest.x, rest.z) === 'water';
         reason = wet ? 'water' : 'ob';
-        const relief = world.dropZone ?? obReliefPoint(world, result);
-        newLie = relief ? makeLie(world, relief.x, relief.z, false, golfer) : lie;
+        const back = world.dropZone ? null : obReliefPoint(world, result);
+        if (world.dropZone) newLie = makeLie(world, world.dropZone.x, world.dropZone.z, false, golfer);
+        else if (back) ({ lie: newLie, relief } = lieFrom({ x: back.x, y: world.heightAt(back.x, back.z), z: back.z }));
+        else newLie = lie;
       } else {
         if (ob === 2) {
           penalty = 1;
           reason = 'hazard';
         }
-        newLie = makeLie(world, rest.x, rest.z, false, golfer);
+        ({ lie: newLie, relief } = lieFrom(rest));
       }
     }
     p.holeStrokes += penalty;
@@ -318,6 +348,7 @@ class Round implements RoundEngine {
       distanceLeftM,
       callouts,
       holeScore,
+      relief: holed || pickedUp ? null : relief,
     };
   }
 

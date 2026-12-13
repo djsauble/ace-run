@@ -477,6 +477,64 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
     return smooth(0.45, 0.7, l / medL) * (1 - smooth(1.7, 2.3, l / medL)) * skinHue(r, g, b);
   };
 
+  // Lips, for a smile with teeth: the MakeHuman mouth is closed, so photographed teeth would be
+  // painted across closed lips as a white bar (a grimace up close). They take the lips' own color
+  // instead, a shade darker where the lips meet, which reads as a closed-mouth smile.
+  // A broad grin runs wider and taller than the closed mouth's lips.
+  const inMouth = (hx: number, hy: number) => 1 - smooth(0.8, 1.05, Math.hypot(hx / 0.033, (hy - CANON.mouthY) / 0.014));
+  const sat = (r: number, g: number, b: number) => 1 - Math.min(r, g, b) / (Math.max(r, g, b) + 1e-6);
+  let lip: [number, number, number] | null = null;
+  let lipL = 0;
+  const mcr0 = chromaticity(M[0], M[1], M[2])[0];
+  {
+    const ls: number[] = [];
+    const acc = [0, 0, 0];
+    let n = 0;
+    for (let i = 0; i < N; i++) {
+      if (alpha[i] < 0.5 || inMouth(fx[i], fy[i]) < 0.9) continue;
+      const r = colS[i * 3], g = colS[i * 3 + 1], b = colS[i * 3 + 2];
+      // Lips are the red, saturated part of the mouth, redder than the skin around them (under a
+      // mustache only skin is found, and the fallback below is used); teeth are pale.
+      if (sat(r, g, b) < 0.45 || chromaticity(r, g, b)[0] < mcr0 + 0.025) continue;
+      ls.push(lum(r, g, b));
+      acc[0] += r; acc[1] += g; acc[2] += b; n++;
+    }
+    if (n > 20) {
+      ls.sort((a, b) => a - b);
+      lipL = ls[Math.floor(ls.length / 2)];
+      lip = [acc[0] / n, acc[1] / n, acc[2] / n];
+    } else {
+      // A mustache hides the lips: take a lip color from the skin, rosier and darker.
+      lip = [M[0] * 0.62, M[1] * 0.4, M[2] * 0.38];
+      lipL = lum(...lip);
+    }
+  }
+  const teethOf = (hx: number, hy: number, r: number, g: number, b: number) => {
+    const m = inMouth(hx, hy);
+    if (m <= 0) return 0;
+    // Teeth are less red than the skin (lips are redder) and brighter than it, even in a shaded
+    // face or warm light that yellows them; a closed mouth's pale lip edge is neither.
+    const l = lum(r, g, b);
+    const cr = chromaticity(r, g, b)[0];
+    // Near white in absolute terms too: under a warm, dim light lips can be less red than an
+    // orange-lit skin, but never as neutral as enamel.
+    return m * smooth(mcr0 - 0.015, mcr0 - 0.045, cr) * smooth(0.52, 0.47, cr) * smooth(1.12, 1.4, l / medL) * smooth(1.2, 1.5, l / (lipL + 1e-6));
+  };
+
+  // Where the face is plain skin (no eye, brow, lip, or beard), its color is the skin's: a dim or
+  // colored light leaves patches (a yellow cheek) that the broad-light division below misses where
+  // they are not skin-colored enough to be counted as skin.
+  const beard = ctx.app.facialHair.style !== 'none' && ctx.app.facialHair.style !== 'stubble';
+  const featureW = (hx: number, hy: number) => {
+    const ax = Math.abs(hx);
+    // The lids and lash line only: the socket around them is skin, and a dim photo tints it most.
+    const eye = 1 - smooth(1.0, 1.6, Math.hypot((ax - CANON.eyeX) / 0.016, hy / 0.0065));
+    const browB = smooth(0.006, 0.012, hy) * (1 - smooth(0.036, 0.044, hy)) * (1 - smooth(0.05, 0.06, ax));
+    const mouth = 1 - smooth(1.0, 1.6, Math.hypot(hx / 0.03, (hy - CANON.mouthY) / 0.016));
+    const chin = beard ? smooth(-0.045, -0.06, hy) : 0;
+    return Math.max(eye, browB, mouth, chin);
+  };
+
   // Broad lighting from skin-like texels only, on a coarse grid.
   const G = 8;
   const gw = Math.ceil(TW / G), gh = Math.ceil(TH / G);
@@ -525,15 +583,22 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
       // Tint every texel the photo reaches, even hidden ones, so a feathered edge has real color.
       if (!sampled[t]) continue;
       const hx = fx[t], hy = fy[t];
-      const r = col[t * 3], g = col[t * 3 + 1], b = col[t * 3 + 2];
-      const rs = colS[t * 3], gs = colS[t * 3 + 1], bs = colS[t * 3 + 2];
+      let r = col[t * 3], g = col[t * 3 + 1], b = col[t * 3 + 2];
+      let rs = colS[t * 3], gs = colS[t * 3 + 1], bs = colS[t * 3 + 2];
+      const teeth = teethOf(hx, hy, rs, gs, bs);
+      if (teeth > 0 && lip) {
+        const k = 0.82;
+        r += (lip[0] * k - r) * teeth; g += (lip[1] * k - g) * teeth; b += (lip[2] * k - b) * teeth;
+        rs += (lip[0] * k - rs) * teeth; gs += (lip[1] * k - gs) * teeth; bs += (lip[2] * k - bs) * teeth;
+      }
       // Above the brows and out at the temples keep only what looks like skin: hair, a hat, a
       // hood, or a wall behind the head fades to the skin texture.
       const brow = smooth(0.022, 0.036, hy), cheekRow = smooth(-0.07, -0.03, hy);
       const edge = Math.max(brow, smooth(0.054, 0.066, Math.abs(hx)) * cheekRow);
       if (edge > 0) a *= 1 - edge * (1 - skinLike(rs, gs, bs));
-      // Far above the brows the forehead belongs to the skin texture anyway.
-      a *= 1 - smooth(0.05, 0.075, hy);
+      // Above the brows the forehead belongs to the skin texture: a photo's forehead is where
+      // brims, hair, and frames cast their shade and color, and it carries little of the likeness.
+      a *= 1 - smooth(0.036, 0.062, hy);
       // The brow band is the brow cards'; a photographed brow a few millimeters off would double it.
       if (opts.keepBrows !== true) a *= 1 - 0.92 * smooth(0.009, 0.015, hy) * (1 - smooth(0.036, 0.046, hy)) * smooth(0.004, 0.011, Math.abs(hx));
       // Bright and not skin-colored, outside the eyes and mouth: something in front of the face.
@@ -553,12 +618,29 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
       const raw = lumP / (Math.pow(lumM, 1 - AL) * Math.pow(lumB, AL));
       const lumDetail = raw <= 1 ? raw : 1 + (cap - 1) * Math.tanh((raw - 1) / (cap - 1));
       const px3 = [rs, gs, bs];
+      // Plain skin keeps only a little of the photo's own color variation; features keep it all.
+      const fw = Math.max(featureW(hx, hy), teeth);
+      const beta = BETA * (0.3 + 0.7 * fw);
+      const lo = 0.6 + 0.28 * (1 - fw), hi = 1.8 - 0.62 * (1 - fw);
       for (let c = 0; c < 3; c++) {
         const ref = Math.pow(chM[c], 1 - AC) * Math.pow(B[c] / lumB, AC) + 1e-6;
-        const chroma = Math.max(0.6, Math.min(1.8, Math.pow((px3[c] / lumS + 1e-6) / ref, BETA)));
+        const chroma = Math.max(lo, Math.min(hi, Math.pow((px3[c] / lumS + 1e-6) / ref, beta)));
         tinted[t * 3 + c] = base[t * 3 + c] * lumDetail * chroma;
       }
       finalA[t] = Math.max(0, a);
+    }
+  }
+  // A photo has far fewer pixels across the face than the atlas has texels, so its warp is soft:
+  // sharpen the luminance a little (less on grainy photos, whose noise would sharpen with it).
+  {
+    const Lc = new Float32Array(N), Lb = new Float32Array(N);
+    for (let i = 0; i < N; i++) Lc[i] = Lb[i] = lum(tinted[i * 3], tinted[i * 3 + 1], tinted[i * 3 + 2]);
+    boxBlur(Lb, TW, TH, Math.max(1, Math.round(0.0016 / texelM)), 2);
+    const amount = 0.7 * (1 - 0.6 * grain);
+    for (let i = 0; i < N; i++) {
+      if (!sampled[i] || Lb[i] < 1e-5) continue;
+      const k = Math.max(0.75, Math.min(1.3, 1 + amount * (Lc[i] - Lb[i]) / Lb[i]));
+      for (let c = 0; c < 3; c++) tinted[i * 3 + c] *= k;
     }
   }
   // Feather every cut (jaw, hairline, far cheek, occluders) a little more in texture space.

@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import { loadImage } from '../../character/face';
+import { cachedUvPhoto } from '../game-face';
 import { headShape, refreshHeadShape } from './face-measure';
 import { photoToUv } from './face-photo';
 import { fitFaceShape, refitHeadProxies, refreshBodyGeometry, type FaceFit } from './face-shape';
@@ -122,10 +123,10 @@ export function buildFace(ctx: PartContext): PartResult {
       if (Math.abs(aspect - 1) > 0.01) console.warn(`face photo for ${ctx.def.id} is not square; its fit assumed it was`);
       const app = ctx.app;
       const t1 = performance.now();
-      const uvp = photoToUv(ctx, headShape(ctx), img, face, fit.pose, 1, {
+      const uvp = cachedUvPhoto(ctx.def, () => photoToUv(ctx, headShape(ctx), img, face, fit!.pose, 1, {
         skin: app.skinTone,
         glasses: app.eyewear.style === 'glasses',
-      });
+      }));
       report.coverage = uvp.coverage;
       report.grain = uvp.grain;
       report.canvas = uvp.canvas;

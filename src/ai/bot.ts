@@ -63,7 +63,12 @@ export function executePlan(persona: BotPersona, rng: Rng, ctx: CaddieContext, p
     setup.heading += degToRad(slipDeg);
   }
   const tail = uTail < (bt.tailChance[persona.id] ?? 0) ? bt.tailScale : 1;
-  const power = clamp(plan.power + gPower * persona.powerSd * tail, 0.02, TUNING.swing.maxPower);
+  // The persona's power spread is a press-timing miss on the reference meter (a drive at meter speed 1).
+  // The same human miss is less power on a slower meter (Rookie, putts) and more on a faster one.
+  const sw = TUNING.swing;
+  const climb = (setup.shot === 'putt' ? sw.climbPuttS : sw.climbS) / Math.max(0.05, ctx.difficulty.meterSpeed);
+  const powerSd = persona.powerSd * (sw.climbS / climb);
+  const power = clamp(plan.power + gPower * powerSd * tail, 0.02, TUNING.swing.maxPower);
   const sctx = swingContextFor(ctx.lie, ctx.difficulty, setup.shot, plan.power);
   const swing = mechanic === 'threeClick'
     ? runThreeClick(sctx, { power, timingMs: gTiming * persona.timingSdMs * tail })

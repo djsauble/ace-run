@@ -40,6 +40,7 @@ uniform sampler2DArray tGroundDetail;
 uniform sampler2D tGroundNoise;
 uniform sampler2D tSplatA;
 uniform sampler2D tSplatB;
+uniform sampler2D tSplatC;
 uniform vec4 uGrid;      // origin x, origin z, 1 / (cols * cell), 1 / (rows * cell)
 uniform vec2 uGridCell;  // cell, half a cell
 uniform vec4 uBounds;    // min x, min z, max x, max z
@@ -52,6 +53,13 @@ uniform vec4 uTee[ 2 ];   // x, z, dir x, dir z
 uniform vec2 uTeeHalf;    // half width, half length
 uniform vec4 uGreen;      // x, z, radius, on
 uniform vec4 uLook;       // litter strength, sea level, has sea, debug view
+uniform float uSlotTurf[ ACE_SLOTS ];
+uniform vec3 uHueLush;
+uniform vec3 uHueDry;
+uniform float uRockSide;  // array layer for cliff faces
+uniform vec4 uWindG;      // dir x, dir z, strength 0..1, time
+uniform float uFogScale;  // haze thinning for open country
+uniform float uGrassOn;   // 1 when grass blades are drawn near the camera
 float aceRoughness;
 float aceWet;
 float aceSubmerged;
@@ -69,6 +77,25 @@ vec4 aceTile( float i ) {
 vec2 aceSplatUv( vec2 xz ) {
 	return ( xz - uGrid.xy + uGridCell.y ) * uGrid.zw;
 }
+
+#ifdef ACE_DESERT
+// Sandstone beds: layers a meter or two thick that wander slowly in height, cream caps over red
+// walls over dark, varnished bands, with dark streaks running down steep faces.
+vec3 aceStrata( vec3 wp, float face, vec3 tw, float inside ) {
+	float y = wp.y + ( texture2D( tGroundNoise, wp.xz * ( 1.0 / 290.0 ) + vec2( 0.21, 0.63 ) ).g - 0.5 ) * 9.0;
+	float b1 = texture2D( tGroundNoise, vec2( y * ( 1.0 / 15.0 ), 0.31 ) ).g;
+	float b2 = texture2D( tGroundNoise, vec2( y * ( 1.0 / 5.0 ), 0.67 ) ).b;
+	vec3 dark = vec3( 0.66, 0.6, 0.62 );
+	vec3 cream = vec3( 1.55, 1.38, 1.18 );
+	vec3 c = mix( dark, vec3( 1.0 ), smoothstep( 0.3, 0.46, b1 ) );
+	c = mix( c, cream, smoothstep( 0.6, 0.74, b1 ) );
+	c *= 0.88 + 0.24 * b2;
+	float hc = mix( wp.x, wp.z, tw.x / max( tw.x + tw.z, 1e-3 ) );
+	float streak = texture2D( tGroundNoise, vec2( hc * ( 1.0 / 6.0 ), wp.y * ( 1.0 / 70.0 ) + 0.4 ) ).b;
+	c *= 1.0 - 0.4 * face * ( 0.3 + 0.7 * inside ) * smoothstep( 0.52, 0.75, streak );
+	return mix( vec3( 1.0 ), c, 0.35 + 0.65 * face );
+}
+#endif
 `;
 
 /** Replaces <map_fragment>: computes albedo, roughness, the perturbed world normal, and AO. */
@@ -84,6 +111,15 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	float rm = ( sA.g * 255.0 - 128.0 ) / 16.0;
 	float shade = sA.b;
 	float wet = sA.a;
+	// Crests above and hollows below the ground around them, near (4 m) and broad (12 m).
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+		vec4 sC = texture2D( tSplatC, aceSplatUv( xz ) );
+		float relN = ( sC.r * 255.0 - 128.0 ) / 100.0;
+		float relB = ( sC.g * 255.0 - 128.0 ) / 20.0;
+	#else
+		float relN = 0.0;
+		float relB = 0.0;
+	#endif
 
 	// Beyond the bounds the splat smears its edge texels; the ground there is the theme's own.
 	float outside = max( max( uBounds.x - xz.x, xz.x - uBounds.z ), max( uBounds.y - xz.y, xz.y - uBounds.w ) );
@@ -93,6 +129,8 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	sB *= inB;
 	shade *= inB;
 	wet *= inB;
+	relN *= inB;
+	relB *= inB;
 	if ( uLook.z > 0.5 ) {
 		// Beaches past the bounds, where the generator's carving has stopped.
 		float beach = ( 1.0 - inB ) * smoothstep( uLook.y + 2.2, uLook.y + 0.9, wp.y );
@@ -107,11 +145,20 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	float w[ ACE_SLOTS ];
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] = 0.0;
 
+	// The facet's own normal: smoothed vertex normals understate a steep riser between gentle
+	// neighbors.
+	vec3 nF = normalize( cross( dFdx( wp ), dFdy( wp ) ) );
+	nF *= sign( nF.y + 1e-4 );
+
 	float wFair = 1.0 - smoothstep( -0.07, 0.07, fm + 0.1 * nEdge );
 	float wRoughAll = 1.0 - smoothstep( -0.3, 0.3, rm + 0.55 * nEdge + 0.7 * ( nzF.r - 0.5 ) );
 	float wOffAll = ( 1.0 - wFair ) * ( 1.0 - wRoughAll );
 	float litter = sB.a * uLook.x;
 	float alt = clamp( smoothstep( 0.42, 0.72, nzM.b + 0.35 * ( nzF.r - 0.5 ) ) + litter, 0.0, 1.0 );
+	#ifdef ACE_DESERT
+		// Scree gathers on the slopes under ledges and rims.
+		alt = max( alt, smoothstep( 0.975, 0.9, nG.y + 0.03 * nEdge ) );
+	#endif
 	w[ S_FAIRWAY ] = wFair;
 	w[ S_ROUGH ] = ( 1.0 - wFair ) * wRoughAll * ( 1.0 - 0.6 * litter );
 	w[ S_OFFALT ] = wOffAll * alt + ( 1.0 - wFair ) * wRoughAll * 0.6 * litter;
@@ -119,14 +166,31 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 
 	// Overlays, lowest first. Each covers what is below it.
 	float steep = ( 1.0 - inB ) * smoothstep( 0.8, 0.7, nG.y + 0.08 * nEdge );
+	#ifdef ACE_DESERT
+		// Ledges, rims, and canyon walls show bare rock off the fairway, not grassed slopes.
+		float nY = mix( nG.y, nF.y, 0.5 );
+		steep = max( steep, smoothstep( 0.925, 0.84, nY + 0.05 * nEdge ) * ( 1.0 - wFair ) );
+	#endif
 	float o;
 	o = smoothstep( 0.32, 0.68, sB.b + 0.3 * nEdge );
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_DIRT ] += o;
 	o = smoothstep( 0.4, 0.6, sB.r + 0.22 * nEdge );
+	#ifdef ACE_LINKS
+		// Past the bounds, steep dune faces are blown-out sand, not rock.
+		o = max( o, steep );
+		steep = 0.0;
+	#endif
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_SAND ] += o;
 	o = max( smoothstep( 0.35, 0.65, sB.g + 0.3 * nEdge ), steep );
+	#ifdef ACE_DESERT
+		// Past the bounds, slickrock breaks through the red soil in broad patches.
+		if ( inB < 1.0 ) {
+			float slick = texture2D( tGroundNoise, xz * ( 1.0 / 173.0 ) + vec2( 0.71, 0.29 ) ).g * 0.7 + nzM.b * 0.3;
+			o = max( o, ( 1.0 - inB ) * smoothstep( 0.6, 0.68, slick + 0.06 * nEdge ) );
+		}
+	#endif
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_ROCK ] += o;
 	if ( uGreen.w > 0.5 ) {
@@ -146,11 +210,8 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		w[ S_TEE ] += o;
 	}
 
-	// Projection weights from the facet itself: smoothed vertex normals understate a steep riser
-	// between gentle neighbors, and the top projection would smear down it. Flat ground reads only
-	// the top projection.
-	vec3 nF = normalize( cross( dFdx( wp ), dFdy( wp ) ) );
-	nF *= sign( nF.y + 1e-4 );
+	// Projection weights from the facet itself, so the top projection does not smear down a riser.
+	// Flat ground reads only the top projection.
 	vec3 nT = normalize( mix( nG, nF, 0.7 ) );
 	vec3 tw = pow( abs( nT ), vec3( 6.0 ) );
 	tw /= tw.x + tw.y + tw.z;
@@ -218,6 +279,8 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	vec3 tnX = vec3( 0.0 );
 	vec3 tnZ = vec3( 0.0 );
 	float grassy = 0.0;
+	float tall = 0.0;
+	float fairW = 0.0;
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) {
 		if ( w[ i ] <= 0.0 ) continue;
 		float wi = w[ i ] / wSum;
@@ -236,14 +299,16 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		#ifdef ACE_TRIPLANAR
 		if ( sides ) {
 			aS *= tw.y;
+			// Cliff faces may read their own scan.
+			float sideLayer = i == S_ROCK ? uRockSide : uSlotLayer[ i ];
 			if ( tw.x > 0.02 ) {
-				vec3 uvx = vec3( wp.zy * sc, uSlotLayer[ i ] );
+				vec3 uvx = vec3( wp.zy * sc, sideLayer );
 				aS += textureGrad( tGroundAlbedo, uvx, sxX * sc, sxY * sc ) * tw.x;
 				vec2 nx = ( textureGrad( tGroundDetail, uvx, sxX * sc, sxY * sc ).rg * 2.0 - 1.0 ) * uSlotBump[ i ];
 				tnX += vec3( nx, 1.0 ) * wi;
 			}
 			if ( tw.z > 0.02 ) {
-				vec3 uvz = vec3( wp.xy * sc, uSlotLayer[ i ] );
+				vec3 uvz = vec3( wp.xy * sc, sideLayer );
 				aS += textureGrad( tGroundAlbedo, uvz, szX * sc, szY * sc ) * tw.z;
 				vec2 nz = ( textureGrad( tGroundDetail, uvz, szX * sc, szY * sc ).rg * 2.0 - 1.0 ) * uSlotBump[ i ];
 				tnZ += vec3( nz, 1.0 ) * wi;
@@ -251,21 +316,80 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 			aS /= tw.y + ( tw.x > 0.02 ? tw.x : 0.0 ) + ( tw.z > 0.02 ? tw.z : 0.0 );
 		}
 		#endif
-		alb += aS.rgb * uSlotTint[ i ] * wi;
+		vec3 tint = uSlotTint[ i ];
+		#ifdef ACE_DESERT
+			if ( i == S_ROCK ) tint *= aceStrata( wp, 1.0 - tw.y, tw, inB );
+		#endif
+		alb += aS.rgb * tint * wi;
 		rough += aS.a * uSlotRough[ i ] * wi;
-		if ( i <= S_OFFALT ) grassy += wi;
+		grassy += wi * uSlotTurf[ i ];
+		tall += i == S_OFF || i == S_OFFALT ? wi : i == S_ROUGH ? 0.45 * wi : 0.0;
+		fairW += i == S_FAIRWAY ? wi : 0.0;
 	}
 
 	// Color drift over tens of meters, and patches of lush and dry turf on grass.
 	float drift = ( nzM.r - 0.5 ) * 0.34 + ( nzM.g - 0.5 ) * 0.22 + ( nzF.r - 0.5 ) * 0.1;
 	alb *= 1.0 + drift;
-	vec3 hueDry = vec3( 1.22, 1.06, 0.78 );
-	vec3 hueLush = vec3( 0.86, 1.02, 1.0 );
 	float dry = smoothstep( 0.32, 0.72, nzM.a * 0.65 + nzF.r * 0.35 );
-	alb *= mix( vec3( 1.0 ), mix( hueLush, hueDry, dry ), 0.75 * grassy );
+	alb *= mix( vec3( 1.0 ), mix( uHueLush, uHueDry, dry ), 0.75 * grassy );
 	// Scattered worn spots a meter or two across.
 	float worn = smoothstep( 0.68, 0.8, nzF.b * 0.6 + nzT.a * 0.4 ) * grassy;
 	alb = mix( alb, alb * vec3( 1.25, 1.05, 0.75 ), 0.5 * worn );
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+		// Humps and hollows show in the turf: crests dry out and bleach, water and seed gather below.
+		// Mown turf has little relief, so it answers to a few centimeters; dunes to decimeters.
+		float relT = relN + 0.15 * relB;
+		float turfCrest = smoothstep( 0.012, 0.09, relT );
+		float turfHollow = smoothstep( -0.012, -0.09, relT );
+		alb *= mix( vec3( 1.0 ), uHueDry * 1.05, turfCrest * 0.65 * grassy * ( 1.0 - tall ) );
+		alb *= mix( vec3( 1.0 ), uHueLush * 0.84, turfHollow * 0.55 * grassy * ( 1.0 - tall ) );
+		float crest = smoothstep( 0.05, 0.45, relN + 0.25 * relB );
+		float hollow = smoothstep( -0.05, -0.45, relN + 0.25 * relB );
+	#endif
+	#ifdef ACE_LINKS
+	{
+		// Fescue combed by the wind: streaks along it, and gusts rolling through as broad pale bands
+		// where bent blades show their undersides.
+		vec2 wd = uWindG.xy;
+		float al = dot( xz, wd );
+		float ac = dot( xz, vec2( - wd.y, wd.x ) );
+		float comb = texture2D( tGroundNoise, vec2( al * ( 1.0 / 23.0 ), ac * ( 1.0 / 2.1 ) ) ).b;
+		float combF = texture2D( tGroundNoise, vec2( al * ( 1.0 / 8.0 ), ac * ( 1.0 / 0.7 ) ) ).a;
+		float ph = al * 0.11 - uWindG.w * ( 0.6 + 0.9 * uWindG.z ) + ( nzM.g - 0.5 ) * 9.0 + ( nzF.a - 0.5 ) * 2.5;
+		float wave = smoothstep( 0.15, 1.0, sin( ph ) ) * ( 0.3 + 0.7 * uWindG.z );
+		float k = 0.9 + 0.55 * ( comb - 0.5 ) + 0.22 * ( combF - 0.5 ) + 0.22 * wave;
+		// Tussocks a meter or two across, shadowed between.
+		k *= 0.8 + 0.4 * nzF.a;
+		// Near the camera the blades carry the color; the floor under them is in their shade.
+		k *= 1.0 - 0.32 * uGrassOn * ( 1.0 - smoothstep( 16.0, 28.0, length( wp - cameraPosition ) ) );
+		alb *= mix( vec3( 1.0 ), k * mix( vec3( 1.0 ), vec3( 1.04, 1.04, 0.95 ), wave ), tall );
+		// Blowouts and bunkers are raw cuts: a shadowed, eroded lip just inside the turf's edge.
+		float sandE = sB.r + 0.22 * nEdge;
+		float lip = smoothstep( 0.47, 0.6, sandE ) * ( 1.0 - smoothstep( 0.6, 0.82, sandE ) );
+		alb *= 1.0 - 0.38 * lip * w[ S_SAND ] / wSum;
+		// Fescue bleaches on the dune crests and grows rank and green in the slacks between.
+		alb *= mix( vec3( 1.0 ), vec3( 1.12, 1.08, 0.96 ), crest * tall );
+		alb *= mix( vec3( 1.0 ), vec3( 0.84, 0.88, 0.8 ), hollow * tall );
+		// Gorse and heather in dark drifts across the dunes, thicker past the bounds.
+		float gorse = smoothstep( 0.64, 0.8, texture2D( tGroundNoise, xz * ( 1.0 / 47.0 ) + vec2( 0.62, 0.14 ) ).g * 0.75 + nzF.a * 0.25 );
+		alb = mix( alb, vec3( 0.075, 0.075, 0.04 ), gorse * mix( 0.22, 0.42, 1.0 - inB ) * ( w[ S_OFF ] + w[ S_OFFALT ] ) / wSum );
+	}
+	#endif
+	#ifdef ACE_DESERT
+		// Straw grass in patches across the hardpan.
+		float straw = smoothstep( 0.48, 0.78, nzF.a * 0.55 + nzT.b * 0.45 );
+		alb = mix( alb, alb * vec3( 1.04, 0.98, 0.74 ), straw * fairW );
+		// Sage and blackbrush fleck the soil: thinly among the planted shrubs, thickly past the bounds.
+		float offW = ( w[ S_OFF ] + w[ S_OFFALT ] + w[ S_DIRT ] ) / wSum;
+		float sage = smoothstep( 0.58, 0.72, texture2D( tGroundNoise, xz * ( 1.0 / 4.3 ) ).a ) * smoothstep( 0.3, 0.6, nzM.g );
+		alb = mix( alb, vec3( 0.06, 0.065, 0.045 ), sage * offW * mix( 0.3, 0.55, 1.0 - inB ) );
+		// Wind scours the crests pale; finer red soil settles in the hollows.
+		alb *= mix( vec3( 1.0 ), vec3( 1.1, 1.12, 1.14 ), crest * offW );
+		alb *= mix( vec3( 1.0 ), vec3( 0.86, 0.82, 0.8 ), hollow * offW );
+		// Soils change across the country: red over the shales, buff where the sandstone weathers.
+		float buff = smoothstep( 0.45, 0.7, texture2D( tGroundNoise, xz * ( 1.0 / 260.0 ) + vec2( 0.11, 0.83 ) ).r );
+		alb *= mix( vec3( 1.0 ), vec3( 1.18, 1.32, 1.42 ), 0.55 * buff * offW );
+	#endif
 
 	// Under canopies: less sky, and a darker, damper floor.
 	aceAO = 1.0 - 0.6 * shade;
@@ -331,6 +455,37 @@ if ( aceSubmerged > 0.0 ) {
 	material.specularColor *= 1.0 - 0.8 * aceSubmerged;
 	material.specularF90 *= 1.0 - 0.8 * aceSubmerged;
 }
+`;
+
+/**
+ * The renderer's height fog with the haze thinned by uFogScale. Desert and coastal air is clearer
+ * than the preset haze reads on miles of open ground, so far terrain keeps its color to the horizon.
+ */
+export const GROUND_FOG = /* glsl */ `
+#ifdef USE_FOG
+	#ifdef FOG_EXP2
+		float fogFactor;
+		vec3 aceFogTint = fogColor;
+		if ( aceFogHeight.w > 0.0 ) {
+			vec3 aceRay = ( vec4( vFogViewPosition, 0.0 ) * viewMatrix ).xyz;
+			float aceDist = length( aceRay );
+			float aceRise = clamp( aceFogHeight.x * aceRay.y, - 30.0, 30.0 );
+			float aceDepth = fogDensity * uFogScale * aceDist * exp( clamp( - aceFogHeight.x * ( cameraPosition.y - aceFogHeight.y ), - 30.0, 30.0 ) );
+			aceDepth *= abs( aceRise ) > 1e-4 ? ( 1.0 - exp( - aceRise ) ) / aceRise : 1.0;
+			float aceFlat = length( aceRay.xz );
+			aceDepth += 4.0 * smoothstep( aceFogHeight.z, aceFogHeight.w, aceFlat );
+			fogFactor = 1.0 - exp( - aceDepth );
+			vec2 aceHz = aceRay.xz / max( aceFlat, 1e-3 );
+			aceFogTint += aceFogInscatter * pow( max( dot( aceHz, aceFogSun.xz ), 0.0 ), aceFogSun.w );
+		} else {
+			fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+		}
+		gl_FragColor.rgb = mix( gl_FragColor.rgb, aceFogTint, fogFactor );
+	#else
+		float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+		gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+	#endif
+#endif
 `;
 
 export const GROUND_ROUGHNESS = /* glsl */ `

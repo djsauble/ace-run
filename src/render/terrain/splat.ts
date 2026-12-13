@@ -5,6 +5,8 @@
  *           B canopy shade 0..1, A wetness 0..1 (1 in water, fading over 3 m of bank)
  *   splatB  R sand, G rock, B dirt (one-hot by node, so bilinear filtering gives a soft edge),
  *           A conifer litter 0..1
+ *   splatC  R local relief (height above the mean within 4 m, 100 steps per meter around 128),
+ *           G broad relief (within 12 m, 20 steps per meter around 128): crests and hollows
  *   height  R32F ground height per node, for exact triangle heights on the GPU
  *
  * Signed distances keep the mown edge sub-meter smooth; the one-hot channels get their ragged,
@@ -23,6 +25,7 @@ export interface SplatData {
   cell: number;
   splatA: DataTexture;
   splatB: DataTexture;
+  splatC: DataTexture;
   height: DataTexture;
   /** Median ground height, for the fog base. */
   baseHeight: number;
@@ -140,6 +143,18 @@ export function buildSplat(world: HoleWorld): SplatData {
   splatA.name = 'ace-splat-a';
   const splatB = tex(B);
   splatB.name = 'ace-splat-b';
+  const near = boxMean(g.heights, cols, rows, 4);
+  const broad = boxMean(g.heights, cols, rows, 12);
+  const rel = new Uint8Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const o = i * 4;
+    rel[o] = Math.max(0, Math.min(255, Math.round(128 + (g.heights[i] - near[i]) * 100)));
+    rel[o + 1] = Math.max(0, Math.min(255, Math.round(128 + (g.heights[i] - broad[i]) * 20)));
+    rel[o + 2] = 0;
+    rel[o + 3] = 255;
+  }
+  const splatC = tex(rel);
+  splatC.name = 'ace-splat-c';
   const height = new DataTexture(g.heights, cols, rows, RedFormat, FloatType);
   height.minFilter = NearestFilter;
   height.magFilter = NearestFilter;
@@ -150,14 +165,40 @@ export function buildSplat(world: HoleWorld): SplatData {
   const sorted = Float32Array.from(g.heights).sort();
   return {
     cols, rows, originX: g.originX, originZ: g.originZ, cell: g.cell,
-    splatA, splatB, height,
+    splatA, splatB, splatC, height,
     baseHeight: sorted[Math.floor(sorted.length / 2)] ?? 0,
     dispose() {
       splatA.dispose();
       splatB.dispose();
+      splatC.dispose();
       height.dispose();
     },
   };
+}
+
+/** Mean of each node's (2r + 1)² neighborhood, clamped at the edges, from a summed-area table. */
+function boxMean(h: Float32Array, cols: number, rows: number, r: number): Float32Array {
+  const W = cols + 1;
+  const sat = new Float64Array(W * (rows + 1));
+  for (let y = 0; y < rows; y++) {
+    let run = 0;
+    for (let x = 0; x < cols; x++) {
+      run += h[y * cols + x];
+      sat[(y + 1) * W + x + 1] = sat[y * W + x + 1] + run;
+    }
+  }
+  const out = new Float32Array(cols * rows);
+  for (let y = 0; y < rows; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(rows, y + r + 1);
+    for (let x = 0; x < cols; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(cols, x + r + 1);
+      const sum = sat[y1 * W + x1] - sat[y0 * W + x1] - sat[y1 * W + x0] + sat[y0 * W + x0];
+      out[y * cols + x] = sum / ((x1 - x0) * (y1 - y0));
+    }
+  }
+  return out;
 }
 
 function enc(d: number): number {

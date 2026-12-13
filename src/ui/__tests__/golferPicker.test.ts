@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { COURSES } from '../../courses';
 import { FRIENDS, GOLFERS, ROSTER } from '../../data';
 import type { GolferDef } from '../../core/types';
-import { defaultSetup, golferMeta, golferNickname, golferOrder, golferPosition, nameSuggestions } from '../setupModel';
+import { defaultPrefs } from '../lobbyModel';
+import { golferMeta, golferNickname, golferOrder, golferPosition } from '../setupModel';
 
 const friend = FRIENDS[0];
 const bo = GOLFERS.find((g) => g.id === 'bo')!;
@@ -40,16 +40,9 @@ describe('golfer picker', () => {
     expect(golferMeta(spaces)).toBe('Right-handed, backhand');
   });
 
-  it('never suggests a blank or repeated name', () => {
-    expect(nameSuggestions(0, friend, '')).toEqual(['Player 1', friend.name]);
-    expect(nameSuggestions(1, bo, '')).toEqual(['Player 2', 'Bo', 'Steady']);
-    expect(nameSuggestions(0, friend, 'Ace')).toEqual(['Ace', 'Player 1', friend.name]);
-    expect(nameSuggestions(0, friend, friend.name)).toEqual(['Player 1', friend.name]);
-  });
-
   it('keeps default golfers on the roster, so adding friends changes no one', () => {
-    const withFriends = defaultSetup(COURSES, GOLFERS).players.map((p) => p.golferId);
-    const rosterOnly = defaultSetup(COURSES, ROSTER).players.map((p) => p.golferId);
+    const withFriends = defaultPrefs(GOLFERS).map((p) => p.golferId);
+    const rosterOnly = defaultPrefs(ROSTER).map((p) => p.golferId);
     expect(withFriends).toEqual(rosterOnly);
     expect(new Set(withFriends).size).toBe(4);
   });

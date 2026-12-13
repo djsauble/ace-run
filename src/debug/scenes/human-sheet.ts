@@ -5,7 +5,8 @@
  * `&zoom=arm` frames the throwing shoulder and arm closely; `&orbit=b1` shows one frame from eight
  * directions around it. Deformation checks: `&bare=1` (skin only), `&bones=upperarm_R,clavicle_R`
  * (weight heat map, up to four), `&lbs=0..1` (linear mix at the shoulder), `&shoulder=solver`
- * (skin the shoulder with the solver's swing bones instead of the humerus).
+ * (skin the shoulder with the solver's swing bones from the bind instead of the two-stage rest
+ * skinning; `&shoulder=humerus` the earlier rigid-humerus skinning).
  */
 import * as THREE from 'three';
 import { throwTiming } from '../../core/constants';
@@ -24,7 +25,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const style = (params.get('style') ?? def.preferredStyle) as ThrowStyle;
   const shot = (params.get('shot') ?? 'drive') as ShotType;
   const rel = throwTiming(style, shot).releaseT;
-  const ch = createHumanView(asset, def, { bare: params.get('bare') === '1', showBones: params.get('bones')?.split(','), lbsMix: params.has('lbs') ? Number(params.get('lbs')) : undefined, shoulderSkin: params.get('shoulder') !== 'solver' });
+  const ch = createHumanView(asset, def, { bare: params.get('bare') === '1', showBones: params.get('bones')?.split(','), lbsMix: params.has('lbs') ? Number(params.get('lbs')) : undefined, shoulderSkin: params.get('shoulder') === 'solver' ? 'solver' : params.get('shoulder') === 'humerus' ? 'humerus' : 'rest' });
   ch.setHeldDisc(discById(params.get('disc') ?? (shot === 'putt' ? def.putterId : 'tempest')));
   studio.scene.add(ch.object);
   const lie = { x: 0, y: 0, z: 0 };

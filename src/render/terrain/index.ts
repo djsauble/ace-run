@@ -6,13 +6,14 @@
  * dispose() frees every GPU resource the view made. Shared ground textures are reference
  * counted per renderer, so building the next hole before disposing the last reuses them.
  */
-import { Group, type Object3D, type PerspectiveCamera } from 'three';
+import { Group, type Object3D, type PerspectiveCamera, type Vector4 } from 'three';
 import type { GameRenderer, HoleWorld, WindState } from '../../core/types';
 import { asAceRenderer } from '../renderer';
 import { createBackdrop } from './backdrop';
 import { createGrass } from './grass';
 import { createLines } from './lines';
 import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
+import { THEME_GROUND } from './layers';
 import { buildSplat } from './splat';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
 import { createWater, seaOutline } from './water';
@@ -44,7 +45,9 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
 
     const sea: SeaInfo | null = seaOutline(world);
 
-    const ground = createGroundMaterial({ world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, sea });
+    const ground = createGroundMaterial({
+      world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, rockSideLayer: arrays.rockSideLayer, sea,
+    });
     disposers.push(() => ground.material.dispose());
     const meshes = makeGroundMeshes(world, ground.material, sea);
     disposers.push(() => {
@@ -75,12 +78,21 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     root.add(...backdrop.object);
     disposers.push(() => backdrop.dispose());
 
-    ace.setFogBaseHeight(splat.baseHeight);
+    // The view on screen sets the haze: a next hole built in the background must not move it.
+    const fogEdge = THEME_GROUND[world.theme].fogEdge;
+    const applyFog = () => {
+      ace.setFogBaseHeight(splat.baseHeight);
+      ace.setFogEdge(fogEdge[0], fogEdge[1]);
+    };
+    applyFog();
+    const windG = ground.uniforms.uWindG.value as Vector4;
+    let time = 0;
 
     const applyQuality = () => {
       const q = ace.quality();
       ground.setDetail(q.id === 'low' ? 'low' : 'full');
       grass.setBudget(q.grassBlades);
+      ground.uniforms.uGrassOn.value = q.grassBlades > 0 ? 1 : 0;
       water?.setReflection(q.water.reflection, q.water.size);
       setGroundAnisotropy(ace, arrays);
     };
@@ -93,6 +105,9 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
       object: root,
       update(dt, camera, wind) {
         if (disposed) return;
+        applyFog();
+        time += dt;
+        windG.set(Math.sin(wind.heading), -Math.cos(wind.heading), Math.min(1, Math.max(0, wind.speed) / 12), time);
         grass.update(dt, wind);
         water?.update(dt, camera, wind);
         backdrop.update();

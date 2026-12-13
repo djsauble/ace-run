@@ -476,12 +476,15 @@ CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need
 
 ## 12. Characters
 
-Golfers are built in code from a `GolferDef`. No downloaded models. This is what lets a friend become a golfer from a photo and a few numbers.
+Golfers are built at load from a `GolferDef`: data plus, for friends, a face photo. Nothing is modeled by hand. This is what lets a friend become a golfer from a photo and a few numbers.
+
+Two renderers share one rig and one motion system. The game uses the realistic one in `src/render/human`: the MakeHuman project's CC0 base mesh, shaped per golfer by its shape targets, with photographic skin tinted to `skinTone`, real eyes, clothes grown as shells from the body, fitted CC0 hair and shoes, and hats and glasses fitted to each skull. `tools/human-import.mjs` rebuilds its assets in `public/assets/human`. The first renderer in `src/render/character` builds bodies from signed-distance fields. It is the fallback when those assets cannot load, and `?bodies=first` forces it.
 
 - **Body.** One skinned mesh, shaped by `GolferAppearance`: height, build, muscle, shoulders, hips, chest. Real human proportions. Smooth joints. Hands that can hold a disc.
 - **Clothes.** Layered geometry or painted regions for each `TopStyle` and `BottomStyle`, with cloth-like shading. Shoes and socks.
 - **Head.** A shaped head with ears, nose, brow, and jaw. Hair meshes for each `HairStyle`, facial hair, headwear, and eyewear. Without a photo, paint the eyes, brows, and mouth onto a face texture in the golfer's colors.
-- **Photo faces.** With `appearance.face`, project the photo onto the front of the head. Fit it by the eye, mouth, and chin landmarks. Feather the edge into the skin tone, and match the skin tone to the photo. This must hold up in the portrait and in the behind-the-back camera.
+- **Photo faces.** With `appearance.face`, first shape the head to the person: solve the face-shape targets so the mesh's eyes, mouth, chin, and jaw sit where the photo's landmarks and contour put them. Then lay the photo on it, masked to the jaw contour, feathered into the skin, and tinted to `skinTone`. The photo's own colors are never trusted. This must hold up in the portrait and in the behind-the-back camera.
+- **Reactions.** Each golfer has a personal set of celebrations and frustrations (`GolferDef.reactions`), drawn from a shared library, with one signature move nobody else has. After a made putt the camera shows the chains, then the golfer.
 - **Motion.** Keyframed in code and scrubbed by `setThrowPose`: a backhand with an x-step and reach-back, a standstill approach, a forehand, an overhand, and a staggered-stance putt. Each has an address pose, a backswing that follows the swing meter, and a forward phase with a clear release at `THROW_TIMING[...].releaseT`. Clips: idle, celebrate, fist pump, dejected, shrug, wave. Left-handers mirror.
 - **Portraits.** `renderPortrait` draws a head-and-shoulders shot on a plain backdrop for menus. A golfer with `portrait` set shows that photo instead.
 
@@ -551,7 +554,7 @@ One action layer over keyboard, mouse, and up to four gamepads (standard mapping
 | Caddie reset | C | Right stick click |
 | Swing, 3-click | Space or left click | A |
 | Swing, analog | Left-drag down, then flick up | Right stick down, then up |
-| Skip or fast-forward | Space or Enter | A |
+| Next, skip, or fast-forward | Enter | B |
 | Retry (practice) | R | View, held |
 | Pause | Esc | Menu |
 | Menus | Arrows or WASD, Enter, Esc | D-pad or left stick, A, B |
@@ -588,6 +591,8 @@ The director (`src/app`) owns the frame loop and the sequence. It reads input, r
 7. **Pause** at any time: resume, scorecard, settings, controls, restart, quit.
 
 Hot-seat rules: show whose turn it is, in their color, and read only their device during aim and swing.
+
+The swing button never moves the game along. Next, skip, and fast-forward live on their own button (B, or Enter), which does nothing during aim, so a second press can never start a throw. Any player's device may press it. A new turn also ignores the swing button until that player has let go of it and a short beat has passed.
 
 ## 18. Data
 

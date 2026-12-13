@@ -1,11 +1,11 @@
 /**
  * Every golfer's own hair, facial hair, and shoes on the MakeHuman body: one column per golfer, the
  * head from the front, three-quarter, and behind, then the feet from the side. `?golfers=a,b`
- * a subset; `&rows=front,three,back,feet`; `&pose=bind|idle`; `&hats=0` without headwear, to see
- * the hair the hats press.
+ * a subset; `&rows=front,three,side,back,top,feet`; `&pose=bind|idle`; `&hats=0` without headwear, to see
+ * the hair the hats press; `&facial=0` without facial hair.
  */
 import * as THREE from 'three';
-import type { DebugScene, GolferDef } from '../../core/types';
+import type { DebugScene, GolferAppearance, GolferDef } from '../../core/types';
 import { GOLFERS, golferById } from '../../data/golfers';
 import { loadHumanAsset } from '../../render/human/asset';
 import { buildFacialHair } from '../../render/human/parts/facialHair';
@@ -20,6 +20,7 @@ const ROWS: Record<string, { az: number; head: boolean; up: number }> = {
   three: { az: 40, head: true, up: 0.06 },
   back: { az: 180, head: true, up: 0.1 },
   side: { az: 90, head: true, up: 0.03 },
+  top: { az: 10, head: true, up: 1.4 },
   feet: { az: 70, head: false, up: 0.25 },
 };
 
@@ -29,9 +30,12 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const asset = await loadHumanAsset();
   const ids = params.get('golfers')?.split(',');
   const hats = params.get('hats') !== '0';
-  const defs: GolferDef[] = (ids ? ids.map(golferById) : GOLFERS).map((d) => (hats ? d : {
-    ...d, appearance: { ...d.appearance, headwear: { style: 'none', color: '#000', accent: '#000' } },
-  }));
+  const defs: GolferDef[] = (ids ? ids.map(golferById) : GOLFERS).map((d) => {
+    const a: GolferAppearance = { ...d.appearance };
+    if (!hats) a.headwear = { style: 'none', color: '#000', accent: '#000' };
+    if (params.get('facial') === '0') a.facialHair = { ...a.facialHair, style: 'none' };
+    return { ...d, appearance: a };
+  });
   const ms: number[] = [];
   // `&time=1`: time this part's builders on each golfer's context (run again, then thrown away).
   const partMs: Record<string, number[]> = { hair: [], facialHair: [], shoes: [] };
@@ -50,6 +54,10 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     if ((params.get('pose') ?? 'idle') === 'bind') v.setBindPose();
     else v.setClipPose('idle', 0);
     v.object.position.x = i * 3;
+    // `&hatshadow=0`: hats cast no shadow, to tell their shadow from the paint under it
+    // (`&hatshadow=brim,crown` turns off only those pieces).
+    const hs = params.get('hatshadow');
+    if (hs) v.object.traverse((o) => { if (o.parent?.name.startsWith('headwear:') && (hs === '0' || hs.split(',').includes(o.name.split(':')[1]))) o.castShadow = false; });
     studio.scene.add(v.object);
     return v;
   });
@@ -64,6 +72,8 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     r.setClearColor('#D9D6CE');
     r.clear();
     views.forEach((v, i) => {
+      // Side and back views look along the row; show one golfer at a time.
+      for (const o of views) o.object.visible = o === v;
       v.bonePosition('head', head);
       v.bonePosition('foot_R', foot);
       const e = v.build.marks;

@@ -10,11 +10,6 @@ import { C, K, locate, rims, type SurfPoint } from './clothes-shell';
 
 type V3 = [number, number, number];
 
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
 /* ───────────────────────────── Loops ───────────────────────────── */
 
 export interface LoopSample {
@@ -371,4 +366,3 @@ export function buildCords(panel: Surf, us: number[], v0: number, v1: number, ra
   return out;
 }
 
-export { smooth };

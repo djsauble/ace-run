@@ -1,4 +1,5 @@
 /** Title, Main, Settings, Controls, Loading, and Pause. */
+import { DEFAULT_MUSIC_VOLUME } from '../audio';
 import { TITLE } from '../core/constants';
 import type { GraphicsQuality, ScreenId, Settings } from '../core/types';
 import type { HintSpec, Screen, UiCtx } from './ctx';
@@ -134,7 +135,9 @@ export function settingsScreen(ctx: UiCtx): Screen {
     slider(nav, 'Master volume', () => s().masterVolume, (v) => set({ masterVolume: v }), pct),
     slider(nav, 'Effects volume', () => s().sfxVolume, (v) => set({ sfxVolume: v }), pct),
     slider(nav, 'Ambience volume', () => s().ambienceVolume, (v) => set({ ambienceVolume: v }), pct),
-    toggle('Rumble', 'rumble', 'Chains, trunks, and perfect swings.'),
+    // Older saves lack it; they read as the default, as the audio engine does.
+    slider(nav, 'Music volume', () => s().musicVolume ?? DEFAULT_MUSIC_VOLUME, (v) => set({ musicVolume: v }), pct),
+    toggle('Rumble', 'rumble', 'Your turn, chains, trunks, and perfect swings.'),
     toggle('Camera shake', 'cameraShake', 'On hard hits.'),
     toggle('Flight trail', 'showTrail', 'A ribbon behind the disc.'),
     toggle('Fast play', 'fastPlay', 'Skips flyovers and celebrations.'),

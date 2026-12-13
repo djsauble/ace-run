@@ -16,6 +16,7 @@ import { PERSONAS } from '../data/personas';
 import { createRound } from '../game';
 import { simulateThrow } from '../physics/sim';
 import { computeRelease } from '../physics/throwModel';
+import { steadyWind, throwWind } from '../app/round/wind';
 import { createWindField } from '../physics/wind';
 import { type BotPlay, createDetailedBot, type DetailedBot } from './bot';
 
@@ -186,14 +187,15 @@ export function simulateRoundWith(
       windHole = h;
     }
     const diff = diffs[pi];
-    let wind = winds.get(diff.windScale);
-    if (!wind) {
-      // The live game scales the hole's wind by the player's difficulty at throw time.
-      wind = diff.windScale === 1 ? engine.wind() : createWindField(engine.windState(), world, hashSeed(seed, 'windField', holeNumber), diff.windScale);
-      winds.set(diff.windScale, wind);
+    let steady = winds.get(diff.windScale);
+    if (!steady) {
+      // As in the live game: the caddie and the preview read the steady wind, scaled by difficulty.
+      // Nobody can read the next gust, so they fly with gusts off.
+      steady = createWindField(steadyWind(engine.windState()), world, hashSeed(seed, 'windField', holeNumber), diff.windScale);
+      winds.set(diff.windScale, steady);
     }
     const lie = turn.lie;
-    const ctx: CaddieContext = { world, wind, golfer: golfers[pi], bag: bags[pi], lie, difficulty: diff };
+    const ctx: CaddieContext = { world, wind: steady, golfer: golfers[pi], bag: bags[pi], lie, difficulty: diff };
 
     throwsOnHole[pi]++;
     const rep = reports[pi];
@@ -215,7 +217,10 @@ export function simulateRoundWith(
       golfer: golfers[pi], disc, setup: play.setup, swing: play.swing, lie, difficulty: diff,
       seed: hashSeed(seed, 'release', h, pi, turn.throwNumber),
     });
-    const result = simulateThrow(world, wind, disc, release, { seed: hashSeed(seed, 'sim', h, pi, turn.throwNumber) });
+    // Each real throw flies a fresh field with its own gusts, as the director's launch does.
+    const tw = hashSeed(seed, 'throwWind', h, pi, turn.throwNumber);
+    const gusts = createWindField(throwWind(engine.windState(), tw), world, tw, diff.windScale);
+    const result = simulateThrow(world, gusts, disc, release, { seed: hashSeed(seed, 'sim', h, pi, turn.throwNumber) });
     const out = engine.resolveThrow(play.setup, play.swing, result);
 
     const B = world.basket;

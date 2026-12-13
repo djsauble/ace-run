@@ -1,8 +1,14 @@
 /** Camera framing numbers (DESIGN §13). Lengths in meters, angles in degrees, times in seconds. */
 export const CAM = {
   aim: {
-    back: 5.5,
-    up: 2.6,
+    /**
+     * Measured from the lie. A drive's x-step starts about stanceBack behind the release, so this
+     * puts the lens about 5.8 m behind the golfer, with the whole run-up and the feet in frame.
+     */
+    back: 7.6,
+    up: 2.5,
+    /** How far behind the lie a drive's run-up starts; the golfer's head is this much nearer the lens. */
+    stanceBack: 1.8,
     /** Shift to the side away from the golfer's body so the aim line is not hidden behind them. */
     side: 0.45,
     fov: 50,
@@ -10,8 +16,8 @@ export const CAM = {
     lookDist: 55,
     lookMin: 25,
     lookMax: 120,
-    /** View pitch on flat ground; the golfer sits in the lower third. */
-    pitch: -3,
+    /** View pitch on flat ground; the golfer sits in the lower third, feet and all. */
+    pitch: -4,
     pitchMin: -14,
     pitchMax: 8,
     /** How much of the ground's rise toward the look point the pitch follows. */
@@ -28,8 +34,9 @@ export const CAM = {
     crownMargin: 0.5,
   },
   putt: {
-    back: 3.4,
-    up: 1.55,
+    /** Lower and closer than the aim, but far enough back that the putter shows head to feet. */
+    back: 4.9,
+    up: 1.5,
     side: 0.75,
     fov: 42,
     /** The view aims at the chains: this far above the basket's ground point. */
@@ -37,9 +44,26 @@ export const CAM = {
     minDist: 3,
     maxDist: 24,
   },
-  target: { back: 16, up: 24, ahead: 6, fov: 45 },
+  target: {
+    back: 16,
+    up: 24,
+    ahead: 6,
+    fov: 45,
+    /** Throws this long or more get the full height; shorter ones scale down to minScale of it (m). */
+    fullAt: 80,
+    minScale: 0.35,
+    /**
+     * Lower and nearer views, [up, back] in meters, tried in turn when leaves hide the landing from
+     * above: the last ones sit under the crowns.
+     */
+    under: [[14, 12], [9, 10], [5.5, 8], [3.5, 7], [2.4, 6]] as readonly (readonly [number, number])[],
+  },
   map: { fov: 40, margin: 14, frame: 1.12 },
-  hold: { fov: 40 },
+  hold: {
+    fov: 40,
+    /** The held spot sits this far below frame center, so the line beyond it, and the basket, show above. */
+    subjectBelowDeg: 9,
+  },
   orbit: { fov: 45 },
   flyover: {
     /** Start this far short of the basket along the path. */

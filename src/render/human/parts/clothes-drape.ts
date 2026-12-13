@@ -191,6 +191,29 @@ export class DrapeTable {
     return this.sample(this.drape, c);
   }
 
+  /**
+   * Arc length around a station's drape ring from the angle-zero direction (or, with `back`, from
+   * the opposite one) to the point's angle, signed: the across-grain distance on cloth that wraps the
+   * ring, so a stripe stays a straight line and a plaid stays square however wide the body gets.
+   */
+  arc(c: Cyl, back = false): number {
+    const { nt, ns } = this;
+    const si = Math.max(0, Math.min(ns - 1, Math.round((c.s - this.s0) / this.ds)));
+    const step = (2 * Math.PI) / nt;
+    let th = back ? c.th - Math.PI : c.th;
+    th = Math.atan2(Math.sin(th), Math.cos(th));
+    const dir = th >= 0 ? 1 : -1;
+    const start = back ? nt / 2 : 0;
+    let acc = 0, a = 0;
+    for (let k = 0; a < Math.abs(th) && k < nt; k++) {
+      const da = Math.min(step, Math.abs(th) - a);
+      const ti = ((start + dir * k) % nt + nt) % nt;
+      acc += Math.max(0.02, this.drape[si * nt + ti]) * da;
+      a += da;
+    }
+    return dir * acc;
+  }
+
   /** The ring itself, hollows bridged but not hanging: how far cloth must stand off to span them. */
   span(c: Cyl): number {
     return this.sample(this.raw, c);

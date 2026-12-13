@@ -16,7 +16,7 @@ import type {
 
 const KEYS: Partial<Record<string, InputAction[]>> = {
   Enter: ['confirm', 'skip'],
-  ' ': ['swing', 'skip', 'confirm'],
+  ' ': ['swing', 'confirm'],
   Escape: ['back', 'pause'],
   ArrowUp: ['menuUp', 'launchUp'],
   ArrowDown: ['menuDown', 'launchDown'],
@@ -33,8 +33,8 @@ const KEYS: Partial<Record<string, InputAction[]>> = {
 
 /** Standard-mapping button index to actions. */
 const PAD_BUTTONS: Record<number, InputAction[]> = {
-  0: ['confirm', 'swing', 'skip'],
-  1: ['back'],
+  0: ['confirm', 'swing'],
+  1: ['back', 'skip'],
   2: ['styleCycle'],
   3: ['shotCycle'],
   4: ['tabPrev', 'discPrev'],
@@ -363,7 +363,12 @@ export function mockHud(phase: HudPhase, players: number, device: DeviceId, putt
     { action: 'resetAim', label: 'Caddie' },
   ];
   const hints: HudViewModel['hints'] =
-    phase === 'aim' ? aimHints : phase === 'swing' ? [{ action: 'swing', label: kbm ? 'Press at the line' : 'Press at the line' }, { action: 'back', label: 'Cancel' }] : [{ action: 'skip', label: phase === 'flight' ? 'Fast-forward' : 'Continue' }];
+    phase === 'aim'
+      ? aimHints
+      : phase === 'swing'
+        // As the director says it: on a keyboard Esc pauses, so Backspace cancels.
+        ? [{ action: 'swing', label: 'Press at the line' }, { action: 'back', label: 'Cancel', ...(kbm ? { glyph: 'Bksp' } : {}) }]
+        : [{ action: 'skip', label: phase === 'flight' ? 'Hold to hurry' : 'Next' }];
   return {
     units: 'ft',
     phase,

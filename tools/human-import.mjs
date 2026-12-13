@@ -113,6 +113,19 @@ function targetSpecs() {
     }
   }
   for (const h of ['square', 'oval', 'round', 'triangular']) specs[`face/head-${h}`] = [[t(`head/head-${h}`), 1]];
+  // Proportions a photo face needs that the detail targets above cannot reach: eye spacing and eye
+  // height (both eyes together), face width and length, and the mouth's height. Only the photo-face
+  // fit sets these (parts/face-shape.ts).
+  const fit = {
+    'eyes-trans-horiz': [['eyes/l-eye-trans', 'eyes/r-eye-trans'], 'in', 'out'],
+    'eyes-trans-vert': [['eyes/l-eye-trans', 'eyes/r-eye-trans'], 'down', 'up'],
+    'head-scale-horiz': [['head/head-scale-horiz'], 'decr', 'incr'],
+    'head-scale-vert': [['head/head-scale-vert'], 'decr', 'incr'],
+    'mouth-trans-vert': [['mouth/mouth-trans'], 'down', 'up'],
+  };
+  for (const [name, [paths, lo, hi]] of Object.entries(fit)) {
+    for (const [d, end] of [['decr', lo], ['incr', hi]]) specs[`face/${name}-${d}`] = paths.map((p) => [t(`${p}-${end}`), 1]);
+  }
   return specs;
 }
 

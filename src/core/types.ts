@@ -159,6 +159,11 @@ export interface GolferDef {
   bag: string[];
   /** The disc used for putts by default. Must be in the bag. */
   putterId: string;
+  /**
+   * This golfer's own reactions: clip ids from the character module's library by mood, the most
+   * characteristic first. Moods left out use the library's defaults.
+   */
+  reactions?: Partial<Record<ReactionMood, string[]>>;
   /** True for golfers added from photos. */
   custom?: boolean;
   /** Optional head-and-shoulders photo for menus. Without it menus use a rendered portrait. */
@@ -676,9 +681,13 @@ export interface Settings {
   graphics: GraphicsQuality;
   /** 0.5..1 of device pixels. */
   resolutionScale: number;
+  /** Lower the render resolution when frames run long and raise it when there is room. Missing means on. */
+  adaptiveResolution?: boolean;
   masterVolume: number;
   sfxVolume: number;
   ambienceVolume: number;
+  /** 0..1. Zero turns the soundtrack off. Treat a missing value as 0.5 (older saved settings lack it). */
+  musicVolume?: number;
   rumble: boolean;
   cameraShake: boolean;
   showTrail: boolean;
@@ -993,6 +1002,10 @@ export interface HoleView {
   readonly object: Object3D;
   readonly basket: BasketView;
   update(dt: number, camera: PerspectiveCamera, wind: WindState): void;
+  /** Where the flying disc is, so wildlife can react to it. Null when no disc is in the air. */
+  setDisc?(position: Vec3 | null): void;
+  /** Where the golfer stands, so wildlife keeps its distance. Null when nobody is on the hole. */
+  setGolfer?(position: Vec3 | null): void;
   dispose(): void;
 }
 
@@ -1005,7 +1018,14 @@ export interface DiscView {
   dispose(): void;
 }
 
-export type CharacterClip = 'idle' | 'celebrate' | 'fistPump' | 'dejected' | 'shrug' | 'wave';
+/**
+ * The six clips every golfer has, plus any id from the character module's reaction library
+ * (see GolferDef.reactions). An unknown id falls back to a clip of the same mood.
+ */
+export type CharacterClip = 'idle' | 'celebrate' | 'fistPump' | 'dejected' | 'shrug' | 'wave' | (string & {});
+
+/** How a golfer feels about what just happened, from an ace down to a disaster. */
+export type ReactionMood = 'ace' | 'great' | 'good' | 'ok' | 'bad' | 'awful';
 export type ThrowPhase = 'address' | 'backswing' | 'forward';
 
 export interface CharacterView {
@@ -1071,8 +1091,9 @@ export interface FlightFx {
 
 /* ───────────────────────────────── UI ───────────────────────────────── */
 
+/** 'setup' picks the course and rules. 'players' is the lobby where each device joins and picks its golfer. */
 export type ScreenId =
-  | 'none' | 'title' | 'main' | 'setup' | 'settings' | 'controls' | 'loading'
+  | 'none' | 'title' | 'main' | 'setup' | 'players' | 'settings' | 'controls' | 'loading'
   | 'pause' | 'scorecard' | 'holeSummary' | 'results';
 
 export interface HudViewModel {
@@ -1080,7 +1101,8 @@ export interface HudViewModel {
   phase: 'aim' | 'swing' | 'flight' | 'result';
   device: DeviceId;
   hole: { number: number; par: number; lengthM: number; name: string };
-  player: { name: string; color: string; toPar: number; throwNumber: number; forScore: string };
+  /** `deviceLabel` names the device that plays this turn: "Keyboard", "Controller 2". */
+  player: { name: string; color: string; toPar: number; throwNumber: number; forScore: string; deviceLabel?: string };
   lie: { label: string; distanceM: number; elevationM: number; isPutt: boolean };
   /** `rel` is the wind's heading minus the aim heading. 0 is a tailwind. */
   wind: { speed: number; rel: number };
@@ -1090,12 +1112,24 @@ export interface HudViewModel {
   /** Putt make chance 0..1, or null. */
   makeChance: number | null;
   swing: SwingState | null;
+  /**
+   * Where the meter will be over the next moments, on the wall clock, so the HUD can move it
+   * smoothly between frames and through long ones. A null part is not moving. Without this the
+   * HUD draws `swing` as it arrives.
+   */
+  meterTracks?: { power: MeterTrack | null; marker: MeterTrack | null } | null;
   /** Caddie's power tick for the meter, 0..1, or null. */
   powerTarget: number | null;
   flight: { distanceM: number; heightM: number; speed: number } | null;
   standings: Standing[];
-  hints: { action: InputAction; label: string }[];
+  /** `glyph`, when set, is shown instead of the action's own glyph ("RS" or "Drag" for the analog swing). */
+  hints: { action: InputAction; label: string; glyph?: string }[];
   caddieNote: string;
+}
+
+/** A value that moves in straight lines between keys. Times are performance.now() milliseconds. */
+export interface MeterTrack {
+  keys: { atMs: number; value: number }[];
 }
 
 export interface HoleCardViewModel {
@@ -1157,11 +1191,17 @@ export type SfxId =
   | 'chains' | 'cage' | 'pole' | 'band'
   | 'clap' | 'cheer' | 'groan';
 
+/** Which soundtrack plays: the menu theme, or the playlist for a round. */
+export type MusicScene = 'menu' | 'round';
+
 export interface AudioEngine {
   /** Browsers need a user gesture before sound. Safe to call many times. */
   unlock(): void;
-  setVolumes(master: number, sfx: number, ambience: number): void;
-  play(id: SfxId, opts?: { intensity?: number; pan?: number; surface?: SurfaceType }): void;
+  setVolumes(master: number, sfx: number, ambience: number, music?: number): void;
+  /** Start, switch, or (with null) fade out the soundtrack. Tracks stream; nothing loads until asked. */
+  setMusic?(scene: MusicScene | null): void;
+  /** Besides the SfxId set, modules may register and play their own ids (wildlife calls). Unknown ids are silent. */
+  play(id: SfxId | (string & {}), opts?: { intensity?: number; pan?: number; surface?: SurfaceType }): void;
   /** Bed of wind and wildlife for a theme. Null stops it. */
   setAmbience(theme: ThemeId | null, windSpeed: number): void;
   /** The disc's own whir while it flies. Speed 0 stops it. */

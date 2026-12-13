@@ -203,13 +203,13 @@ const MAIN = /* glsl */ `
     c *= 1.0 - 0.2 * clStitch(eS, 0.004, u) * float(panel == 1);
     c *= 1.0 - 0.3 * clAt(v, clNeckY - 0.075 * clH / 1.8, 0.0006) * float(panel == 6);
     c *= 1.0 - 0.2 * clStitch(eH, 0.006, u);
-    // The placket: the overlapping front edge with its stitching, below the open collar.
+    // The placket below the open collar: buttons on the center line, the overlapping front's edge
+    // a finger's width to the wearer's right of them, stitched down on both sides.
     float ax = u;
-    float below = step(v, clVBottom + 0.004);
-    float edge = clAt(ax, 0.0, 0.0007) * below * float(panel == 0);
-    c *= 1.0 - 0.45 * edge;
-    c *= 1.0 - 0.25 * clAt(ax, 0.026, 0.0004) * below * float(panel == 0);
-    h += 0.0006 * (1.0 - smoothstep(0.0, 0.003, abs(ax - 0.013))) * below * float(panel == 0);
+    float below = step(v, clVBottom + 0.004) * float(panel == 0);
+    c *= 1.0 - 0.45 * clAt(ax, 0.016, 0.0007) * below;
+    c *= 1.0 - 0.3 * (clAt(ax, 0.012, 0.0004) + clAt(ax, -0.016, 0.0004)) * below;
+    h += 0.0007 * smoothstep(0.0175, 0.0155, ax) * smoothstep(-0.018, -0.015, ax) * below;
     h += 0.0004 * cuff;
   } else if (kind == 5) {
     float band = clBand(eH, 0.06) + clBand(eS, 0.06) * float(panel == 1);

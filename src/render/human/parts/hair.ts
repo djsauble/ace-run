@@ -28,6 +28,7 @@ import type { HairStyle, Headwear } from '../../../core/types';
 import { loadFittedTexture, type FittedProxy } from '../asset';
 import { fitProxyPositions } from './fit';
 import { createHairDepthMaterial, createHairMaterial, createHairUniforms, setHairCutUniform, type HairCover, type HairUniforms } from './hair-material';
+import { placeEyewear } from './eyewear';
 import { headwearCover } from './headwear-fit';
 import { createHairRig } from './hair-rig';
 import { HAIR_STYLES, type HairArrays, type HairRecipe } from './hair-styles';
@@ -384,12 +385,47 @@ function followWeights(ctx: PartContext, a: HairArrays, follow: (v: number) => n
   }
 }
 
+/**
+ * Glasses hold a fringe up. Hair that would hang in front of a lens (a side-swept bang over one eye)
+ * gathers instead just above the frame's top bar, as it does on a real face once glasses go on;
+ * hair beside the frame, at the temples and cheeks, is left where it falls.
+ */
+function clearEyewear(ctx: PartContext, a: HairArrays): void {
+  const ew = ctx.app.eyewear;
+  if (ew.style === 'none') return;
+  const sun = ew.style === 'sunglasses';
+  const place = placeEyewear(ctx, sun);
+  const s = place.scale;
+  // Lens extents in the frames' canonical space (character/accessories.ts FRAME), the widest style.
+  const halfW = (sun ? 0.0285 : 0.0275) + 0.0025;
+  const top = place.origin.y + (sun ? 0.022 : 0.0195) * s + 0.003;
+  const lensZ = place.origin.z + place.fit.lensZ * s;
+  const cx = place.origin.x, ex = place.eyeX * s;
+  const n = a.pos.length / 3;
+  // Gather from a little above the frame, so strands bunch over the bar rather than fold at it.
+  const y0 = top + 0.012, D = y0 - top;
+  for (let v = 0; v < n; v++) {
+    const x = a.pos[v * 3], y = a.pos[v * 3 + 1], z = a.pos[v * 3 + 2];
+    if (y >= y0) continue;
+    // In front of the face, over either lens (soft at the lens's outer and inner edges).
+    const dx = Math.abs(Math.abs(x - cx) - ex);
+    const over = smooth(halfW * s + 0.006, halfW * s - 0.002, dx);
+    const front = smooth(lensZ + 0.022, lensZ + 0.012, z);
+    const m = over * front;
+    if (m <= 0) continue;
+    // Never below the bar's top, so nothing threads through the frame.
+    const lifted = y0 - D * Math.tanh((y0 - y) / D);
+    a.pos[v * 3 + 1] = y + (lifted - y) * m;
+  }
+}
+
 /** Build one hair mesh from a recipe. Exported for the debug scenes. */
 export function buildHairMesh(ctx: PartContext, recipe: HairRecipe, color: string, cover?: HairCover): HairMesh | null {
   const proxy = ctx.asset.fitted.get(recipe.key);
   if (!proxy) return null;
   let a = fitHair(ctx, proxy, recipe.offsetScale ?? 1);
   if (recipe.edit) a = recipe.edit(ctx, a) ?? a;
+  clearEyewear(ctx, a);
   const n = a.pos.length / 3;
   const braid = recipe.braid ?? 0;
   const sh = shading(ctx, a, recipe.depth ?? 0.012, braid ? 'u' : 'v', braid ? 0.7 : 0.25);

@@ -6,9 +6,12 @@
 import { clamp } from '../core/math';
 import { createRng } from '../core/rng';
 import { defaultSettings } from '../core/storage';
-import type { AudioEngine, SfxId, SurfaceType, ThemeId } from '../core/types';
+import type { AudioEngine, MusicScene, SfxId, SurfaceType, ThemeId } from '../core/types';
+import { publicUrl } from '../core/url';
 import { createBed, type AmbienceBed } from './ambience';
 import { makeNoiseBank, Voice, type NoiseBank } from './dsp';
+import { createMusicPlayer, type MusicPlayer, type MusicStats } from './music';
+import { MUSIC_TRACKS, type MusicTrack } from './playlist';
 import { DEFAULT_INTENSITY, RECIPES, VOICE_CAP } from './sfx';
 
 export interface AudioEngineOptions {
@@ -17,6 +20,10 @@ export interface AudioEngineOptions {
   seed?: number;
   /** Soft safety clip on the master bus. Default true. Off lets a lab see each sound's raw peak. */
   limiter?: boolean;
+  /** Seeds the round shuffle. Default: derived from `seed`. */
+  musicSeed?: number;
+  /** The soundtrack. Default: the built-in playlist. An empty list turns music off. */
+  tracks?: readonly MusicTrack[];
 }
 
 export interface AudioStats {
@@ -32,12 +39,23 @@ export interface AudioStats {
 export interface AudioEngineDebug extends AudioEngine {
   readonly context: BaseAudioContext | null;
   stats(): AudioStats;
+  /** The soundtrack player's state, or null before the first unlock or without a live context. */
+  musicStats(): MusicStats | null;
   /** Schedule ambience events up to this context time. update() does this as time passes. */
   pump(until: number): void;
 }
 
 /** Most effects at once. Past this the oldest is cut. */
 export const MAX_VOICES = 32;
+/**
+ * Music bus gain at a full slider. Tracks arrive normalized to -20 LUFS, so at the default settings
+ * the soundtrack plays near -39 LUFS: level with the forest and links ambience (-39 LUFS at 4 m/s),
+ * and 10 to 14 LU under the chains (momentary -29 LUFS for a soft putt, -25 for a hard hit), all
+ * measured offline through this engine. The chains ring over it; the wind no longer plays alone.
+ */
+export const MUSIC_LEVEL = 0.7;
+/** The music setting older saves lack reads as this. */
+export const DEFAULT_MUSIC_VOLUME = 0.5;
 /** Scheduling lead so a sound never starts in the past. */
 const LEAD = 0.005;
 /** How far ahead ambience events are scheduled. */
@@ -92,14 +110,22 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   let master: GainNode | null = null;
   let sfxBus: GainNode | null = null;
   let ambBus: GainNode | null = null;
+  let musicBus: GainNode | null = null;
+  let player: MusicPlayer | null = null;
   const busNodes: AudioNode[] = [];
   const rng = createRng(opts.seed ?? 0x5eed);
   let serial = 0;
   let warned = false;
 
   const defaults = defaultSettings();
-  const vol = { master: defaults.masterVolume, sfx: defaults.sfxVolume, ambience: defaults.ambienceVolume };
+  const vol = {
+    master: defaults.masterVolume,
+    sfx: defaults.sfxVolume,
+    ambience: defaults.ambienceVolume,
+    music: defaults.musicVolume ?? DEFAULT_MUSIC_VOLUME,
+  };
   let wantAmbience: { theme: ThemeId | null; wind: number } = { theme: null, wind: 0 };
+  let wantMusic: MusicScene | null = null;
 
   const playing: Playing[] = [];
   let flight: Flight | null = null;
@@ -127,9 +153,11 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       master = ctx.createGain();
       sfxBus = ctx.createGain();
       ambBus = ctx.createGain();
+      musicBus = ctx.createGain();
       sfxBus.connect(master);
       ambBus.connect(master);
-      busNodes.push(master, sfxBus, ambBus);
+      musicBus.connect(master);
+      busNodes.push(master, sfxBus, ambBus, musicBus);
       if (opts.limiter ?? true) {
         const shaper = ctx.createWaveShaper();
         shaper.curve = safetyCurve();
@@ -143,13 +171,53 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       master.gain.value = curve(vol.master);
       sfxBus.gain.value = curve(vol.sfx);
       ambBus.gain.value = curve(vol.ambience);
+      musicBus.gain.value = curve(vol.music) * MUSIC_LEVEL;
     } catch {
       ctx = null;
       disabled = true;
       return false;
     }
     applyAmbience();
+    startMusic();
     return true;
+  }
+
+  /* ───────────── Music ───────────── */
+
+  const musicAudible = () => vol.master > 0 && vol.music > 0;
+
+  /** Media elements need a live context in a page; an offline lab renders without music. */
+  function startMusic(): void {
+    const tracks = opts.tracks ?? MUSIC_TRACKS;
+    if (!realtime || !musicBus || tracks.length === 0) return;
+    if (typeof document === 'undefined' || typeof Audio === 'undefined') return;
+    const c = ctx as AudioContext;
+    const bus = musicBus;
+    player = createMusicPlayer(
+      tracks,
+      {
+        now: () => c.currentTime,
+        url: (file) => publicUrl(file),
+        createDeck() {
+          try {
+            const el = new Audio();
+            el.preload = 'none';
+            const gain = c.createGain();
+            gain.gain.value = 0;
+            c.createMediaElementSource(el).connect(gain);
+            gain.connect(bus);
+            return { el, gain: gain.gain };
+          } catch {
+            return null;
+          }
+        },
+      },
+      opts.musicSeed ?? rng.fork('music').int(0x7fffffff),
+    );
+    player.setAudible(musicAudible());
+    player.setHidden(document.visibilityState === 'hidden');
+    document.addEventListener('visibilitychange', () => player?.setHidden(document.visibilityState === 'hidden'));
+    player.setScene(wantMusic);
   }
 
   /* ───────────── Effects ───────────── */
@@ -378,16 +446,26 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
           // Still locked; the next gesture tries again.
         });
       }
+      player?.unlock();
     },
-    setVolumes(m, s, a) {
+    setVolumes(m, s, a, mu) {
       vol.master = Number.isFinite(m) ? clamp(m, 0, 1) : vol.master;
       vol.sfx = Number.isFinite(s) ? clamp(s, 0, 1) : vol.sfx;
       vol.ambience = Number.isFinite(a) ? clamp(a, 0, 1) : vol.ambience;
-      if (!ctx || !master || !sfxBus || !ambBus) return;
+      // Callers that predate music pass three numbers; the music level stays as it was.
+      vol.music = mu !== undefined && Number.isFinite(mu) ? clamp(mu, 0, 1) : vol.music;
+      if (!ctx || !master || !sfxBus || !ambBus || !musicBus) return;
       const now = ctx.currentTime;
       master.gain.setTargetAtTime(curve(vol.master), now, 0.03);
       sfxBus.gain.setTargetAtTime(curve(vol.sfx), now, 0.03);
       ambBus.gain.setTargetAtTime(curve(vol.ambience), now, 0.03);
+      // Slower, so a pause eases the music down rather than stepping it.
+      musicBus.gain.setTargetAtTime(curve(vol.music) * MUSIC_LEVEL, now, 0.12);
+      player?.setAudible(musicAudible());
+    },
+    setMusic(scene) {
+      wantMusic = scene ?? null;
+      player?.setScene(wantMusic);
     },
     play,
     setAmbience(theme, windSpeed) {
@@ -400,6 +478,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       const now = ctx.currentTime;
       sweep(now);
       bed?.schedule(now + LOOKAHEAD);
+      player?.update();
+    },
+    musicStats() {
+      return player?.stats() ?? null;
     },
     pump(until) {
       bed?.schedule(until);

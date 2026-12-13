@@ -34,7 +34,7 @@ function stubbleLayer(code: number, L: number, color: string): SkinLayer {
     name: 'facialHairPaint',
     pars: /* glsl */ `
 uniform vec3 facialHairPaintColor;
-uniform float facialHairPaintL, facialHairPaintDense;
+uniform float facialHairPaintL, facialHairPaintDense, facialHairPaintSoft;
 uniform int facialHairPaintCode;
 uniform vec3 facialHairPaintUv;
 ${BEARD_MASK_GLSL.replace(/fhMask/g, 'facialHairPaintMask')}`,
@@ -45,12 +45,16 @@ ${BEARD_MASK_GLSL.replace(/fhMask/g, 'facialHairPaintMask')}`,
   float L = facialHairPaintL;
   bool dense = facialHairPaintDense > 0.5;
   // Stubble fades out over a wider margin than a beard's edge, broken up so it has no line.
-  float m = dense ? facialHairPaintMask(facialHairPaintCode, L, da.x, da.y, 0.35)
+  // Short growth (a strap, a short goatee) thins out at its edges as real hair does, rather than
+  // stopping at a painted line.
+  float soft = facialHairPaintSoft;
+  float m = dense ? facialHairPaintMask(facialHairPaintCode, L, da.x, da.y, 0.35 + 0.5 * soft)
     : 0.5 * (facialHairPaintMask(facialHairPaintCode, L, da.x, da.y, 0.2) + facialHairPaintMask(facialHairPaintCode, L, da.x, da.y, 1.3));
   if (m <= 0.0) return;
   float g = huNoise(p.rest * 700.0);
   float e = huNoise(p.rest * 220.0);
   if (!dense) m = clamp(m * (0.7 + 0.6 * e) - 0.1 * (1.0 - m), 0.0, 1.0);
+  else if (soft > 0.0) m = clamp(m * (0.75 + 0.5 * e) - 0.15 * (1.0 - m), 0.0, 1.0);
   // Short growth seen through the skin: follicles that fade to their average below a pixel.
   float f = huNoise(p.rest * 2600.0);
   float fw = fwidth(p.rest.x * 2600.0) + fwidth(p.rest.y * 2600.0);
@@ -59,7 +63,7 @@ ${BEARD_MASK_GLSL.replace(/fhMask/g, 'facialHairPaintMask')}`,
   float hl = dot(facialHairPaintColor, vec3(0.2126, 0.7152, 0.0722));
   vec3 shadow = s.color * mix(vec3(0.5, 0.52, 0.58), vec3(0.9, 0.88, 0.82), clamp(hl * 4.0, 0.0, 1.0));
   vec3 c = dense ? mix(s.color * 0.55, facialHairPaintColor, 0.9) * (0.85 + 0.25 * g) : mix(shadow, facialHairPaintColor, 0.25);
-  float a = dense ? m * (0.82 + 0.15 * dots) : m * (0.4 + 0.4 * L) * (0.45 + 0.9 * dots);
+  float a = dense ? m * (0.82 - 0.22 * soft + (0.15 + 0.25 * soft) * dots) : m * (0.4 + 0.4 * L) * (0.45 + 0.9 * dots);
   s.color = mix(s.color, c, clamp(a, 0.0, 1.0));
   s.rough = mix(s.rough, 0.75, m);
   s.skin *= 1.0 - 0.75 * clamp(a, 0.0, 1.0);`,
@@ -67,6 +71,7 @@ ${BEARD_MASK_GLSL.replace(/fhMask/g, 'facialHairPaintMask')}`,
       facialHairPaintColor: { value: new THREE.Color(color) },
       facialHairPaintL: { value: L },
       facialHairPaintDense: { value: code === STYLE_CODE.stubble ? 0 : 1 },
+      facialHairPaintSoft: { value: code !== STYLE_CODE.stubble && code !== STYLE_CODE.longBeard && L < 0.5 ? 1 : 0 },
       facialHairPaintCode: { value: code },
       facialHairPaintUv: { value: new THREE.Vector3(FACE_UV.eyeU, FACE_UV.eyeV, FACE_UV.cm) },
     },
@@ -106,16 +111,17 @@ const SHELL_FRAG = /* glsl */ `
 varying vec2 vFh;
 varying vec2 vFhDa;
 uniform vec3 facialHairColor;
-uniform float facialHairCells, facialHairCurl;
+uniform float facialHairCells, facialHairCurl, facialHairStreak;
 float fhHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 `;
 
-function shellMaterial(color: string, cellsPerCm: number, curl: number): THREE.MeshStandardMaterial {
+function shellMaterial(color: string, cellsPerCm: number, curl: number, streak: number): THREE.MeshStandardMaterial {
   const uniforms = {
     facialHairColor: { value: new THREE.Color(color) },
     facialHairUv: { value: new THREE.Vector3(FACE_UV.eyeU, FACE_UV.eyeV, FACE_UV.cm) },
     facialHairCells: { value: cellsPerCm },
     facialHairCurl: { value: curl },
+    facialHairStreak: { value: streak },
   };
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, side: THREE.DoubleSide, alphaToCoverage: true, envMapIntensity: 0.4 });
   mat.onBeforeCompile = (shader) => {
@@ -140,8 +146,9 @@ material.specularColorBlended *= 0.25;`)
   } else {
   // Strands lean down the face as they grow, and curl a little.
   vec2 g = vFhDa * facialHairCells;
-  // Below the jaw a long beard falls: its strands are streaks, not the stubs of a face.
-  g.x *= mix(1.0, 0.22, smoothstep(10.0, 12.5, vFhDa.x));
+  // Short growth lies down the face in fine streaks, not round stubs; below the jaw a long beard
+  // falls, its strands longer streaks still.
+  g.x *= facialHairStreak * mix(1.0, 0.22, smoothstep(10.0, 12.5, vFhDa.x));
   g.x -= h * h * 2.2;
   g += facialHairCurl * h * vec2(sin(g.x * 1.7 + g.y * 0.9), cos(g.y * 1.3 - g.x * 0.7)) * 0.6;
   vec2 cell = floor(g), f = fract(g);
@@ -161,7 +168,7 @@ material.specularColorBlended *= 0.25;`)
   }
 }`);
   };
-  mat.customProgramCacheKey = () => 'human-beard-shell-v1';
+  mat.customProgramCacheKey = () => 'human-beard-shell-v2';
   return mat;
 }
 
@@ -247,7 +254,11 @@ export function buildFacialHair(ctx: PartContext): PartResult {
   }
   const geo = skinnedGeometry(ctx, { position: P, normal: Nn, uv: U, index: I, bones: B, weights: W });
   geo.setAttribute('aFh', new THREE.BufferAttribute(F, 2));
-  const mat = shellMaterial(fh.color, code === STYLE_CODE.longBeard ? 5 : 6.5, code === STYLE_CODE.longBeard ? 0.5 : 0.3);
+  // Short growth is finer and streaked: a few millimeters of hair is many thin strands, and coarse
+  // round cells seen along a jaw read as a dotted patch rather than hair.
+  const long = code === STYLE_CODE.longBeard;
+  const cells = long ? 5 : 6.5 + 6 * (1 - L);
+  const mat = shellMaterial(fh.color, cells, long ? 0.5 : 0.3, long ? 1 : 0.4 + 0.5 * L);
   const mesh = createSkinnedMesh(ctx, geo, mat, { name: 'facialHair', castShadow: false });
   return {
     objects: [mesh],

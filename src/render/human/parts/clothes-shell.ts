@@ -12,7 +12,7 @@
 import type { BottomStyle, TopStyle } from '../../../core/types';
 import { DrapeTable, makeAxis, toCyl, type Axis, type Cyl } from './clothes-drape';
 import { PANEL } from './clothes-material';
-import { addVertex, adjacency, blendWeights, boundaryLoops, clip, computeNormals, emptySurf, surfCount, surfFromBody, type Surf } from './clothes-mesh';
+import { addVertex, adjacency, blendWeights, clip, computeNormals, emptySurf, surfCount, surfFromBody, type Surf } from './clothes-mesh';
 import type { PartContext } from './types';
 
 /** Channels every garment surface carries. */
@@ -160,7 +160,7 @@ export function necklineY(style: TopStyle | 'under' | 'underV', b: ClothBody, x:
     case 'buttonUp':
       return y0 + 0.008 * H - 0.012 * H * front * front + 0.006 * H * back - vee(0.04, 0.085) * 1.04;
     case 'underV':
-      return y0 + 0.004 * H - 0.016 * H * front * front + 0.004 * H * back - vee(0.035, 0.07);
+      return y0 + 0.004 * H - 0.016 * H * front * front + 0.004 * H * back - vee(0.03, 0.045);
     case 'under':
       return y0 + 0.004 * H - 0.02 * H * front * front + 0.004 * H * back;
     default:
@@ -758,4 +758,3 @@ export function locate(s: Surf, u: number, v: number): SurfPoint | null {
   return bestD < 0.02 ? best : null;
 }
 
-export { boundaryLoops };

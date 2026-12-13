@@ -2,7 +2,9 @@
  * Menus, HUD, and every screen (DESIGN §14). Plain DOM and CSS.
  *
  * The director calls `update(dt)` every frame after `input.update`. Menus read `input.any()`, so
- * any device drives them; the mouse works through ordinary DOM events on the same items.
+ * any device drives them; the mouse works through ordinary DOM events on the same items. The one
+ * exception is Players, the lobby, which reads each device on its own so a press moves only the
+ * slot that device joined.
  */
 import '../styles/ui.css';
 import { createEmitter } from '../core/events';
@@ -10,17 +12,20 @@ import { saveJSON } from '../core/storage';
 import type {
   DeviceState, InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UI, UiDeps, UiEvents,
 } from '../core/types';
+import type { LobbyState } from './lobbyModel';
 import type { Screen, UiCtx } from './ctx';
 import { h } from './dom';
 import { activeGlyphKind, hintRow, type GlyphKind } from './glyphs';
 import { createHud } from './hud';
 import { controlsScreen, loadingScreen, mainScreen, pauseScreen, settingsScreen, titleScreen } from './menus';
 import { createCallouts, createHoleCard } from './overlays';
+import { playersScreen } from './players';
 import { holeSummaryScreen, resultsScreen, scorecardScreen } from './scores';
 import { setupScreen } from './setup';
 
 export { CALLOUT_TEXT } from './format';
 export { toRoundConfig, validateRoundConfig, defaultSetup, type SetupState } from './setupModel';
+export { deviceName, type LobbyState } from './lobbyModel';
 
 /** Settings live under this storage key. The UI saves them whenever they change. */
 export const SETTINGS_KEY = 'settings';
@@ -35,14 +40,35 @@ export function debugSetupState(ui: UI): unknown {
   return SETUP.get(ui)?.();
 }
 
+/** The lobby, for tests and debug scenes: read it, or change it and redraw. */
+export function debugLobby(ui: UI): { state(): LobbyState; apply(fn: (s: LobbyState) => void): void } | null {
+  return LOBBY.get(ui) ?? null;
+}
+
 /** Drop every callout now. The contract has no slot for it; the director clears between turns and holes. */
 export function clearCallouts(ui: UI): void {
   CLEAR.get(ui)?.();
 }
 
+/**
+ * Which side of the frame the golfer stands on. While swinging, the meter takes the bottom corner
+ * on the other side, so the whole motion shows. The contract has no slot for it.
+ */
+export function setHudGolferSide(ui: UI, side: 'left' | 'right'): void {
+  SIDE.get(ui)?.(side);
+}
+
+/** True once after the HUD's Next hint was clicked. The contract has no slot for it. */
+export function takeHudNext(ui: UI): boolean {
+  return NEXT.get(ui)?.() ?? false;
+}
+
 const STATS = new WeakMap<UI, (s: PlayerStats[] | null) => void>();
 const SETUP = new WeakMap<UI, () => unknown>();
+const LOBBY = new WeakMap<UI, { state(): LobbyState; apply(fn: (s: LobbyState) => void): void }>();
 const CLEAR = new WeakMap<UI, () => void>();
+const SIDE = new WeakMap<UI, (side: 'left' | 'right') => void>();
+const NEXT = new WeakMap<UI, () => boolean>();
 
 const ANY_ACTIONS: InputAction[] = ['confirm', 'back', 'pause', 'swing', 'skip', 'menuUp', 'menuDown', 'menuLeft', 'menuRight', 'tabPrev', 'tabNext'];
 /** A pointer press this recent owns the confirm, so a click never acts twice. */
@@ -107,10 +133,12 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
   };
 
   const setup = setupScreen(ctx);
+  const players = playersScreen(ctx, () => setup.state());
   const list: Screen[] = [
     titleScreen(ctx),
     mainScreen(ctx, { play: () => setup.openFor('play'), practice: () => setup.openFor('practice') }),
     setup,
+    players,
     settingsScreen(ctx),
     controlsScreen(ctx),
     loading,
@@ -209,6 +237,12 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
     const anyKey = titleAnyKey;
     titleAnyKey = false;
     if (!scr) return;
+    if (scr === players) {
+      // Every device at once, even while the keyboard types a name.
+      if (skipOnce) skipOnce = false;
+      else players.drive(dt);
+      return;
+    }
     if (scr.editing?.()) return;
     if (skipOnce) {
       // Pause opened by Esc must not read that same Esc as Resume.
@@ -277,6 +311,9 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
     if (current === 'results') screens.get('results')?.enter('results');
   });
   SETUP.set(api, () => setup.state());
+  LOBBY.set(api, { state: () => players.state(), apply: (fn) => players.debugApply(fn) });
   CLEAR.set(api, () => callouts.clear());
+  SIDE.set(api, (side) => hud.setGolferSide(side));
+  NEXT.set(api, () => hud.takeNext());
   return api;
 }

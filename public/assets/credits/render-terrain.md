@@ -19,3 +19,6 @@ Written by tools/fetch-assets.mjs from assets/manifests/render-terrain.json.
 | Red Laterite Soil Stones | https://polyhaven.com/a/red_laterite_soil_stones | CC0 1.0 | `ground/desert_red_albedo.jpg`, `ground/desert_red_normal.jpg`, `ground/desert_red_rough.jpg`, `ground/desert_red_disp.jpg` |
 | Gravelly Sand | https://polyhaven.com/a/gravelly_sand | CC0 1.0 | `ground/desert_wash_albedo.jpg`, `ground/desert_wash_normal.jpg`, `ground/desert_wash_rough.jpg`, `ground/desert_wash_disp.jpg` |
 | Rock Face | https://polyhaven.com/a/rock_face | CC0 1.0 | `ground/rock_red_albedo.jpg`, `ground/rock_red_normal.jpg`, `ground/rock_red_rough.jpg`, `ground/rock_red_disp.jpg` |
+| Rock Boulder Cracked | https://polyhaven.com/a/rock_boulder_cracked | CC0 1.0 | `ground/slickrock_albedo.jpg`, `ground/slickrock_normal.jpg`, `ground/slickrock_rough.jpg`, `ground/slickrock_disp.jpg` |
+| Rocky Trail 02 | https://polyhaven.com/a/rocky_trail_02 | CC0 1.0 | `ground/desert_scree_albedo.jpg`, `ground/desert_scree_normal.jpg`, `ground/desert_scree_rough.jpg`, `ground/desert_scree_disp.jpg` |
+| Sand 03 | https://polyhaven.com/a/sand_03 | CC0 1.0 | `ground/beach_sand_albedo.jpg`, `ground/beach_sand_normal.jpg`, `ground/beach_sand_rough.jpg`, `ground/beach_sand_disp.jpg` |

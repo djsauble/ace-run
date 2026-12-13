@@ -1,20 +1,11 @@
-/** Reaction clips: idle, celebrate, fist pump, dejected, shrug, wave. Times are seconds. */
+/**
+ * Clips: the six built in (idle, celebrate, fist pump, dejected, shrug, wave) and every id in the
+ * reaction library (reactions.ts, reactions-clips.ts), built on first use. Times are seconds.
+ */
 import type { CharacterClip } from '../../core/types';
+import { at } from './clips-base';
 import { Motion, type Key } from './motion';
-
-const STAND = {
-  fr: [0.13, -0.12, -8, 0, 0] as [number, number, number, number, number],
-  fl: [-0.13, -0.12, 8, 0, 0] as [number, number, number, number, number],
-};
-const ARMS_DOWN: Partial<Key> = {
-  rp: [0.235, 0.9, 0.02], ra: [0.08, -1, 0.06], rn: [-1, 0, 0.2], re: [0.3, 0, 1], rg: 'relax',
-  lp: [-0.235, 0.9, 0.02], la: [-0.08, -1, 0.06], ln: [1, 0, 0.2], le: [-0.3, 0, 1], lg: 'relax',
-};
-const REST: Key = {
-  u: 0, ...STAND, ...ARMS_DOWN,
-  pelvis: [0, -0.014, 0.005], hips: [0, 0, 0], chest: [0, 1, 0], look: [0, 4, 0], rc: [0, 0], lc: [0, 0],
-};
-const at = (u: number, k: Partial<Key> = {}): Key => ({ ...REST, ...k, u });
+import { buildReaction } from './reactions-clips';
 
 const idle = new Motion([
   at(0),
@@ -87,4 +78,31 @@ const shrug = new Motion([
   at(1.6),
 ]);
 
-export const CLIPS: Record<CharacterClip, Motion> = { idle, celebrate, fistPump, dejected, shrug, wave };
+const BUILT_IN: Record<string, Motion> = { idle, celebrate, fistPump, dejected, shrug, wave };
+const built = new Map<string, Motion>();
+const warned = new Set<string>();
+
+/** A clip by id: built in, a library clip, or a library clip with modifiers. An unknown id stands idle rather than break a round. */
+export function clipMotion(id: string): Motion {
+  const b = BUILT_IN[id];
+  if (b) return b;
+  let m = built.get(id);
+  if (!m) {
+    m = buildReaction(id) ?? undefined;
+    if (!m) {
+      if (!warned.has(id)) {
+        warned.add(id);
+        console.warn(`unknown clip "${id}"; standing idle`);
+      }
+      return idle;
+    }
+    built.set(id, m);
+  }
+  return m;
+}
+
+/** Every clip by id. Library ids are built the first time they are asked for. */
+export const CLIPS: Record<CharacterClip, Motion> = new Proxy(BUILT_IN, {
+  get: (_t, k) => (typeof k === 'string' ? clipMotion(k) : undefined),
+  has: (_t, k) => typeof k === 'string' && (k in BUILT_IN || buildReaction(k) !== null),
+});

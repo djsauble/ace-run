@@ -110,10 +110,18 @@ function gripVec(g: Grip): number[] {
   return out;
 }
 
+/**
+ * Runs after the keys are evaluated, with the time already wrapped for loops. Keys are the same for
+ * every golfer; this is where a motion reaches for something only the golfer's rig knows, such as
+ * where this golfer's hat brim is.
+ */
+export type MotionPost = (spec: PoseSpec, u: number, scale: number, solver: PoseSolver) => void;
+
 export interface MotionOptions {
   loop?: boolean;
   /** How the disc sits in the right hand while this motion drives it by the disc. */
   socket?: SocketKind;
+  post?: MotionPost;
 }
 
 export class Motion {
@@ -123,12 +131,14 @@ export class Motion {
   readonly loop: boolean;
   readonly socket: SocketKind;
   readonly discDriven: boolean;
+  readonly post: MotionPost | null;
   constructor(keys: Key[], opts: MotionOptions = {}) {
     const sorted = [...keys].sort((a, b) => a.u - b.u);
     this.start = sorted[0].u;
     this.end = sorted[sorted.length - 1].u;
     this.loop = opts.loop ?? false;
     this.socket = opts.socket ?? 'bh';
+    this.post = opts.post ?? null;
     const channels = new Set<Channel>();
     for (const k of sorted) for (const c of Object.keys(k)) if (c !== 'u') channels.add(c as Channel);
     for (const c of channels) {
@@ -247,6 +257,8 @@ export function evalMotion(m: Motion, u: number, scale: number, solver: PoseSolv
   spec.clavR[0] = s[0]; spec.clavR[1] = s[1];
   s = sample(m, 'lc', u);
   spec.clavL[0] = s[0]; spec.clavL[1] = s[1];
+  spec.lookFix = 0;
+  if (m.post) m.post(spec, u, scale, solver);
   return spec;
 }
 
@@ -315,6 +327,7 @@ export function blendSpec(a: PoseSpec, b: PoseSpec, w: number, out: PoseSpec): P
     out.clavL[i] = a.clavL[i] + (b.clavL[i] - a.clavL[i]) * w;
     out.clavR[i] = a.clavR[i] + (b.clavR[i] - a.clavR[i]) * w;
   }
+  out.lookFix = a.lookFix + (b.lookFix - a.lookFix) * w;
   return out;
 }
 

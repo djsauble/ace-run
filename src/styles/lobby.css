@@ -1,0 +1,588 @@
+/*
+ * Players, the lobby (DESIGN §14). One column per open slot. Each slot draws its own cursor with
+ * the house focus ring, since every player has their own focus at once.
+ * Lit (a device has something held) inverts the slot's head to paper and says so in words.
+ * Ready fills the slot's foot with paper and a check. The all-ready line is lime with ink text.
+ */
+
+.lobby__lead {
+  margin-top: 4px;
+  font-size: 17px;
+  color: var(--paper-dim);
+}
+
+.lobby {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+/* One or two slots would stretch thin across a wide screen; keep them a readable width. */
+.lobby--one {
+  grid-template-columns: minmax(0, 420px);
+  justify-content: center;
+}
+
+.lobby--two {
+  grid-template-columns: repeat(2, minmax(0, 420px));
+  justify-content: center;
+}
+
+.slot {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  border: var(--rule) solid var(--ink-soft);
+  border-top: 8px solid var(--pc);
+  background: var(--ink);
+  overflow: hidden;
+}
+
+.slot.is-free {
+  border-style: dashed;
+  border-top-style: solid;
+}
+
+.slot__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -12px;
+  padding: 6px 12px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+.slot__num {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  background: var(--pc);
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.slot__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 22px;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot.is-free .slot__title,
+.slot.is-dropped .slot__title {
+  color: var(--paper-dim);
+  font-style: italic;
+}
+
+.slot__lit {
+  display: none;
+  flex: none;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Lit: someone is holding this slot's device. Paper on ink is the loudest thing on the screen. */
+.slot.is-lit {
+  border-color: var(--paper);
+  border-top-color: var(--pc);
+}
+
+.slot.is-lit .slot__head {
+  background: var(--paper);
+  color: var(--ink);
+  border-bottom-color: var(--paper);
+}
+
+.slot.is-lit .slot__lit {
+  display: inline;
+}
+
+.slot__device {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  min-width: 0;
+}
+
+.slot__icon {
+  flex: none;
+  display: inline-flex;
+}
+
+.slot__devtext {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Free and dropped ── */
+
+.slot__free {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  padding: 10px 0;
+}
+
+.slot__prompt {
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.slot__sub {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.slot__glyphs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slot__glyphs .glyph {
+  height: 38px;
+  min-width: 38px;
+  font-size: 18px;
+}
+
+.slot__glyphs .glyph--face {
+  width: 38px;
+}
+
+.slot__or {
+  font-size: 16px;
+  font-style: italic;
+  color: var(--paper-dim);
+}
+
+.slot__share {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ink-soft);
+}
+
+.slot__glyphs--small .glyph {
+  height: 30px;
+  min-width: 30px;
+  font-size: 16px;
+}
+
+.slot__glyphs--small .glyph--face {
+  width: 30px;
+}
+
+.slot__join {
+  font-size: 18px;
+  min-height: 40px;
+  padding: 6px 20px;
+}
+
+/* ── Joined ── */
+
+.slot__pick {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Nothing squeezes: a line that will not fit is hidden on purpose below, never crushed to a sliver. */
+.slot > *,
+.slot__pick > * {
+  flex-shrink: 0;
+}
+
+.slot > .slot__pick,
+.slot > .slot__free {
+  flex-shrink: 1;
+}
+
+/* The golfer card is the first row: left and right flip it. */
+.slot__card {
+  display: grid;
+  grid-template-columns: 18px auto minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px;
+}
+
+.slot__portrait {
+  width: 72px;
+  height: 96px;
+}
+
+.slot__portrait .golfer__mono {
+  font-size: 32px;
+}
+
+.slot__step {
+  font-size: 28px;
+  line-height: 1;
+  text-align: center;
+  color: var(--paper-dim);
+}
+
+.slot__id {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slot__name {
+  font-size: 21px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.slot__name .tag {
+  margin-left: 6px;
+  vertical-align: 3px;
+}
+
+.slot__nick {
+  font-size: 16px;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot__pos {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.slot__meta {
+  font-size: 16px;
+  color: var(--paper-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot__attrs .attr {
+  grid-template-columns: 5.4em minmax(0, 1fr) 1.6em;
+  gap: 6px;
+}
+
+.slot__attrs .attr__track {
+  height: 12px;
+}
+
+/* Closed: the options in one line, and the glyph that opens them. */
+.slot__more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 2px 4px;
+  border-top: 1px solid var(--ink-soft);
+  border-bottom: 1px solid var(--ink-soft);
+  font-size: 16px;
+}
+
+.slot__moretext {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot__moreglyph {
+  flex: none;
+  display: inline-flex;
+}
+
+.slot__opts {
+  display: none;
+  flex-direction: column;
+}
+
+.slot.is-open .slot__opts {
+  display: flex;
+}
+
+.slot.is-open .slot__attrs,
+.slot.is-open .slot__more,
+.slot.is-open .slot__meta {
+  display: none;
+}
+
+.slot__opt {
+  grid-template-columns: 5.4em minmax(0, 1fr);
+  padding: 2px 4px;
+}
+
+.slot__opt .row__step {
+  width: 22px;
+}
+
+.slot__opt .row__value {
+  font-size: 18px;
+}
+
+.slot__input {
+  font-size: 18px;
+}
+
+/* Each player's own cursor: the house focus ring, one per slot. */
+.slot .is-cursor {
+  outline: var(--focus) solid var(--lime);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.slot .is-cursor .row__value,
+.slot .is-cursor .row__step,
+.slot .slot__card.is-cursor .slot__step {
+  color: var(--lime);
+}
+
+/* A ready slot is locked until Back: its arrows go. */
+.slot.is-ready .slot__step,
+.slot.is-ready .row__step {
+  visibility: hidden;
+}
+
+.slot__foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slot__ready {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  border: var(--rule) solid var(--paper);
+  font-size: 20px;
+}
+
+.slot.is-ready .slot__ready {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.slot__check {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.slot__hints {
+  gap: 6px 12px;
+  min-height: 30px;
+}
+
+.slot__hints .hint {
+  white-space: normal;
+}
+
+/* The mouse acts as the keyboard: only a keyboard slot (or an open one) takes clicks. */
+.slot [data-act] {
+  cursor: default;
+}
+
+.slot.is-kbm [data-act] {
+  cursor: pointer;
+}
+
+/* ── Footer ── */
+
+.lobby__go {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  min-width: 0;
+}
+
+.lobby__status {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-size: 18px;
+  padding: 6px 12px;
+}
+
+.lobby__status.is-ready {
+  background: var(--lime);
+  color: var(--ink);
+  font-weight: 700;
+  text-align: center;
+}
+
+.lobby__btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.lobby__btn.is-off {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ── Window sizes ── */
+
+@media (max-width: 1150px) {
+  .lobby {
+    gap: 10px;
+  }
+
+  .slot {
+    padding: 0 8px 10px;
+  }
+
+  .slot__head {
+    margin: 0 -8px;
+    padding: 6px 8px;
+  }
+
+  .slot__card {
+    grid-template-columns: 14px auto minmax(0, 1fr) 14px;
+    gap: 6px;
+  }
+
+  .slot__portrait {
+    width: 60px;
+    height: 80px;
+  }
+
+  .slot__name {
+    font-size: 19px;
+  }
+
+  .slot__title {
+    font-size: 20px;
+  }
+
+  .lobby__status {
+    font-size: 16px;
+  }
+
+  /* Wide enough for "Forehand ★" on one line. */
+  .slot__attrs .attr {
+    grid-template-columns: 5.7em minmax(0, 1fr) 1.6em;
+  }
+
+  .slot__opt {
+    grid-template-columns: 4.4em minmax(0, 1fr);
+    padding: 2px 2px;
+  }
+
+  .slot__opt .row__label {
+    font-size: 16px;
+  }
+
+  .slot__opt .row__step {
+    width: 16px;
+  }
+
+  .slot__opt .row__value {
+    font-size: 17px;
+  }
+
+  /* Room for "3-click · Amateur · Pro tee" beside its glyph in a quarter of a small window. */
+  .slot__more {
+    gap: 4px;
+    padding: 2px 0;
+  }
+
+  .slot__moreglyph .glyph--pad {
+    min-width: 0;
+    padding: 0 5px;
+  }
+
+  .slot__moretext {
+    word-spacing: -2px;
+  }
+}
+
+@media (max-height: 800px) {
+  .slot__meta {
+    display: none;
+  }
+
+  .slot__attrs {
+    gap: 1px;
+  }
+
+  .slot__attrs .attr {
+    line-height: 1.2;
+  }
+
+  .slot__attrs .attr__track {
+    height: 11px;
+  }
+}
+
+@media (max-height: 680px) {
+  /* No room for a second line, but the lead says how to find your slot: it sits beside the title. */
+  .screen--players .screen__head {
+    display: flex;
+    align-items: baseline;
+    gap: 20px;
+  }
+
+  .lobby__lead {
+    margin-top: 0;
+    font-size: 16px;
+  }
+
+  .slot {
+    gap: 6px;
+  }
+
+  .slot__pick {
+    gap: 6px;
+  }
+
+  .slot__attrs {
+    gap: 1px;
+  }
+
+  .slot__attrs .attr__track {
+    height: 10px;
+  }
+
+  .slot__opt {
+    min-height: 34px;
+  }
+
+  .slot__ready {
+    min-height: 38px;
+  }
+}

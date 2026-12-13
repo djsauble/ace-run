@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { COURSES } from '../../courses';
 import { GOLFERS } from '../../data';
 import type { CourseDef } from '../../core/types';
+import { PLAYER_COLORS } from '../../core/constants';
+import type { PlayerConfig } from '../../core/types';
 import {
-  assignDevices, cycle, defaultSetup, holeNumbers, holesOptions, normalize, sanitizeSetup, toRoundConfig,
-  validateRoundConfig,
+  cycle, defaultSetup, holeNumbers, holesOptions, normalize, sanitizeSetup, toRoundConfig, validateRoundConfig,
 } from '../setupModel';
+
+function player(i: number, over: Partial<PlayerConfig> = {}): PlayerConfig {
+  return {
+    name: `P${i + 1}`, golferId: GOLFERS[i % GOLFERS.length].id, device: i === 0 ? 'kbm' : (`pad${i - 1}` as PlayerConfig['device']),
+    swing: 'threeClick', difficulty: 'amateur', tee: 'pro', color: PLAYER_COLORS[i], ...over,
+  };
+}
 
 /** An eighteen-hole course built from the first real one, so nine-hole options can be tested now. */
 function eighteen(): CourseDef {
@@ -15,9 +23,9 @@ function eighteen(): CourseDef {
 }
 
 describe('setup model', () => {
-  it('defaults make a valid round in one press', () => {
-    const s = defaultSetup(COURSES, GOLFERS);
-    const cfg = toRoundConfig(s, COURSES, 42);
+  it('defaults make a valid round with one player', () => {
+    const s = defaultSetup(COURSES);
+    const cfg = toRoundConfig(s, COURSES, [player(0)], 42);
     expect(validateRoundConfig(cfg, COURSES, GOLFERS)).toEqual([]);
     expect(cfg.players).toHaveLength(1);
     expect(cfg.holes).toEqual(COURSES[0].holes.map((h) => h.number));
@@ -28,13 +36,11 @@ describe('setup model', () => {
     expect(cfg.seed).toBe(42);
   });
 
-  it('gives each player a name, color, and different golfer by default', () => {
-    const s = defaultSetup(COURSES, GOLFERS);
-    s.playerCount = 4;
-    const cfg = toRoundConfig(s, COURSES, 1);
-    expect(cfg.players.map((p) => p.name)).toEqual(['Player 1', 'Player 2', 'Player 3', 'Player 4']);
-    expect(new Set(cfg.players.map((p) => p.color)).size).toBe(4);
-    expect(new Set(cfg.players.map((p) => p.golferId)).size).toBe(4);
+  it('carries the lobby players through in order, as copies', () => {
+    const list = [0, 1, 2, 3].map((i) => player(i));
+    const cfg = toRoundConfig(defaultSetup(COURSES), COURSES, list, 1);
+    expect(cfg.players).toEqual(list);
+    expect(cfg.players[0]).not.toBe(list[0]);
     expect(validateRoundConfig(cfg, COURSES, GOLFERS)).toEqual([]);
   });
 
@@ -42,7 +48,7 @@ describe('setup model', () => {
     const c = eighteen();
     expect(holesOptions(18)).toEqual(['all', 'front', 'back', 'custom']);
     expect(holesOptions(3)).toEqual(['all', 'custom']);
-    const s = defaultSetup([c], GOLFERS);
+    const s = defaultSetup([c]);
     s.holes = 'front';
     expect(holeNumbers(s, c)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     s.holes = 'back';
@@ -53,15 +59,8 @@ describe('setup model', () => {
     expect(holeNumbers(s, c)).toEqual([4, 5, 6]);
   });
 
-  it('keeps modes and counts consistent', () => {
-    const s = defaultSetup(COURSES, GOLFERS);
-    s.playerCount = 3;
-    s.mode = 'practice';
-    normalize(s, COURSES);
-    expect(s.playerCount).toBe(1);
-    s.mode = 'match';
-    normalize(s, COURSES);
-    expect(s.playerCount).toBe(2);
+  it('keeps holes consistent with the course', () => {
+    const s = defaultSetup(COURSES);
     s.holes = 'front';
     normalize(s, COURSES);
     // The placeholder courses are short; front nine falls back to all.
@@ -80,39 +79,29 @@ describe('setup model', () => {
       mode: 'bogus',
       wind: 'hurricane',
       gimmeM: 77,
+      // An older save also held players; Setup leaves them for the lobby.
       playerCount: 9,
       players: [{ name: 'A very long name that will not fit', golferId: 'nobody', device: 'pad9', swing: 'x', difficulty: 'god', tee: 'back' }],
     };
-    const s = sanitizeSetup(raw, COURSES, GOLFERS);
+    const s = sanitizeSetup(raw, COURSES);
     expect(s.courseId).toBe(COURSES[0].id);
     expect(s.mode).toBe('stroke');
     expect(s.wind).toBe('course');
     expect(s.gimmeM).toBe(3);
-    expect(s.playerCount).toBe(4);
-    expect(s.players[0].name.length).toBeLessThanOrEqual(16);
-    expect(GOLFERS.some((g) => g.id === s.players[0].golferId)).toBe(true);
-    expect(validateRoundConfig(toRoundConfig(s, COURSES, 3), COURSES, GOLFERS)).toEqual([]);
-    expect(sanitizeSetup(null, COURSES, GOLFERS)).toEqual(defaultSetup(COURSES, GOLFERS));
-  });
-
-  it('gives player one the active device and the rest free ones', () => {
-    const s = defaultSetup(COURSES, GOLFERS);
-    assignDevices(s, 'pad0', ['kbm', 'pad0']);
-    expect(s.players[0].device).toBe('pad0');
-    expect(s.players[1].device).toBe('kbm');
-    expect(s.players[2].device).toBe('pad1');
-    s.players[1].device = 'pad3';
-    s.players[1].deviceChosen = true;
-    assignDevices(s, 'kbm', ['kbm']);
-    expect(s.players[0].device).toBe('kbm');
-    expect(s.players[1].device).toBe('pad3');
+    expect(Object.keys(s).sort()).toEqual(Object.keys(defaultSetup(COURSES)).sort());
+    expect(validateRoundConfig(toRoundConfig(s, COURSES, [player(0)], 3), COURSES, GOLFERS)).toEqual([]);
+    expect(sanitizeSetup(null, COURSES)).toEqual(defaultSetup(COURSES));
   });
 
   it('catches bad configs', () => {
-    const cfg = toRoundConfig(defaultSetup(COURSES, GOLFERS), COURSES, 1);
+    const cfg = toRoundConfig(defaultSetup(COURSES), COURSES, [player(0)], 1);
     expect(validateRoundConfig({ ...cfg, holes: [] }, COURSES, GOLFERS)).not.toEqual([]);
     expect(validateRoundConfig({ ...cfg, mode: 'match' }, COURSES, GOLFERS)).not.toEqual([]);
     expect(validateRoundConfig({ ...cfg, players: [{ ...cfg.players[0], golferId: 'x' }] }, COURSES, GOLFERS)).not.toEqual([]);
+    // Match play is two; the HUD and scorecard tell players apart by name.
+    const three = [0, 1, 2].map((i) => player(i));
+    expect(validateRoundConfig({ ...cfg, mode: 'match', players: three }, COURSES, GOLFERS)).toContain('match play is two players');
+    expect(validateRoundConfig({ ...cfg, players: [player(0, { name: 'Bo' }), player(1, { name: 'bo' })] }, COURSES, GOLFERS)).toContain('two players share a name');
   });
 
   it('cycles with wrap', () => {

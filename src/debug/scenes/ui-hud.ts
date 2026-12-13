@@ -1,12 +1,13 @@
 /**
  * The HUD over sky and grass blocks, to judge contrast.
  *   /?scene=ui-hud&phase=aim|swing|flight|result&players=2&device=kbm|pad0&putt=1&swing=backswing|forward|over|done
- * Extras: &callouts=1 stacks callouts, &card=1 shows the hole card, &live=1 runs a looping swing.
+ * Extras: &callouts=1 stacks callouts, &card=1 shows the hole card, &live=1 runs a looping swing,
+ * &label=0 drops the player chip's device line.
  * window.__hud.mutationsOnRepeat() feeds the same model again and counts DOM mutations (should be 0).
  */
 import type { DebugScene, DeviceId, HudViewModel, SwingState } from '../../core/types';
 import { makeTestWorld } from '../../testing/worlds';
-import { createUI } from '../../ui';
+import { createUI, deviceName } from '../../ui';
 import { debugInput, loadCourseModule, mockDeps, mockHud, type HudPhase } from '../../ui/debugSupport';
 
 const scene: DebugScene = async ({ canvas, root, params, ready }) => {
@@ -25,6 +26,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   ui.show('none');
   ui.hud.setVisible(true);
   const vm = mockHud(phase, players, device, putt, swingStage);
+  vm.player.deviceLabel = params.get('label') === '0' ? '' : deviceName(device);
   ui.hud.update(vm);
 
   const world = makeTestWorld({

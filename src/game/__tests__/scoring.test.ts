@@ -44,6 +44,23 @@ describe('forScore', () => {
     expect(forScore(8, 3)).toBe('for an 8');
     expect(forScore(11, 5)).toBe('for an 11');
   });
+
+  it('keeps a tee shot to its number unless an ace is on', () => {
+    const near = { distanceM: 150, reachM: 160 };
+    const far = { distanceM: 210, reachM: 160 };
+    expect(forScore(1, 3, far)).toBe('for an ace');
+    expect(forScore(1, 4, near)).toBe('for an ace');
+    expect(forScore(1, 4, far)).toBe('');
+    expect(forScore(1, 4)).toBe('');
+    expect(forScore(1, 5, near)).toBe('');
+  });
+
+  it('says nothing from beyond reach', () => {
+    expect(forScore(2, 5, { distanceM: 200, reachM: 150 })).toBe('');
+    expect(forScore(2, 5, { distanceM: 120, reachM: 150 })).toBe('for albatross');
+    expect(forScore(4, 4, { distanceM: 300, reachM: 150 })).toBe('');
+    expect(forScore(4, 4, { distanceM: 30, reachM: 150 })).toBe('for par');
+  });
 });
 
 describe('defaultRoundConfig', () => {

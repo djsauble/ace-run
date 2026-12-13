@@ -32,15 +32,13 @@ interface LayerSpec {
   fade: [number, number];
   blades: number;
   segments: number;
-  /** Share of the tier's blade budget. */
-  share: number;
   width: number;
   spread: number;
 }
 
 const LAYERS: LayerSpec[] = [
-  { tile: 16, fade: [0.55, 0.95], blades: 9, segments: 3, share: 0.72, width: 0.008, spread: 0.07 },
-  { tile: 56, fade: [0.3, 0.92], blades: 9, segments: 2, share: 0.28, width: 0.013, spread: 0.14 },
+  { tile: 16, fade: [0.55, 0.95], blades: 9, segments: 3, width: 0.008, spread: 0.07 },
+  { tile: 56, fade: [0.3, 0.92], blades: 9, segments: 2, width: 0.013, spread: 0.14 },
 ];
 
 const BLADE_SLOTS: Slot[] = ['fairway', 'green', 'rough', 'off', 'offAlt'];
@@ -62,6 +60,9 @@ uniform vec4 uGreen;
 uniform vec4 uLook;
 uniform vec4 uTile;      // tile, fade start, fade end, blade width
 uniform vec4 uWind;      // dir x, dir z, strength, time
+uniform vec4 uWindG;     // the ground's wind: dir x, dir z, strength 0..1, time
+uniform vec4 uClump;     // a, b, lo, hi: density *= a + b * smoothstep( lo, hi, n )
+uniform vec2 uTuft;      // extra width for tall blades, wind waves on (1) or off (0)
 uniform float uBladeH[ 5 ];
 uniform float uBladeD[ 5 ];
 uniform vec3 uBladeBase[ 5 ];
@@ -142,8 +143,8 @@ vec3 aceGrassPos;
 	dens *= 1.0 - smoothstep( 0.3, 0.7, bare );
 	dens *= 1.0 - 0.5 * sA.b;
 	// Clumps: density and height swell and fade over a meter or so.
-	float clump = smoothstep( 0.25, 0.75, nzF.a * 0.7 + nzF.b * 0.3 );
-	dens *= 0.45 + 0.75 * clump;
+	float clump = smoothstep( uClump.z, uClump.w, nzF.a * 0.7 + nzF.b * 0.3 );
+	dens *= uClump.x + uClump.y * clump;
 	// Thin out by a hash, so density is a fraction of the blades that stand.
 	float keep = step( fract( aBlade.w * 7.13 + aTuft.w * 3.71 ), dens );
 	float var = 0.45 + 0.9 * fract( aBlade.w * 13.7 + aTuft.w );
@@ -156,7 +157,7 @@ vec3 aceGrassPos;
 	vec2 face = vec2( cos( yaw ), sin( yaw ) );
 	vec2 across;
 	// Wider blades far away stay above a pixel and thin out the shimmer.
-	float wdt = uTile.w * ( 1.0 + dist * 0.06 ) * ( 0.7 + 0.6 * fract( aBlade.w * 5.3 ) );
+	float wdt = uTile.w * ( 1.0 + dist * 0.06 ) * ( 0.7 + 0.6 * fract( aBlade.w * 5.3 ) ) * ( 1.0 + uTuft.x * smoothstep( 0.15, 0.6, hgt ) );
 	// Tall blades droop more than short ones.
 	float lean = ( 0.12 + 0.45 * fract( aBlade.w * 3.1 ) ) * ( 1.0 + 1.6 * smoothstep( 0.15, 0.5, hgt ) );
 	// Lean away from the tuft's middle, like a real clump.
@@ -165,6 +166,11 @@ vec3 aceGrassPos;
 	across = vec2( - face.y, face.x );
 	float gust = 0.6 + 0.4 * sin( uWind.w * 1.7 + dot( bp, vec2( 0.31, 0.27 ) ) ) * sin( uWind.w * 0.63 + dot( bp, vec2( -0.05, 0.11 ) ) );
 	float sway = uWind.z * gust + 0.08 * sin( uWind.w * 2.3 + aBlade.w * 6.28 );
+	// The ground's rolling gust bands: blades lay over as a band passes, in step with the ground.
+	if ( uTuft.y > 0.5 ) {
+		float ph = dot( bp, uWindG.xy ) * 0.11 - uWindG.w * ( 0.6 + 0.9 * uWindG.z ) + ( nzM.g - 0.5 ) * 9.0 + ( nzF.a - 0.5 ) * 2.5;
+		sway += smoothstep( 0.15, 1.0, sin( ph ) ) * ( 0.3 + 0.7 * uWindG.z ) * 0.35;
+	}
 	vec2 bend = face * lean * t * t + uWind.xy * sway * t * t;
 	float bl = length( bend );
 	if ( bl > 0.85 ) bend *= 0.85 / bl;
@@ -290,6 +296,9 @@ export function createGrass(inp: GrassInputs): GrassView {
     uBladeD: { value: BLADE_SLOTS.map((s) => blade(s).density) },
     uBladeBase: { value: BLADE_SLOTS.map((s) => new Vector3(...blade(s).base)) },
     uBladeTip: { value: BLADE_SLOTS.map((s) => new Vector3(...blade(s).tip)) },
+    uWindG: inp.shared.uWindG,
+    uClump: { value: new Vector4(...look.clump) },
+    uTuft: { value: { x: look.tuftWidth, y: world.theme === 'links' ? 1 : 0 } },
   };
 
   const meshes: Mesh[] = [];
@@ -334,7 +343,7 @@ export function createGrass(inp: GrassInputs): GrassView {
   const counts = LAYERS.map(() => -1);
   const setBudget = (blades: number) => {
     LAYERS.forEach((spec, li) => {
-      const tufts = Math.max(0, Math.floor((blades * spec.share) / spec.blades));
+      const tufts = Math.max(0, Math.floor((blades * look.grassShare[li]) / spec.blades));
       if (tufts === counts[li]) return;
       counts[li] = tufts;
       // A fresh geometry, so the old instance buffer leaves the GPU with it.

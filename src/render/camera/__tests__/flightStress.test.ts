@@ -55,4 +55,5 @@ it('flight camera across 72 throws on real holes', () => {
   expect(worstOff).toBeLessThan(0.03);
   expect(minClear).toBeGreaterThan(0.5);
   expect(trunkViol).toBe(0);
-});
+  // Eighteen hole worlds and 72 throws: about 4 s alone, over 100 s on a machine shared with heavy jobs.
+}, 300000);

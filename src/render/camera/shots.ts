@@ -7,7 +7,7 @@ import { degToRad, dirToHeading, headingToDir } from '../../core/math';
 import type { CameraShot, HoleWorld, Vec3 } from '../../core/types';
 import { smootherstep } from './blend';
 import { CAM } from './config';
-import { surfaceY } from './constrain';
+import { leafSightClear, surfaceY } from './constrain';
 import { discAt, flightPlan, sampleAt, type FlightPlan } from './flightPlan';
 import { railPoint, type HolePlan } from './holePlan';
 
@@ -110,7 +110,7 @@ export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
     pitch = degToRad(CAM.aim.pitch) + Math.atan2(rise, dist) * CAM.aim.terrainFollow;
     pitch = Math.min(degToRad(CAM.aim.pitchMax), Math.max(degToRad(CAM.aim.pitchMin), pitch));
     // Looking down a steep drop must not lift the golfer's head above the middle of the frame.
-    const headBelow = Math.atan2(out.pos.y - (a.lie.y + CAM.aim.headY), C.back);
+    const headBelow = Math.atan2(out.pos.y - (a.lie.y + CAM.aim.headY), C.back - CAM.aim.stanceBack);
     pitch = Math.max(pitch, -headBelow + degToRad(CAM.aim.headMarginDeg));
     dist += C.back;
   }
@@ -124,22 +124,47 @@ export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
   return out;
 }
 
-/** High over the landing, looking down the aim line. */
+/**
+ * High over the landing, looking down the aim line. A short throw gets a lower, nearer view. When
+ * leaves hide the landing from up there, as from a lie in the woods, the view comes down and in
+ * until the landing shows, under the crowns if it must.
+ */
 export function targetPose(st: ShotState, shot: Extract<CameraShot, { kind: 'target' }>, out: Pose): Pose {
   const T = CAM.target;
   const dir = headingToDir(shot.heading, p3);
   const L = shot.landing;
   const g = groundAt(st.world, L.x, L.z, L.y);
-  out.pos.set(L.x - dir.x * T.back, g + T.up, L.z - dir.z * T.back);
-  const ax = L.x + dir.x * T.ahead;
-  const az = L.z + dir.z * T.ahead;
+  const span = Math.hypot(L.x - shot.lie.x, L.z - shot.lie.z);
+  const k = Math.min(1, Math.max(T.minScale, span / T.fullAt));
+  out.subject!.set(L.x, g + 0.5, L.z);
+  let up = T.up * k;
+  targetSpot(st, L, dir, g, up, T.back * k, out.pos);
+  const world = st.world;
+  if (world && !leafSightClear(world, out.pos, out.subject!)) {
+    for (const [u, b] of T.under) {
+      if (u >= up) continue;
+      targetSpot(st, L, dir, g, u, b, out.pos);
+      if (leafSightClear(world, out.pos, out.subject!)) break;
+    }
+    up = Math.min(up, out.pos.y - g);
+  }
+  // A low view looks along the ground: aim a little past the landing, not at the far fairway.
+  const ahead = T.ahead * k * Math.min(1, up / (T.up * k));
+  const ax = L.x + dir.x * ahead;
+  const az = L.z + dir.z * ahead;
   out.look.set(ax, groundAt(st.world, ax, az, L.y), az);
   out.fov = T.fov;
   out.heading = shot.heading;
   // The landing is the subject, so the camera slides down the sight line out of any crowns.
   out.hasSubject = true;
-  out.subject!.set(L.x, g + 0.5, L.z);
   return out;
+}
+
+/** The target camera `back` meters short of the landing along `dir`, `up` over the higher ground. */
+function targetSpot(st: ShotState, L: Vec3, dir: Vec3, g: number, up: number, back: number, out: Vector3): Vector3 {
+  const x = L.x - dir.x * back;
+  const z = L.z - dir.z * back;
+  return out.set(x, Math.max(g, groundAt(st.world, x, z, g)) + up, z);
 }
 
 /** Straight down, the whole hole in frame, play running up the screen. */
@@ -216,7 +241,11 @@ export function holdPose(shot: Extract<CameraShot, { kind: 'hold' }>, out: Pose)
   const d = headingToDir(shot.heading, p3);
   const t = shot.target;
   out.pos.set(t.x - d.x * shot.distance, t.y + shot.height, t.z - d.z * shot.distance);
-  out.look.set(t.x, t.y, t.z);
+  // Look a little over the spot, so it sits low in the frame with the way on to the basket above it.
+  const down = Math.atan2(shot.height, Math.max(0.1, shot.distance));
+  const pitch = Math.max(-1.3, Math.min(1.2, -down + degToRad(CAM.hold.subjectBelowDeg)));
+  forward(shot.heading, pitch, v1);
+  out.look.copy(out.pos).addScaledVector(v1, Math.hypot(shot.distance, shot.height));
   out.fov = CAM.hold.fov;
   out.heading = shot.heading;
   out.hasSubject = true;

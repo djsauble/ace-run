@@ -8,7 +8,7 @@ import { buildHoleWorld, drawHoleMap } from '../course';
 import { COURSES, courseById } from '../courses';
 import { DISCS, GOLFERS } from '../data';
 import { createInput } from '../input';
-import { createAudio } from '../audio';
+import { createAudio, musicLevel } from '../audio';
 import { createUI, SETTINGS_KEY } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, RoundOptions } from './api';
 import { createPortraitSource } from './portraits';
@@ -69,7 +69,9 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
   const settings = loadSettings();
   const input = createInput(window);
   const audio = createAudio();
-  audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume);
+  audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume, musicLevel(settings));
+  // The menu theme from the title on. Nothing loads until the first press unlocks sound.
+  audio.setMusic?.('menu');
 
   let rendererP: Promise<GameRenderer> | null = null;
   let rendererCreated = false;
@@ -170,6 +172,7 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
     }
     ui.hud.setVisible(false);
     ui.holeCard(null);
+    audio.setMusic?.('menu');
     if (ui.current() !== 'main') ui.show('main');
   }
 
@@ -194,7 +197,7 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
   ui.on('settingsChanged', (next) => {
     Object.assign(settings, next);
     saveJSON(SETTINGS_KEY, settings);
-    audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume);
+    audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume, musicLevel(settings, !!director?.paused));
     try {
       director?.applySettings();
     } catch (err) {

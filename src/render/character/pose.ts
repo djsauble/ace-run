@@ -71,6 +71,13 @@ export interface PoseSpec {
   /** Extra clavicle elevation and protraction (deg). */
   clavR: [number, number];
   clavL: [number, number];
+  /**
+   * How far the head follows `look` as documented (yaw, then down, then roll), 0..1. At 0 (every
+   * throw and the six built-in clips) the head takes the target it always has: down is dropped and yaw
+   * counts twice, because eulerQ below writes into the scratch quaternion it also works in. Fixing
+   * that for all would move every throw's head, so reactions opt in, easing in and out of it.
+   */
+  lookFix: number;
 }
 
 export function emptySpec(): PoseSpec {
@@ -90,6 +97,7 @@ export function emptySpec(): PoseSpec {
     gripL: new Float32Array(GRIPS.length),
     clavR: [0, 0],
     clavL: [0, 0],
+    lookFix: 0,
   };
 }
 
@@ -101,6 +109,7 @@ const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THRE
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3();
 const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4();
 const IDQ = new THREE.Quaternion();
+const _look = new THREE.Quaternion();
 
 /** Yaw (about Y), then forward pitch, then right roll, all deg. */
 export function eulerQ(yaw: number, pitch: number, roll: number, out: THREE.Quaternion): THREE.Quaternion {
@@ -305,7 +314,9 @@ export class PoseSolver {
     R[s2].copy(R[pel]).multiply(_q1.slerpQuaternions(IDQ, _q4, 0.64));
     R[s3].copy(R[pel]).multiply(_q4);
     fk(s1); fk(s2); fk(s3);
+    if (spec.lookFix > 0) eulerQ(spec.look.x, spec.look.y, spec.look.z, _look);
     eulerQ(spec.look.x, spec.look.y, spec.look.z, _q2);
+    if (spec.lookFix > 0) _q2.slerp(_look, Math.min(1, spec.lookFix));
     _q3.copy(R[s3]).invert().multiply(_q2);
     const ang = 2 * Math.acos(Math.min(1, Math.abs(_q3.w)));
     if (ang > 85 * DEG) _q3.slerpQuaternions(IDQ, _q3, (85 * DEG) / ang);

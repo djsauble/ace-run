@@ -1,7 +1,7 @@
 /**
  * Every top and bottom on the MakeHuman body, as real garments (src/render/human/parts/clothes.ts).
- * Columns are outfits on one body; rows are views. `?body=masc` (default) or `fem` picks the body
- * (a designed masculine or feminine golfer, or `&golfer=<id>`). `&set=tops` (default): tee, polo,
+ * Columns are outfits; rows are views. `?body=masc` (default), `fem`, or `both` (the masculine
+ * body's rows over the feminine body's) picks the body, or `&golfer=<id>`. `&set=tops` (default): tee, polo,
  * longSleeve, buttonUp (plaid over a tee), hoodie, hoodie with the hood up, tank, jersey, plus a
  * striped button-up. `&set=bottoms`: shorts, pants, joggers under a tee and a hoodie.
  * `&view=front,side,back` (default all three), `&pose=idle` (default) or `bind` or a clip, `&t=`.
@@ -56,8 +56,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const studio = createHumanStudio(canvas);
   const r = studio.renderer;
   const asset = await loadHumanAsset();
-  const bodyId = params.get('golfer') ?? (params.get('body') === 'fem' ? 'june' : 'bo');
-  const base = golferById(bodyId);
+  // `body=both` stacks the masculine body's rows over the feminine body's.
+  const bodyParam = params.get('body') ?? 'masc';
+  const baseIds = params.get('golfer') ? [params.get('golfer')!] : bodyParam === 'both' ? ['bo', 'june'] : [bodyParam === 'fem' ? 'june' : 'bo'];
   const own = params.get('set') === 'own';
   const set = params.get('set') === 'bottoms' ? BOTTOMS : TOPS;
   const only = params.get('only')?.split(',').map(Number);
@@ -66,19 +67,24 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const outfits: Outfit[] = own ? ownDefs.map((d) => ({ label: d.id })) : only ? only.map((i) => set[i]) : set;
   const pose = params.get('pose') ?? 'idle';
   const t = Number(params.get('t') ?? '0.4');
-  const views: HumanView[] = outfits.map((o, i) => {
-    const v = createHumanView(asset, own ? ownDefs[i] : dress(base, o, i));
-    if (pose === 'bind') v.setBindPose();
-    else v.setClipPose(pose as CharacterClip, t);
-    v.object.position.x = i * 3;
-    studio.scene.add(v.object);
-    return v;
+  const groups = (own ? ['own'] : baseIds).map((id, gi) => {
+    const base = own ? ownDefs[0] : golferById(id);
+    const views: HumanView[] = outfits.map((o, i) => {
+      const v = createHumanView(asset, own ? ownDefs[i] : dress(base, o, i));
+      if (pose === 'bind') v.setBindPose();
+      else v.setClipPose(pose as CharacterClip, t);
+      v.object.position.set(i * 3, 0, gi * 4);
+      studio.scene.add(v.object);
+      return v;
+    });
+    return { base, views };
   });
+  const all = groups.flatMap((g) => g.views);
   // Inspection: `&nobody=1` hides the body, `&nomesh=1` the garments, `&show=top+collar` all but
   // the named garment meshes, `&wire=1` draws garments as wireframes.
   const CLOTH = new Set(['top', 'bottom', 'collar', 'buttons', 'undershirt', 'pocket', 'hood', 'cords']);
   const show = params.get('show')?.split('+');
-  for (const v of views) {
+  for (const v of all) {
     v.object.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
@@ -88,29 +94,32 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
       if (params.get('wire') === '1') (m.material as THREE.MeshStandardMaterial).wireframe = true;
     });
   }
-  const rows = (params.get('view') ?? 'front,side,back').split(',');
+  const views1 = (params.get('view') ?? 'front,side,back').split(',');
+  const rows = groups.flatMap((g) => views1.map((view) => ({ g, view })));
   const frame = params.get('frame') ?? 'full';
   const W = r.domElement.width, Hpx = r.domElement.height;
-  const rowH = Math.floor(Hpx / rows.length), colW = Math.floor(W / views.length);
-  const Hm = base.appearance.heightM;
-  const span = frame === 'upper' ? 0.75 : frame === 'legs' ? 1.05 : frame === 'feet' ? 0.42 : frame === 'neck' ? 0.36 : frame === 'chest' ? 0.45 : frame === 'hips' ? 0.55 : frame === 'seat' ? 0.22 : Hm * 1.08;
-  const cy = frame === 'upper' ? Hm * 0.8 : frame === 'legs' ? 0.5 : frame === 'feet' ? 0.16 : frame === 'neck' ? Hm * 0.84 : frame === 'chest' ? Hm * 0.71 : frame === 'hips' ? Hm * 0.53 : frame === 'seat' ? Hm * 0.5 : Hm * 0.52;
+  const rowH = Math.floor(Hpx / rows.length), colW = Math.floor(W / outfits.length);
   const cam = new THREE.PerspectiveCamera(10, colW / rowH, 0.1, 200);
-  const dist = (span / 2) / Math.tan((cam.fov * Math.PI) / 360);
+  const frameOf = (Hm: number) => {
+    const span = frame === 'upper' ? 0.75 : frame === 'legs' ? 1.05 : frame === 'feet' ? 0.42 : frame === 'neck' ? 0.36 : frame === 'chest' ? 0.45 : frame === 'hips' ? 0.55 : frame === 'seat' ? 0.22 : Hm * 1.08;
+    const cy = frame === 'upper' ? Hm * 0.8 : frame === 'legs' ? 0.5 : frame === 'feet' ? 0.16 : frame === 'neck' ? Hm * 0.84 : frame === 'chest' ? Hm * 0.71 : frame === 'hips' ? Hm * 0.53 : frame === 'seat' ? Hm * 0.5 : Hm * 0.52;
+    return { cy, dist: (span / 2) / Math.tan((cam.fov * Math.PI) / 360) };
+  };
   studio.floor.visible = frame !== 'upper';
   const draw = () => {
     r.setScissorTest(true);
     r.autoClear = false;
     r.setClearColor('#C9CCC8');
     r.clear();
-    rows.forEach((row, k) => {
+    rows.forEach(({ g, view }, k) => {
       const y = Hpx - (k + 1) * rowH;
-      views.forEach((v, i) => {
+      g.views.forEach((v, i) => {
         r.setViewport(i * colW, y, colW, rowH);
         r.setScissor(i * colW, y, colW, rowH);
         r.clearDepth();
-        for (const o of views) o.object.visible = o === v;
-        const az = row === 'side' ? Math.PI / 2 : row === 'back' ? Math.PI : row === 'three' ? Math.PI / 5 : 0;
+        for (const o of all) o.object.visible = o === v;
+        const { cy, dist } = frameOf(v.def.appearance.heightM);
+        const az = view === 'side' ? Math.PI / 2 : view === 'back' ? Math.PI : view === 'three' ? Math.PI / 5 : 0;
         const p = v.object.position;
         cam.position.set(p.x + Math.sin(az) * dist, cy + 0.05, p.z - Math.cos(az) * dist);
         cam.lookAt(p.x, cy, p.z);
@@ -131,10 +140,11 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     labels.appendChild(d);
   }
   root.appendChild(labels);
-  const tris = views.map((v) => v.triangles());
-  humanCaption(root, `Clothes on ${base.name}'s body (${base.appearance.chest > 0.4 ? 'feminine' : 'masculine'}), pose ${pose}. Triangles ${Math.min(...tris)}..${Math.max(...tris)}.`, 'bl');
+  const tris = all.map((v) => v.triangles());
+  const who = own ? 'each golfer in their own outfit' : groups.map((g) => `${g.base.name}'s body (${g.base.appearance.chest > 0.4 ? 'feminine' : 'masculine'})`).join(' over ');
+  humanCaption(root, `Clothes on ${who}; rows ${views1.join(', ')}; pose ${pose}. Triangles ${Math.min(...tris)}..${Math.max(...tris)}.`, 'bl');
   (window as unknown as { __clothes: unknown }).__clothes = clothesDebug;
-  await Promise.all(views.map((v) => v.ready));
+  await Promise.all(all.map((v) => v.ready));
   requestAnimationFrame(() => requestAnimationFrame(ready));
 };
 

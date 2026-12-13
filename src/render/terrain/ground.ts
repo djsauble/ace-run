@@ -14,10 +14,11 @@ import {
   type IUniform,
 } from 'three';
 import type { HoleWorld, Vec2 } from '../../core/types';
-import { SLOT_COUNT, SLOTS, THEME_GROUND, SETS, type SetId } from './layers';
+import { SLOT_COUNT, SLOTS, THEME_GROUND, SETS, skirtRings, type SetId } from './layers';
 import {
   GROUND_AO,
   GROUND_DEBUG,
+  GROUND_FOG,
   GROUND_FRAGMENT_MAIN,
   GROUND_FRAGMENT_PARS,
   GROUND_NORMAL,
@@ -28,8 +29,6 @@ import {
 } from './groundShader';
 import type { SplatData } from './splat';
 
-/** Skirt rings, meters past the bounds. The fog curtain is opaque well before the last one. */
-const SKIRT_RINGS = [0, 1, 2, 3, 4.5, 6.5, 9, 12, 16, 21, 27, 35, 45, 58, 75, 97, 125, 160, 205, 260, 330, 420, 530, 670, 850];
 const CORNER_STEPS = 12;
 
 export interface SeaInfo {
@@ -150,6 +149,8 @@ export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: 
   for (let r = rows - 2; r > 0; r--) samples.push({ c: 0, r, dx: -1, dz: 0 });
   fan(0, 0, (3 * Math.PI) / 2, 2 * Math.PI);
 
+  // Rings in meters past the bounds. The fog curtain is opaque well before the last one.
+  const SKIRT_RINGS = skirtRings(world.theme);
   const P = samples.length;
   const R = SKIRT_RINGS.length;
   const pos = new Float32Array(P * R * 3);
@@ -224,6 +225,7 @@ export interface GroundMaterialInputs {
   detail: DataArrayTexture;
   noise: DataTexture;
   slotLayer: number[];
+  rockSideLayer: number;
   sea: SeaInfo | null;
 }
 
@@ -252,6 +254,7 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     tGroundNoise: { value: inp.noise },
     tSplatA: { value: splat.splatA },
     tSplatB: { value: splat.splatB },
+    tSplatC: { value: splat.splatC },
     uGrid: { value: { x: g.originX, y: g.originZ, z: 1 / (g.cols * g.cell), w: 1 / (g.rows * g.cell) } },
     uGridCell: { value: { x: g.cell, y: 0.5 * g.cell } },
     uBounds: { value: { x: world.bounds.minX, y: world.bounds.minZ, z: world.bounds.maxX, w: world.bounds.maxZ } },
@@ -264,14 +267,23 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     uTeeHalf: { value: { x: world.tees.pro.width / 2, y: world.tees.pro.length / 2 } },
     uGreen: { value: { x: world.basket.x, y: world.basket.z, z: world.greenRadius, w: 1 } },
     uLook: { value: { x: world.theme === 'forest' ? 0.85 : world.theme === 'desert' ? 0.35 : 0, y: inp.sea?.level ?? -1e4, z: inp.sea ? 1 : 0, w: 0 } },
+    uSlotTurf: { value: SLOTS.map((s) => look.turf[s]) },
+    uHueLush: { value: new Vector3(...look.hue.lush) },
+    uHueDry: { value: new Vector3(...look.hue.dry) },
+    uRockSide: { value: inp.rockSideLayer },
+    // Wind over the ground (dir x, dir z, strength 0..1, time), for wind-combed tall grass.
+    uWindG: { value: new Vector4(1, 0, 0.3, 0) },
+    uFogScale: { value: look.fogScale },
+    uGrassOn: { value: 1 },
   };
   if (uniforms.uSlotLayer.value.length !== SLOT_COUNT) throw new Error('slot table mismatch');
 
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
   material.name = 'ace-ground';
   let detail: 'low' | 'full' = 'full';
+  const themeDefine: Record<string, string> = world.theme === 'links' ? { ACE_LINKS: '' } : world.theme === 'desert' ? { ACE_DESERT: '' } : {};
   const applyDefines = () => {
-    material.defines = detail === 'full' ? { ACE_ANTITILE: '', ACE_TRIPLANAR: '' } : { ACE_TRIPLANAR: '' };
+    material.defines = detail === 'full' ? { ACE_ANTITILE: '', ACE_TRIPLANAR: '', ...themeDefine } : { ACE_TRIPLANAR: '', ...themeDefine };
     material.needsUpdate = true;
   };
   applyDefines();
@@ -288,8 +300,9 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
       .replace('#include <normal_fragment_maps>', GROUND_NORMAL)
       .replace('#include <aomap_fragment>', GROUND_AO)
       .replace('#include <opaque_fragment>', GROUND_DEBUG);
+    if (look.fogScale !== 1) shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', GROUND_FOG);
   };
-  material.customProgramCacheKey = () => `ace-ground-${detail}`;
+  material.customProgramCacheKey = () => `ace-ground-${world.theme}-${detail}`;
   return {
     material,
     uniforms,

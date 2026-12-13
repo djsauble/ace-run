@@ -4,6 +4,7 @@
  * HUD, and sound. One stage at a time; every scripted beat can be cut short with a press.
  */
 import type { PerspectiveCamera } from 'three';
+import { musicLevel } from '../audio';
 import { throwTiming } from '../core/constants';
 import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAngle } from '../core/math';
 import { hashSeed } from '../core/rng';
@@ -17,10 +18,12 @@ import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
 import { createRound } from '../game';
 import { createSwingController } from '../input';
 import { computeRelease, createWindField, defaultSetup, predictFlight, simulateThrow } from '../physics';
+import { ReactionChooser, reactionMood } from '../render/character/reactions';
 import { asAceRenderer, isAceRenderer } from '../render/renderer';
 import { meshHeightAt } from '../render/terrain/splat';
-import { clearCallouts, setPlayerStats } from '../ui';
+import { clearCallouts, deviceName, setHudGolferSide, setPlayerStats, takeHudNext } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
+import { SwingGuard, heldNext, pressedNext, swingBusy } from './round/advance';
 import { playBot, type BotTurn } from './round/bots';
 import {
   adviseShot, loadAi, puttAdvice, putterFor, sortedBag, swingContextFor, warmCaddieFor, type Advice,
@@ -31,9 +34,11 @@ import {
 import { clearHoldHeading } from './round/holdView';
 import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
 import { PreviewClient } from './round/preview';
+import { REACTION_PACE, reactionHold } from './round/reactionShot';
 import { SwingReplay } from './round/replay';
 import { RoundScene } from './round/scene';
 import { HINTS, announceLine, outcomeBeat } from './round/voice';
+import { steadyWind, throwWind } from './round/wind';
 
 export type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
 
@@ -65,8 +70,12 @@ const AIM = {
 
 /** A new turn whose lie is farther than this from the camera cuts instead of blending (m). */
 const CUT_BEYOND_M = 30;
+/** The turn-start buzz: brief, and lighter than a chain hit. */
+const TURN_RUMBLE = { strength: 0.45, ms: 120 };
 /** An outcome hold this far round the disc from the camera cuts instead of blending. */
 const HOLD_CUT_RAD = degToRad(100);
+/** Strokes already taken by a player who starts from a distance (testing aid): the next throw is the second. */
+const START_STROKES = 1;
 
 const STYLES: ThrowStyle[] = ['backhand', 'forehand', 'tomahawk', 'thumber'];
 const SHOTS: ShotType[] = ['drive', 'approach', 'roller', 'putt'];
@@ -143,6 +152,7 @@ class RoundDirector implements Director {
   private previewFloor = 0;
   private announced = false;
   private lastSeat = -1;
+  private readonly swingGuard = new SwingGuard();
   private armedShot: ShotType | null = null;
   private armedPower = -1;
 
@@ -162,6 +172,11 @@ class RoundDirector implements Director {
   private flightEnd = 0;
   private eventIdx = 0;
   private lastOutcome: ThrowOutcome | null = null;
+  /** Each golfer's own reactions, never the same one twice running. */
+  private readonly reactions = new ReactionChooser();
+  /** After a make, the reaction waiting for the cut from the chains to the golfer; and when that cut came (stage time, -1 before). */
+  private reactionClip: string | null = null;
+  private reactionAt = -1;
   private outcomeLie: LieInfo | null = null;
   private summaryDone = false;
   private nextLoading = false;
@@ -244,18 +259,26 @@ class RoundDirector implements Director {
     if (!this.isActive || this.isPaused) return;
     this.isPaused = true;
     this.deps.audio.setFlight(0, 0);
+    // Softer, not silent: the soundtrack carries on under the pause menu.
+    const s = this.deps.settings;
+    this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s, true));
   }
 
   resume(): void {
     if (!this.isPaused) return;
     this.isPaused = false;
+    const s = this.deps.settings;
+    this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s));
     // Any seat whose pad is back is live again.
     for (const s of this.seats) s.connected = this.deps.input.device(s.cfg.device).connected;
+    // The press that chose Resume (A, Enter) is read again this frame: it must not swing or move on.
+    if (this.stage === 'aim') this.swingGuard.arm();
+    if (this.stage === 'outcome') this.stageT = 0;
   }
 
   applySettings(): void {
     const s = this.deps.settings;
-    this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume);
+    this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s, this.isPaused));
     if (!this.scene) return;
     this.scene.gr.setQuality(s.graphics, s.resolutionScale);
     this.scene.camera.setSettings(s);
@@ -368,9 +391,11 @@ class RoundDirector implements Director {
       if (this.startDistanceM > 0) {
         engine.state.players.forEach((p, i) => {
           p.lie = lieAtDistance(world, this.startDistanceM, this.seats[i].golfer);
+          // A start from a distance is a later throw: the tee shot was one stroke, so holing out is no ace.
+          p.holeStrokes = START_STROKES;
         });
       }
-      audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume);
+      audio.setVolumes(settings.masterVolume, settings.sfxVolume, settings.ambienceVolume, musicLevel(settings));
       audio.setAmbience(engine.course.theme, engine.windState().speed);
       this.refreshStandings();
       ui.setLoading(1, 'On the tee.');
@@ -416,6 +441,11 @@ class RoundDirector implements Director {
       audio.setAmbience(null, 0);
       ui.hud.setVisible(false);
       ui.holeCard(null);
+    }
+    // Quitting from the pause menu: the menus get the music back at full level.
+    if (this.isPaused) {
+      const s = this.deps.settings;
+      audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s));
     }
     this.isActive = false;
     this.isPaused = false;
@@ -465,6 +495,8 @@ class RoundDirector implements Director {
     clearCallouts(this.deps.ui);
     this.previews?.setHole(e.course.id, world.number);
     this.deps.audio.setAmbience(e.course.theme, e.windState().speed);
+    // The round playlist takes over at the first hole's intro; later holes leave it playing.
+    this.deps.audio.setMusic?.('round');
     e.startHole();
     this.prepareTurn();
     const { ui, settings } = this.deps;
@@ -498,7 +530,7 @@ class RoundDirector implements Director {
     this.scene!.camera.set(this.shotFlyover);
     // Ask for the first preview behind the flyover; it is drawn when aim begins.
     this.updatePreview();
-    const skipped = anyPress(this.deps.input.any());
+    const skipped = pressedNext(this.deps.input.any());
     if (p >= 1 || skipped) {
       this.deps.ui.holeCard(null);
       this.enterAim();
@@ -542,6 +574,7 @@ class RoundDirector implements Director {
     this.announced = false;
     this.bot = null;
     this.swingState = null;
+    this.swingGuard.arm();
 
     scene.showOnlyGolfer(seat.golfer.id);
     scene.setResting(seat.index, null);
@@ -592,12 +625,15 @@ class RoundDirector implements Director {
     };
   }
 
-  /** The hole's wind as this difficulty feels it. RoundEngine.wind() is unscaled. */
+  /**
+   * The hole's steady wind as this difficulty feels it, for the caddie, previews, and the HUD.
+   * Gusts are off: a player can read the wind but not the next gust. Throws fly their own gusts (see launch).
+   */
   private windFor(d: DifficultyDef): WindField {
     let w = this.windFields.get(d.id);
     if (!w) {
       const e = this.engine!;
-      w = createWindField(e.windState(), e.world(), this.windSeed(), d.windScale);
+      w = createWindField(steadyWind(e.windState()), e.world(), this.windSeed(), d.windScale);
       this.windFields.set(d.id, w);
     }
     return w;
@@ -633,7 +669,10 @@ class RoundDirector implements Director {
       if (this.handDisc && this.handDisc !== dv) this.handDisc.setVisible(false);
       this.handDisc = dv;
       dv.setVisible(true);
-      scene.camera.setAimSide(aimSide(seat.golfer, setup.style, setup.shot));
+      const side = aimSide(seat.golfer, setup.style, setup.shot);
+      scene.camera.setAimSide(side);
+      // The camera stands on the far side of the line from the golfer, so they show on the other half.
+      setHudGolferSide(this.deps.ui, side > 0 ? 'left' : 'right');
     }
     g.setPlacement(this.tmpV, setup.heading);
     if (!lie.onTee) {
@@ -684,6 +723,8 @@ class RoundDirector implements Director {
       this.announced = true;
       if (this.lastSeat !== seat.index) clearCallouts(this.deps.ui);
       this.deps.ui.callout(announceLine(seat.cfg.name, this.turnInfo!.forScore), 'neutral');
+      // A buzz in the hands of whoever is up, so nobody on the couch has to read the screen to know.
+      this.rumble(seat, TURN_RUMBLE.strength, TURN_RUMBLE.ms);
     }
     this.lastSeat = seat.index;
     if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
@@ -697,7 +738,7 @@ class RoundDirector implements Director {
     const seat = this.seat!;
     if (seat.persona) {
       this.stageT += dt * this.timeScale;
-      if (this.stageT >= PACE.botAimS || anyPress(this.deps.input.any())) this.startBotSwing();
+      if (this.stageT >= PACE.botAimS || pressedNext(this.deps.input.any())) this.startBotSwing();
     } else {
       const dev = this.deps.input.device(seat.cfg.device);
       this.readAim(dev, seat, dt);
@@ -781,12 +822,17 @@ class RoundDirector implements Director {
     // The swing: three-click starts on the press; analog when the stick or drag pulls back.
     const ctl = seat.swing;
     const shot = this.setup!.shot;
-    if (seat.cfg.swing === 'analog') {
+    const analog = seat.cfg.swing === 'analog';
+    // A press still held or bouncing from the last screen, or a shared device's last player's, must not throw.
+    const shut = this.swingGuard.blocks(dt, swingBusy(dev.swingInput(), analog));
+    if (analog) {
       // Re-arm only when the meter's context changes, so a slow pull is not reset mid-way.
       if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.powerTarget !== this.armedPower) this.armAnalog(seat);
-      const st = ctl.update(dt, dev.swingInput());
-      if (st.phase === 'backswing') this.enterSwing(st);
-    } else if (dev.pressed('swing')) {
+      if (!shut) {
+        const st = ctl.update(dt, dev.swingInput());
+        if (st.phase === 'backswing') this.enterSwing(st);
+      }
+    } else if (!shut && dev.pressed('swing')) {
       ctl.start(this.swingContext(seat, shot, this.powerTarget));
       this.enterSwing(ctl.update(dt, dev.swingInput()));
     }
@@ -871,7 +917,7 @@ class RoundDirector implements Director {
         setup: s,
         power: this.powerTarget,
         lie: this.lie!,
-        wind: d.preview === 'full' ? { state: e.windState(), seed: this.windSeed(), scale: d.windScale } : null,
+        wind: d.preview === 'full' ? { state: steadyWind(e.windState()), seed: this.windSeed(), scale: d.windScale } : null,
       });
       return;
     }
@@ -975,7 +1021,7 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     let st: SwingState;
     if (seat.persona) {
-      const hurry = this.deps.input.any().held('skip') ? PACE.hurry : 1;
+      const hurry = heldNext(this.deps.input.any()) ? PACE.hurry : 1;
       st = this.replay.update(dt * this.timeScale * hurry);
     } else {
       const dev = this.deps.input.device(seat.cfg.device);
@@ -1033,7 +1079,9 @@ class RoundDirector implements Director {
     const disc = discById(s.discId);
     const release = computeRelease({ golfer: seat.golfer, disc, setup: s, swing, lie: this.lie!, difficulty: seat.difficulty, seed });
     // A fresh field per throw: gust time starts at zero on every throw, so a new seed varies them.
-    const wind = createWindField(e.windState(), world, hashSeed(seed, 'wind'), seat.difficulty.windScale);
+    // throwWind adds this throw's own gust; the bot harness flies the same.
+    const tw = hashSeed(seed, 'wind');
+    const wind = createWindField(throwWind(e.windState(), tw), world, tw, seat.difficulty.windScale);
     this.result = simulateThrow(world, wind, disc, release, { seed });
     this.swingResult = swing;
     this.thrownSetup = s;
@@ -1092,7 +1140,7 @@ class RoundDirector implements Director {
     const seat = this.seat!;
     const scene = this.scene!;
     const r = this.result!;
-    const hurry = this.deps.input.any().held('skip') ? PACE.hurry : 1;
+    const hurry = heldNext(this.deps.input.any()) ? PACE.hurry : 1;
     const step = dt * this.timeScale * hurry;
     this.golferT += step;
     this.poseForward();
@@ -1194,7 +1242,13 @@ class RoundDirector implements Director {
     for (const line of beat.lines) ui.callout(line.text, line.tone);
     if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
     const g = scene.golfer(seat.golfer.id);
-    g?.play(beat.reaction && !settings.fastPlay ? beat.reaction : 'idle');
+    // The golfer's own reaction. After a make it waits for the cut from the chains (tickOutcome).
+    const mood = reactionMood(o, { startLeftM: this.lie?.distanceToBasket });
+    const clip = mood ? this.reactions.next(seat.golfer, mood) : null;
+    const made = o.holed && r.rest.inBasket;
+    this.reactionClip = made ? clip : null;
+    this.reactionAt = -1;
+    g?.play(clip && !made ? clip : 'idle');
     scene.setResting(seat.index, this.flyDisc);
     this.flyDisc = null;
     scene.fx.setTrail(null, 0, seat.cfg.color);
@@ -1232,6 +1286,8 @@ class RoundDirector implements Director {
     this.hud!.flight.speed = 0;
     this.stage = 'outcome';
     this.stageT = 0;
+    // A click on an earlier Next that landed after its outcome ended must not end this one.
+    takeHudNext(this.deps.ui);
     this.updateLieMarkersAfterThrow();
   }
 
@@ -1254,9 +1310,36 @@ class RoundDirector implements Director {
       return;
     }
     this.writeHud('result');
+    if (this.reactionClip && this.stageT >= this.chainsBeatS(seat)) this.cutToReaction(seat);
     const auto = seat.persona || this.deps.settings.fastPlay;
-    const autoAfter = PACE.outcomeAutoS / (seat.persona ? this.timeScale : 1);
-    if ((this.stageT >= PACE.outcomeGraceS && anyPress(any)) || (auto && this.stageT >= autoAfter)) this.advance();
+    const autoAfter = this.reactionAt >= 0
+      ? this.reactionAt + (seat.persona ? REACTION_PACE.holdBotS / this.timeScale : REACTION_PACE.holdFastS)
+      : PACE.outcomeAutoS / (seat.persona ? this.timeScale : 1);
+    // A click on Next during the grace is kept until the grace is over.
+    const next = this.stageT >= PACE.outcomeGraceS && (pressedNext(any) || takeHudNext(this.deps.ui));
+    if (next || (auto && this.stageT >= autoAfter)) this.advance();
+  }
+
+  /** How long a make stays on the chains before the cut to the golfer. */
+  private chainsBeatS(seat: Seat): number {
+    if (seat.persona) return REACTION_PACE.chainsBotS / this.timeScale;
+    return this.deps.settings.fastPlay ? REACTION_PACE.chainsFastS : REACTION_PACE.chainsS;
+  }
+
+  /** From the chains to the golfer, front three-quarter and head to toe, as their reaction starts. */
+  private cutToReaction(seat: Seat): void {
+    const clip = this.reactionClip!;
+    this.reactionClip = null;
+    this.reactionAt = this.stageT;
+    const scene = this.scene!;
+    const g = scene.golfer(seat.golfer.id);
+    if (!g) return;
+    const world = this.engine!.world();
+    copyVec(g.object.position, this.tmpV);
+    reactionHold(world, this.tmpV, -g.object.rotation.y, seat.golfer.appearance.heightM, seat.golfer.handedness === 'left' ? -1 : 1, world.basket, this.shotHold);
+    scene.camera.set(this.shotHold);
+    scene.camera.cut();
+    g.play(clip);
   }
 
   private retry(): void {
@@ -1370,6 +1453,7 @@ class RoundDirector implements Director {
     this.turnInfo = null;
     this.orbitBasket();
     this.deps.audio.setFlight(0, 0);
+    this.deps.audio.setMusic?.('menu');
     if (!this.roundOverFired) {
       this.roundOverFired = true;
       for (const cb of this.roundOverCbs) {
@@ -1396,6 +1480,8 @@ class RoundDirector implements Director {
     o.height = 3.5;
     o.speed = 0.12;
     this.scene!.camera.set(o);
+    // A putter stands about the orbit's radius from the basket, and the camera would pass through them.
+    this.scene!.showOnlyGolfer(null);
   }
 
   /* ───────────────────────────── HUD ───────────────────────────── */
@@ -1426,6 +1512,7 @@ class RoundDirector implements Director {
     vm.player.toPar = standingOf(this.standings, seat.index)?.toPar ?? 0;
     vm.player.throwNumber = t.throwNumber;
     vm.player.forScore = t.forScore;
+    vm.player.deviceLabel = seat.persona ? '' : deviceName(seat.cfg.device);
     // After a throw the lie panel shows what is left.
     writeLie(vm, phase === 'result' ? this.outcomeLie ?? t.lie : this.lie!, t.isPutt);
     if (phase === 'result' && this.lastOutcome) vm.lie.distanceM = this.lastOutcome.distanceLeftM;
@@ -1452,8 +1539,8 @@ class RoundDirector implements Director {
     vm.caddieNote = phase === 'aim' ? this.caddieNote : '';
     const mech = seat.cfg.swing;
     if (seat.persona) vm.hints = phase === 'result' ? HINTS.result(false) : HINTS.watch;
-    else if (phase === 'aim') vm.hints = HINTS.aim(mech);
-    else if (phase === 'swing') vm.hints = HINTS.swing(mech, this.swingState?.phase ?? 'ready');
+    else if (phase === 'aim') vm.hints = HINTS.aim(mech, seat.cfg.device !== 'kbm');
+    else if (phase === 'swing') vm.hints = HINTS.swing(mech, this.swingState?.phase ?? 'ready', seat.cfg.device !== 'kbm');
     else if (phase === 'flight') vm.hints = HINTS.flight;
     else vm.hints = HINTS.result(this.config!.mode === 'practice');
     ui.hud.update(vm);
@@ -1486,8 +1573,7 @@ class RoundDirector implements Director {
       const now = input.device(s.cfg.device).connected;
       if (s.connected && !now && !this.isPaused) {
         this.pause();
-        const n = Number(s.cfg.device.slice(3)) + 1;
-        this.deps.ui.callout(`Gamepad ${n} dropped. Paused.`, 'bad');
+        this.deps.ui.callout(`${deviceName(s.cfg.device)} dropped. Paused.`, 'bad');
         this.deps.ui.show('pause');
       }
       s.connected = now;
@@ -1523,11 +1609,6 @@ class RoundDirector implements Director {
 }
 
 const CALM = { heading: 0, speed: 0, gust: 0 };
-
-/** Any press that moves a scripted beat along. */
-function anyPress(dev: DeviceState): boolean {
-  return dev.pressed('skip') || dev.pressed('confirm') || dev.pressed('swing');
-}
 
 /**
  * The aim camera sits right of the line by default, which suits a right-handed backhand. Golfers

@@ -12,24 +12,52 @@
  * --wind <preset|default>    calm, breezy, windy, gusty, or the course's own (default)
  * --rounds N                 rounds per cell (default 20)
  * --seed N                   base seed (default 1). Round r uses the same seed in every cell.
- * --suite targets            run every cell the §19 targets need, and print them
+ * --suite targets|scores|core  every cell the §19 targets need, only the score table's, or those plus windy; print the targets
  * --targets                  print each §19 target beside the measured value
  * --holes-table              print the per-hole table for every cell (default when one cell runs)
  * --json <file>              write cell stats and round summaries as JSON
  * --throws                   with --json, include every throw
  * --workers N                worker threads (default: cores minus one)
  * --quiet                    no progress lines
+ * --tune <json|@file>        try numbers without editing files: deep-merged into TUNING in every worker.
+ *                            A `difficulty` key merges into DIFFICULTIES, e.g. '{"difficulty":{"amateur":{"noiseScale":0.8}}}'
  */
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
-import { isMainThread, parentPort, Worker } from 'node:worker_threads';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { aggregate, type CellSpec, type CellStats, cellKey, evaluateTargets, targetSuite } from '../src/ai/balance';
 import { type RoundReport, simulateRound } from '../src/ai/harness';
 import { PLAYER_COLORS } from '../src/core/constants';
 import { hashSeed } from '../src/core/rng';
 import type { BotPersona, DifficultyId, RoundConfig, SwingMechanic, WindPresetId } from '../src/core/types';
 import { COURSES, courseById } from '../src/courses';
+import { DIFFICULTIES } from '../src/data/difficulty';
 import { ROSTER } from '../src/data/golfers';
+import { TUNING } from '../src/tuning';
+
+// Above main(): main runs at module load, so a later const would still be in its dead zone.
+const HELP = `usage: npx tsx tools/playtest.ts [--course id|all] [--holes 1-18] [--difficulty id|all] [--persona id|all]
+  [--golfer id|all] [--mechanic threeClick|analog|both] [--wind preset|default] [--rounds N] [--seed N]
+  [--suite targets] [--targets] [--holes-table] [--json file] [--throws] [--workers N] [--quiet] [--tune json|@file]`;
+
+/** Merge plain objects key by key; numbers, strings, and arrays replace. */
+function mergeInto(dst: Record<string, unknown>, src: Record<string, unknown>): void {
+  for (const [k, v] of Object.entries(src)) {
+    const d = dst[k];
+    if (v && typeof v === 'object' && !Array.isArray(v) && d && typeof d === 'object' && !Array.isArray(d)) {
+      mergeInto(d as Record<string, unknown>, v as Record<string, unknown>);
+    } else dst[k] = v;
+  }
+}
+
+/** Apply a --tune override to this thread's TUNING and DIFFICULTIES. */
+function applyTune(spec: string | null): void {
+  if (!spec) return;
+  const text = spec.startsWith('@') ? readFileSync(spec.slice(1), 'utf8') : spec;
+  const { difficulty, ...tuning } = JSON.parse(text) as Record<string, unknown>;
+  mergeInto(TUNING as unknown as Record<string, unknown>, tuning);
+  if (difficulty) mergeInto(DIFFICULTIES as unknown as Record<string, unknown>, difficulty as Record<string, unknown>);
+}
 
 interface Job {
   id: number;
@@ -69,6 +97,7 @@ function runJob(job: Job): Done {
 }
 
 if (!isMainThread) {
+  applyTune((workerData as { tune?: string | null } | null)?.tune ?? null);
   parentPort!.on('message', (job: Job | null) => {
     if (job === null) {
       process.exit(0);
@@ -105,13 +134,14 @@ interface Args {
   throws: boolean;
   workers: number;
   quiet: boolean;
+  tune: string | null;
 }
 
 function parseArgs(argv: string[]): Args {
   const a: Args = {
     course: 'all', holes: 'all', difficulty: 'amateur', persona: 'casual', golfer: 'bo', mechanic: 'threeClick', wind: 'default',
     rounds: 20, seed: 1, suite: null, targets: false, holesTable: false, json: null, throws: false,
-    workers: Math.max(1, (os.availableParallelism?.() ?? os.cpus().length) - 1), quiet: false,
+    workers: Math.max(1, (os.availableParallelism?.() ?? os.cpus().length) - 1), quiet: false, tune: null,
   };
   for (let i = 0; i < argv.length; i++) {
     let k = argv[i];
@@ -139,6 +169,7 @@ function parseArgs(argv: string[]): Args {
       case '--throws': a.throws = true; break;
       case '--workers': a.workers = Math.max(1, Math.round(Number(val()))); break;
       case '--quiet': a.quiet = true; break;
+      case '--tune': a.tune = val(); break;
       case '--help': case '-h':
         console.log(HELP);
         process.exit(0);
@@ -150,10 +181,6 @@ function parseArgs(argv: string[]): Args {
   }
   return a;
 }
-
-const HELP = `usage: npx tsx tools/playtest.ts [--course id|all] [--holes 1-18] [--difficulty id|all] [--persona id|all]
-  [--golfer id|all] [--mechanic threeClick|analog|both] [--wind preset|default] [--rounds N] [--seed N]
-  [--suite targets] [--targets] [--holes-table] [--json file] [--throws] [--workers N] [--quiet]`;
 
 function parseHoles(spec: string): number[] {
   const s = spec.trim().toLowerCase();
@@ -184,6 +211,10 @@ function pick<T extends string>(v: string, all: readonly T[], what: string): T[]
 
 function cellsFor(a: Args): CellSpec[] {
   if (a.suite) {
+    // 'scores' is the score table alone: Bo, 3-click, default wind, the eight difficulty and persona pairs.
+    // 'core' adds the windy cells.
+    if (a.suite === 'scores') return targetSuite().filter((c) => c.golfer === 'bo' && c.mechanic === 'threeClick' && c.wind === 'default');
+    if (a.suite === 'core') return targetSuite().filter((c) => c.golfer === 'bo' && c.mechanic === 'threeClick');
     if (a.suite !== 'targets') throw new Error(`unknown suite: ${a.suite}`);
     return targetSuite();
   }
@@ -204,6 +235,7 @@ function cellsFor(a: Args): CellSpec[] {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  applyTune(args.tune);
   const cells = cellsFor(args);
   const jobs: Job[] = [];
   for (let r = 0; r < args.rounds; r++) {
@@ -225,7 +257,7 @@ async function main(): Promise<void> {
     if (jobs.length === 0) resolve();
     let alive = nWorkers;
     for (let w = 0; w < nWorkers; w++) {
-      const worker = new Worker(new URL(import.meta.url));
+      const worker = new Worker(new URL(import.meta.url), { workerData: { tune: args.tune } });
       const feed = () => worker.postMessage(next < jobs.length ? jobs[next++] : null);
       worker.on('message', (m: Done) => {
         done++;

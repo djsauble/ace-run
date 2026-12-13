@@ -102,6 +102,32 @@ describe('bindings', () => {
     expect(input.glyph('discNext', 'pad0')).toBe('RB');
     expect(input.glyph('noseUp', 'pad0')).toBe('LT+D↑');
     expect(input.glyph('retry', 'pad0')).toBe('Hold View');
+    expect(input.glyph('skip', 'kbm')).toBe('Enter');
+    expect(input.glyph('skip', 'pad0')).toBe('B');
+  });
+
+  it('next and skip never share a control with the swing', () => {
+    expect(actionGlyphs('skip', 'kbm')).toEqual(['Enter']);
+    expect(actionGlyphs('skip', 'gamepad')).toEqual(['B']);
+    const swingKeys = KBM_BINDINGS.swing.map((b) => JSON.stringify(b));
+    for (const b of KBM_BINDINGS.skip) expect(swingKeys).not.toContain(JSON.stringify(b));
+    const swingButtons = PAD_BINDINGS.swing.flatMap((b) => ('button' in b ? [b.button] : []));
+    for (const b of PAD_BINDINGS.skip) expect('button' in b && swingButtons.includes(b.button)).toBe(false);
+  });
+
+  it('a pad press of A swings and confirms but does not skip; B skips', () => {
+    const { win, input, frame } = setup();
+    const pad = makePad(0);
+    win.pads[0] = pad;
+    frame();
+    setButton(pad, PAD.A, true);
+    frame();
+    const d = input.device('pad0');
+    expect([d.pressed('swing'), d.pressed('confirm'), d.pressed('skip')]).toEqual([true, true, false]);
+    setButton(pad, PAD.A, false);
+    setButton(pad, PAD.B, true);
+    frame();
+    expect([d.pressed('swing'), d.pressed('skip'), d.pressed('back')]).toEqual([false, true, true]);
   });
 
   it('the glyphs follow the pad family', () => {

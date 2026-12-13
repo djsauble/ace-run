@@ -130,13 +130,29 @@ uniform vec4 uWaterWind;   // dir x, dir z, strength, time
 uniform vec3 uScatter[ 3 ];
 uniform float uAbsorb[ 3 ];
 uniform vec4 uWaterLook;   // planar on, sea curtain start, sea curtain end, sine of the shore's skyline
+uniform vec2 uSeaLook;     // haze scale over the sea, surf strength
 float aceWaterDepth;
 float aceWaterA;
 vec3 aceWaterN;
+float aceFoam;
+float aceFar;
+
+float aceWHash( vec2 p ) {
+	return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
+}
+float aceWNoise( vec2 p ) {
+	vec2 i = floor( p );
+	vec2 f = fract( p );
+	f = f * f * ( 3.0 - 2.0 * f );
+	return mix( mix( aceWHash( i ), aceWHash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( aceWHash( i + vec2( 0.0, 1.0 ) ), aceWHash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y );
+}
 
 float aceGroundBilinear( vec2 xz ) {
-	vec2 f = ( xz - uGrid.xy ) / uGridCell.x;
-	if ( f.x < 0.0 || f.y < 0.0 || f.x > uGridSize.x - 1.0 || f.y > uGridSize.y - 1.0 ) return -1e4;
+	vec2 f0 = ( xz - uGrid.xy ) / uGridCell.x;
+	// Past the grid the bed keeps falling away from its edge, as the skirt's seabed does, so depth
+	// (and the water's opacity) runs on without a seam at the bounds.
+	vec2 f = clamp( f0, vec2( 0.0 ), uGridSize.xy - 1.0 );
+	float past = length( f0 - f ) * uGridCell.x;
 	vec2 c = clamp( floor( f ), vec2( 0.0 ), uGridSize.xy - 2.0 );
 	vec2 t = f - c;
 	ivec2 ic = ivec2( c );
@@ -144,7 +160,7 @@ float aceGroundBilinear( vec2 xz ) {
 	float b = texelFetch( tHeight, ic + ivec2( 1, 0 ), 0 ).r;
 	float d = texelFetch( tHeight, ic + ivec2( 0, 1 ), 0 ).r;
 	float e = texelFetch( tHeight, ic + ivec2( 1, 1 ), 0 ).r;
-	return mix( mix( a, b, t.x ), mix( d, e, t.x ), t.y );
+	return mix( mix( a, b, t.x ), mix( d, e, t.x ), t.y ) - past * 0.04;
 }
 `;
 
@@ -154,7 +170,7 @@ const WATER_FRAGMENT_MAIN = /* glsl */ `
 	int kind = int( vWaterKind + 0.5 );
 	vec2 xz = vWaterWorld.xz;
 	float ground = aceGroundBilinear( xz );
-	aceWaterDepth = ground < -1e3 ? 8.0 : max( 0.0, vWaterWorld.y - ground );
+	aceWaterDepth = max( 0.0, vWaterWorld.y - ground );
 	float absorb = uAbsorb[ kind ];
 	aceWaterA = 1.0 - exp( - aceWaterDepth * absorb );
 	diffuseColor.rgb = uScatter[ kind ];
@@ -178,6 +194,37 @@ const WATER_FRAGMENT_MAIN = /* glsl */ `
 	// Ripples die out in the shallows at the shore.
 	slope *= smoothstep( 0.0, 0.25, aceWaterDepth );
 	aceWaterN = normalize( vec3( - slope.x, 1.0, - slope.y ) );
+
+	aceFoam = 0.0;
+	aceFar = 0.0;
+	if ( kind == 2 ) {
+		// Open water: past the near shore, waves too small to draw still tilt toward the eye, so the
+		// sea reflects sky well above the horizon and reads deep blue, not as a mirror of the haze.
+		aceFar = smoothstep( 40.0, 260.0, dist );
+		vec3 toEye = cameraPosition - vWaterWorld;
+		vec2 eh = normalize( toEye.xz + 1e-4 );
+		aceWaterN = normalize( aceWaterN + vec3( eh.x, 0.0, eh.y ) * ( 0.1 + 0.16 * aceFar ) );
+		// Surf: swells shoal and break in lines parallel to the shore, run in, and leave lace behind.
+		// Deep and far water skips it; whole regions branch together, so the skip is cheap.
+		float d = aceWaterDepth;
+		if ( d < 1.4 && aceFar < 0.999 ) {
+			float brk = smoothstep( 0.04, 0.12, d ) * ( 1.0 - smoothstep( 0.5, 1.3, d ) );
+			float ph = d * 11.0 + t * 0.85 + ( aceWNoise( xz * 0.045 ) - 0.5 ) * 3.0 + ( aceWNoise( xz * 0.21 ) - 0.5 ) * 1.2;
+			float s = fract( ph / 6.2831853 );
+			float lace = aceWNoise( xz * 1.3 + vec2( t * 0.05, - t * 0.04 ) ) * aceWNoise( xz * 3.1 - vec2( t * 0.07, 0.0 ) );
+			float line = smoothstep( 0.74, 0.93, s + 0.08 * lace ) * ( 1.0 - smoothstep( 0.95, 1.0, s ) );
+			// Each line breaks here and there along its length, not all at once.
+			float broken = smoothstep( 0.3, 0.7, aceWNoise( xz * vec2( 0.07, 0.11 ) + vec2( t * 0.03, floor( ph / 6.2831853 ) * 3.7 ) ) );
+			float trail = smoothstep( 0.0, 0.74, s ) * ( 1.0 - smoothstep( 0.74, 0.8, s ) ) * smoothstep( 0.35, 0.75, lace ) * 0.4 * broken;
+			aceFoam = ( line * ( 0.2 + 0.8 * broken ) * ( 0.6 + 0.4 * lace ) + trail ) * brk;
+			// The swash: a lacy fringe right at the waterline.
+			float swash = ( 1.0 - smoothstep( 0.0, 0.07, d - 0.02 * sin( t * 0.7 + xz.x * 0.05 ) ) ) * smoothstep( 0.0, 0.012, d );
+			aceFoam = max( aceFoam, swash * smoothstep( 0.2, 0.6, lace + 0.25 ) );
+			aceFoam = clamp( aceFoam * uSeaLook.y * ( 1.0 - aceFar ), 0.0, 1.0 );
+			diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.78, 0.8, 0.8 ), aceFoam );
+			aceWaterN = normalize( mix( aceWaterN, vec3( 0.0, 1.0, 0.0 ), aceFoam ) );
+		}
+	}
 }
 `;
 
@@ -192,7 +239,8 @@ const WATER_LIGHTS_MAPS = /* glsl */ `
 if ( uWaterLook.x > 0.5 ) {
 	vec2 ruv = vReflectUv.xy / vReflectUv.w;
 	ruv += aceWaterN.xz * 0.06;
-	radiance = texture2D( tReflect, ruv ).rgb;
+	// Far open sea keeps the image light's sky, seen along the tilted wave normal.
+	radiance = mix( texture2D( tReflect, ruv ).rgb, radiance, aceFar );
 } else {
 	// Sky only: the low part of the reflected sky is really the shore, the tree line, or dunes.
 	vec3 rv = reflect( - geometryViewDir, geometryNormal );
@@ -212,9 +260,9 @@ const WATER_OUTPUT = /* glsl */ `
 	float shore = smoothstep( 0.0, 0.16, aceWaterDepth );
 	float nv = saturate( dot( normal, normalize( vViewPosition ) ) );
 	float F = 0.02 + 0.98 * pow( 1.0 - nv, 5.0 );
-	float a = aceWaterA * shore;
-	float A = 1.0 - ( 1.0 - a ) * ( 1.0 - F * shore );
-	vec3 premult = dif * a + spc * shore;
+	float a = max( aceWaterA * shore, aceFoam );
+	float A = 1.0 - ( 1.0 - a ) * ( 1.0 - F * shore * ( 1.0 - aceFoam ) );
+	vec3 premult = dif * a + spc * shore * ( 1.0 - aceFoam );
 	gl_FragColor = vec4( premult / max( A, 1e-3 ), A );
 }
 `;
@@ -229,7 +277,7 @@ const WATER_FOG = /* glsl */ `
 			vec3 aceRay = ( vec4( vFogViewPosition, 0.0 ) * viewMatrix ).xyz;
 			float aceDist = length( aceRay );
 			float aceRise = clamp( aceFogHeight.x * aceRay.y, - 30.0, 30.0 );
-			float aceDepth = fogDensity * aceDist * exp( clamp( - aceFogHeight.x * ( cameraPosition.y - aceFogHeight.y ), - 30.0, 30.0 ) );
+			float aceDepth = fogDensity * ( vWaterKind > 1.5 ? uSeaLook.x : 1.0 ) * aceDist * exp( clamp( - aceFogHeight.x * ( cameraPosition.y - aceFogHeight.y ), - 30.0, 30.0 ) );
 			aceDepth *= abs( aceRise ) > 1e-4 ? ( 1.0 - exp( - aceRise ) ) / aceRise : 1.0;
 			float aceFlat = length( aceRay.xz );
 			vec2 curtain = vWaterKind > 1.5 ? uWaterLook.yz : aceFogHeight.zw;
@@ -288,6 +336,7 @@ export function createWater(inp: WaterInputs): WaterView {
     uScatter: { value: [look.pond, look.creek, look.sea].map((l) => new Vector3(...l.scatter)) },
     uAbsorb: { value: [look.pond.absorb, look.creek.absorb, look.sea.absorb] },
     uWaterLook: { value: new Vector4(0, 2000, SEA_REACH * 0.95, world.theme === 'forest' ? 0.42 : world.theme === 'desert' ? 0.08 : 0.03) },
+    uSeaLook: { value: new Vector2(THEME_GROUND[world.theme].fogScale, 1) },
   };
   // Depth is written so ambient occlusion sees the surface, not the bed under it.
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.05, metalness: 0, transparent: true, premultipliedAlpha: true, depthWrite: true });

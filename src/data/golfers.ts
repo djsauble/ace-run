@@ -28,6 +28,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['anchor', 'wisp', 'compass', 'keystone', 'drifter', 'ridgeline', 'switchback', 'halcyon', 'mirage', 'tempest'],
     putterId: 'anchor',
+    // Measured: sights the line for her best; everything else small and slow.
+    reactions: {
+      ace: ['sightLine'],
+      great: ['sightLine', 'pointChains:slow', 'doublePump:slow:small'],
+      good: ['fistClench:slow', 'nodClap', 'pointChains:slow:small'],
+      ok: ['nodClap:slow:small'],
+      bad: ['headShake:slow:small', 'lookSky:small'],
+      awful: ['headShake:slow', 'dejected'],
+    },
     portrait: publicUrl('golfers/mara/portrait.png'),
   },
   {
@@ -54,6 +63,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['anchor', 'bulwark', 'keystone', 'compass', 'talon', 'kestrel', 'tempest', 'monolith', 'zephyr', 'gale'],
     putterId: 'anchor',
+    // Loud: everything big and quick.
+    reactions: {
+      ace: ['cannonRoar'],
+      great: ['cannonRoar', 'flex:big', 'armsUpHop:big'],
+      good: ['doublePump:quick', 'flex', 'fistPump'],
+      ok: ['fistClench:quick'],
+      bad: ['throwHand:big', 'kickGrass:big'],
+      awful: ['kickGrass:big', 'handsOnHead'],
+    },
     portrait: publicUrl('golfers/dane/portrait.png'),
   },
   {
@@ -80,6 +98,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['wisp', 'anchor', 'drifter', 'compass', 'keystone', 'feather', 'switchback', 'halcyon', 'mirage', 'javelin'],
     putterId: 'wisp',
+    // Ice-cold: small, slow, and over quickly.
+    reactions: {
+      ace: ['deadbolt'],
+      great: ['deadbolt', 'pointChains:small', 'fistClench:slow'],
+      good: ['fistClench:small', 'nodClap:small'],
+      ok: ['nodClap:slow:small'],
+      bad: ['headShake:slow:small', 'lookSky:small'],
+      awful: ['headShake:slow', 'dejected'],
+    },
     portrait: publicUrl('golfers/priya/portrait.png'),
   },
   {
@@ -106,6 +133,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['bulwark', 'anchor', 'keystone', 'compass', 'talon', 'ridgeline', 'kestrel', 'tempest', 'monolith', 'javelin'],
     putterId: 'bulwark',
+    // Flashy: quick and showy, hat brim and all.
+    reactions: {
+      ace: ['fingerGuns'],
+      great: ['fingerGuns', 'spinPoint:quick', 'taDa'],
+      good: ['pointChains:quick', 'chefKiss', 'doublePump:quick'],
+      ok: ['hatTip:quick'],
+      bad: ['throwHand', 'lookSky'],
+      awful: ['kickGrass', 'handsOnHead'],
+    },
     portrait: publicUrl('golfers/tomas/portrait.png'),
   },
   {
@@ -132,6 +168,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['anchor', 'wisp', 'compass', 'drifter', 'switchback', 'ridgeline', 'talon', 'halcyon', 'tempest', 'mirage'],
     putterId: 'anchor',
+    // Theatrical: a show for the good, a show for the bad, and relief for the escapes.
+    reactions: {
+      ace: ['vanish'],
+      great: ['vanish', 'taDa:big', 'bow'],
+      good: ['bow:quick', 'taDa', 'chefKiss'],
+      ok: ['browWipe'],
+      bad: ['lookSky:big', 'throwHand'],
+      awful: ['slumpKnees', 'lookSky:big'],
+    },
     portrait: publicUrl('golfers/june/portrait.png'),
   },
   {
@@ -158,6 +203,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'kestrel', 'switchback', 'tempest', 'halcyon', 'javelin'],
     putterId: 'anchor',
+    // Understated: a hand to the gallery is as big as it gets.
+    reactions: {
+      ace: ['galleryWave'],
+      great: ['galleryWave', 'fistPump', 'pointChains:small'],
+      good: ['fistClench', 'hatTip', 'nodClap'],
+      ok: ['capAdjust:small'],
+      bad: ['headShake:small', 'shrug'],
+      awful: ['dejected', 'headShake'],
+    },
     portrait: publicUrl('golfers/bo/portrait.png'),
   },
   {
@@ -184,6 +238,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['bulwark', 'wisp', 'keystone', 'compass', 'drifter', 'ridgeline', 'switchback', 'halcyon', 'mirage', 'tempest'],
     putterId: 'bulwark',
+    // Graceful: slow, long lines.
+    reactions: {
+      ace: ['sculpt'],
+      great: ['sculpt', 'pointSky:slow', 'bow:slow'],
+      good: ['nodClap:slow', 'pointChains:slow', 'chefKiss:slow'],
+      ok: ['nodClap:slow:small'],
+      bad: ['lookSky:slow', 'headShake:slow'],
+      awful: ['slumpKnees:slow', 'lookSky:slow'],
+    },
     portrait: publicUrl('golfers/ingrid/portrait.png'),
   },
   {
@@ -210,6 +273,15 @@ export const ROSTER: GolferDef[] = [
     },
     bag: ['anchor', 'bulwark', 'compass', 'keystone', 'kestrel', 'talon', 'zephyr', 'tempest', 'gale', 'mirage'],
     putterId: 'anchor',
+    // A boxer's energy; mirrored, as a left-hander.
+    reactions: {
+      ace: ['shadowBox'],
+      great: ['shadowBox', 'flex', 'armsUpHop'],
+      good: ['fistPump', 'doublePump', 'pointSky'],
+      ok: ['fistClench'],
+      bad: ['throwHand', 'headShake'],
+      awful: ['slumpKnees', 'kickGrass'],
+    },
     portrait: publicUrl('golfers/kofi/portrait.png'),
   },
 ];

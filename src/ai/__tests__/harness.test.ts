@@ -58,6 +58,14 @@ describe('simulateRound', () => {
     expect(r.players[0].scores[0]).toBeGreaterThan(0);
   }, 120_000);
 
+  it('lets the caddie read the steady wind only, as the live game does', () => {
+    const c = { ...config('saltgrass-links', [1]), wind: 'gusty' as const };
+    const gusts: number[] = [];
+    simulateRoundWith(c, [{ id: 'casual', label: 'C', timingSdMs: 45, powerSd: 0.045, pathSd: 0.3, tempoSd: 0.35, aimSlipChance: 0, aimSlipDeg: 0 }], 4, (t) => gusts.push(t.ctx.wind.state.gust));
+    expect(gusts.length).toBeGreaterThan(0);
+    expect(gusts.every((g) => g === 0)).toBe(true);
+  }, 120_000);
+
   it('rolls rounds into balance tables', () => {
     const reps = [1, 2].map((seed) => simulateRound(config('saltgrass-links', [1, 2]), ['casual'], seed));
     const cell = aggregate({ course: 'saltgrass-links', holes: [1, 2], difficulty: 'amateur', persona: 'casual', golfer: 'bo', mechanic: 'threeClick', wind: 'default' }, reps);

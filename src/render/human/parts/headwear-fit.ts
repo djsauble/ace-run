@@ -47,7 +47,8 @@ export interface HeadwearFit {
 /**
  * The volume a hat covers, bind space. The hair part trims hair where `sdf` is negative: under the
  * crown, above the band all the way out (big hair would poke through a crown), and, for visors and
- * headbands, under and just outside the band. `bandY` is the hat's lower edge, for a hairline under it.
+ * headbands, the band's own height all the way out. `bandY` is the hat's lower edge, for a hairline
+ * under it.
  */
 export interface HeadwearCover {
   style: Exclude<Headwear, 'none'>;
@@ -242,7 +243,7 @@ export function fitHat(ctx: PartContext, style: Exclude<Headwear, 'none'>, hairS
     p.geometry.computeBoundingSphere();
   }
 
-  const cover = makeCover(style, cx, cz, yS, rHeadS, ring, sample);
+  const cover = makeCover(style, cx, cz, yS, rHeadS, ring);
   return {
     style, pieces, cover,
     hairCut: hairCutFor(ctx, style, cover, cx, cz, yS, rHeadS, HAIR_GAP[hairStyle]),
@@ -391,7 +392,6 @@ function cosSeries(a: Float32Array): [number, number, number, number] {
 
 function makeCover(
   style: Exclude<Headwear, 'none'>, cx: number, cz: number, yBand: Float32Array, rBand: Float32Array, ring: HeadwearPiece[],
-  _sample: (arr: Float32Array, th: number) => number,
 ): HeadwearCover {
   // A visor or headband covers only its band: find its top edge per azimuth.
   const open = style === 'visor' || style === 'headband';
@@ -409,7 +409,9 @@ function makeCover(
   const Y = cosSeries(yBand), R = cosSeries(rBand), T = open ? cosSeries(yTop) : [0, 0, 0, 0];
   const ser = (c: number[], th: number) => c[0] + c[1] * Math.cos(th) + c[2] * Math.cos(2 * th) + c[3] * Math.cos(3 * th);
   // Hair outside a crown but above its edge would poke through, so a crown covers a wide column.
-  const reach = open ? 0.012 : 0.09;
+  // A band covers its own height just as far out: big hair (an afro's cards stand 4 cm off the
+  // scalp) that crosses it would otherwise hang in front of it; real hair is under the band there.
+  const reach = 0.09;
   const sdf = (x: number, y: number, z: number) => {
     const dx = x - cx, dz = z - cz;
     const th = Math.atan2(dx, -dz);

@@ -17,7 +17,7 @@
 import * as THREE from 'three';
 import type { FaceTextureDef } from '../../../core/types';
 import { morph, targetWeights } from '../shape';
-import { headShape, type HeadShape } from './face-measure';
+import { headShape, refreshHeadShape, type HeadShape } from './face-measure';
 import { fitProxyPositions } from './fit';
 import type { PartContext } from './types';
 
@@ -98,7 +98,16 @@ const STEMS: { stem: string; bipolar: boolean; hold: number }[] = [
   { stem: 'head-round', bipolar: false, hold: 0.03 },
   { stem: 'head-square', bipolar: false, hold: 0.03 },
   { stem: 'head-triangular', bipolar: false, hold: 0.03 },
+  // Proportions: eye spacing and height, face width and length, the mouth's height.
+  { stem: 'eyes-trans-horiz', bipolar: true, hold: 0.01 },
+  { stem: 'eyes-trans-vert', bipolar: true, hold: 0.02 },
+  { stem: 'head-scale-horiz', bipolar: true, hold: 0.015 },
+  { stem: 'head-scale-vert', bipolar: true, hold: 0.02 },
+  { stem: 'mouth-trans-vert', bipolar: true, hold: 0.01 },
 ];
+
+/** Pseudo-vertices in a Variable's deltas: the pupils, which ride the eye helpers' targets. */
+const PUPIL_R = -1, PUPIL_L = -2;
 
 interface Variable {
   target: string;
@@ -174,8 +183,15 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
     chinV: CHIN_V,
   };
 
+  // The pupils move as the eyeball's own vertices do: the mean of the eye proxy's references, by side.
+  const eyeRefs: [Set<number>, Set<number>] = [new Set(), new Set()];
+  const ep = ctx.asset.proxies.eyes;
+  for (let i = 0; i < ep.ref.length; i++) {
+    const v = ep.ref[i];
+    eyeRefs[pos[v * 3] >= h.eye.x ? 0 : 1].add(v);
+  }
   // Variables: each face target's delta at the points the fit reads.
-  const reads = new Set<number>([...cand, ...MOUTH_V, CHIN_V]);
+  const reads = new Set<number>([...cand, ...MOUTH_V, CHIN_V, ...eyeRefs[0], ...eyeRefs[1]]);
   const built = new Map(targetWeights(ctx.params));
   const vars: Variable[] = [];
   for (const s of STEMS) {
@@ -189,6 +205,14 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
         const v = t.idx[i];
         if (reads.has(v)) d.set(v, [t.delta[i * 3] * k, t.delta[i * 3 + 1] * k, t.delta[i * 3 + 2] * k]);
       }
+      eyeRefs.forEach((refs, side) => {
+        const m: [number, number, number] = [0, 0, 0];
+        for (const v of refs) {
+          const dv = d.get(v);
+          if (dv) for (let c = 0; c < 3; c++) m[c] += dv[c] / refs.size;
+        }
+        if (m[0] || m[1] || m[2]) d.set(side === 0 ? PUPIL_R : PUPIL_L, m);
+      });
       vars.push({ target: name, hold: s.hold, w0: built.get(name) ?? 0, d });
     }
   }
@@ -221,10 +245,14 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
       pos[vv * 3 + 2] += t.delta[i * 3 + 2] * k;
     }
   });
+  // The eyes moved with their targets: measure them again for the warp and the final pose.
+  const h2 = refreshHeadShape(ctx);
+  model.pupilR.copy(h2.eyeR).z -= 0.011;
+  model.pupilL.copy(h2.eyeL).z -= 0.011;
   let warpMax = 0;
   const warpAsk: FaceFit['warpAsk'] = [];
   if (opts.warp !== false) {
-    warpMax = residualWarp(ctx, h, pose, marks, warpAsk);
+    warpMax = residualWarp(ctx, h2, model.pivot, pose, marks, warpAsk);
     pose = refinePose(ev, pose);
   }
   const errorAfter = ev.rms(pose, null);
@@ -283,6 +311,17 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
     return out;
   };
   const tmp = new THREE.Vector3();
+  const pupilP = new THREE.Vector3();
+  const pupil = (which: number, wd: WeightDelta | null) => {
+    pupilP.copy(which === PUPIL_R ? model.pupilR : model.pupilL);
+    if (wd) {
+      for (let j = 0; j < wd.vars.length; j++) {
+        const d = wd.vars[j].d.get(which);
+        if (d && wd.dw[j]) pupilP.x += d[0] * wd.dw[j], pupilP.y += d[1] * wd.dw[j], pupilP.z += d[2] * wd.dw[j];
+      }
+    }
+    return pupilP;
+  };
   const centerOf = (pose: FacePose, wd: WeightDelta | null): [number, number] => {
     const e = projectPoint(pose, model.pivot, model.pivot.x, model.pivot.y, model.pivot.z, [0, 0]);
     const ma = at(model.mouthV[0], wd, new THREE.Vector3()).add(at(model.mouthV[1], wd, tmp)).multiplyScalar(0.5);
@@ -328,8 +367,8 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
       r[i] = (q[0] - pt[0]) * s * weightsOf[i];
       r[i + 1] = (q[1] - pt[1]) * s * weightsOf[i + 1];
     };
-    put(0, model.pupilR, m.eyeA);
-    put(2, model.pupilL, m.eyeB);
+    put(0, pupil(PUPIL_R, wd), m.eyeA);
+    put(2, pupil(PUPIL_L, wd), m.eyeB);
     const ma = at(model.mouthV[0], wd, new THREE.Vector3()).add(at(model.mouthV[1], wd, tmp)).multiplyScalar(0.5);
     put(4, ma, m.mouth);
     put(6, at(model.chinV, wd, new THREE.Vector3()), m.chin);
@@ -520,7 +559,7 @@ function solveShape(ev: Evaluator, pose: FacePose, vars: Variable[], w: number[]
  * What the targets left: move the face front smoothly so the eyes, mouth, chin, and outline land on
  * the photo's, in the face plane only, bounded to a few millimeters. Returns the largest move.
  */
-function residualWarp(ctx: PartContext, h: HeadShape, pose: FacePose, m: PhotoMarks, ask: FaceFit['warpAsk']): number {
+function residualWarp(ctx: PartContext, h: HeadShape, pivot: THREE.Vector3, pose: FacePose, m: PhotoMarks, ask: FaceFit['warpAsk']): number {
   const { pos, nSkinned } = ctx.body;
   // Photo point back to the head's face plane (meters, relative to the eye midpoint), ignoring depth.
   const cr = Math.cos(pose.roll), sr = Math.sin(pose.roll);
@@ -530,7 +569,6 @@ function residualWarp(ctx: PartContext, h: HeadShape, pose: FacePose, m: PhotoMa
     // a = -x', b = -y' in the turned frame; undo the turn approximately for points near the face plane.
     return [-a / Math.max(0.5, Math.cos(pose.yaw)), -b / Math.max(0.5, Math.cos(pose.pitch))];
   };
-  const pivot = h.eye;
   const here = (p: THREE.Vector3): [number, number] => {
     const q = projectPoint(pose, pivot, p.x, p.y, p.z, [0, 0]);
     return toPlane(q);
@@ -558,7 +596,8 @@ function residualWarp(ctx: PartContext, h: HeadShape, pose: FacePose, m: PhotoMa
   ctrl[0].dx = spread;
   ctrl[1].dx = -spread;
   ['eyeR', 'eyeL', 'mouth', 'chin'].forEach((at, i) => ask.push({ at, dx: ctrl[i].dx, dy: ctrl[i].dy }));
-  const LIMIT = 0.007;
+  // The targets now carry eye spacing, face width, and the mouth's height; the warp only finishes.
+  const LIMIT = 0.004;
   for (const c of ctrl) {
     const l = Math.hypot(c.dx, c.dy);
     if (l > LIMIT) { c.dx *= LIMIT / l; c.dy *= LIMIT / l; }

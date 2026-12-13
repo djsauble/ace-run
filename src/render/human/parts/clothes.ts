@@ -10,14 +10,21 @@
  * (clothes-material.ts) draws weave, plaid and stripes, ribbing, stitching, and accent trims.
  *
  * The body under a garment is hidden (hide.ts) except a margin inside each opening, so skin shows
- * where you look into a sleeve or under a hem but never pokes through cloth.
+ * where you look into a sleeve or under a hem but never pokes through cloth. Garments are built on
+ * a lightly blurred copy of the body (clothBody), so they skim nipples, ribs, and the spine.
+ *
+ * Socks are the shoes part's (shoes.ts models a crew sock with each shoe and picks its color); the
+ * bottoms only make room for them: trousers break over the shoe, and a jogger's cuff stands off far
+ * enough to cover the sock's top. No painted fallback remains here: if this part fails, the golfer
+ * is drawn without clothes and the failure is logged by view.ts.
  */
 import * as THREE from 'three';
 import { createHideMask, hideWhere } from './hide';
 import { createClothMaterial, KIND, PANEL, type ClothMaterialOptions } from './clothes-material';
 import { buildHoodUp } from './clothes-hood';
+import { headwearCover } from './headwear-fit';
 import { appendSurf, buildButtons, buildCollar, buildCords, buildRoll, liftPatch, sampleLoop } from './clothes-trim';
-import { boundaryLoops, surfCount, type Surf } from './clothes-mesh';
+import { blendWeights, boundaryLoops, surfCount, type Surf } from './clothes-mesh';
 import {
   ARM_R, bottomFields, bottomSpec, C, clothBody, growShell, K, LEG_R, LimbDrape, limbUV, locate, measureBody, necklineY, rims, setCoords, split, topFields, topSpec, torsoUV, TorsoDrape,
   type BottomSpec, type ClothBody, type SurfPoint, type TopSpec,
@@ -132,7 +139,9 @@ function buildBottom(ctx: PartContext, b: ClothBody, spec: BottomSpec): BottomBu
       // Snug, but spanning the hollow behind the ankle as a ribbed cuff does.
       hang = hang * (1 - cuff) + cuff * Math.max(0, legs.tables[si].span(c) - c.r) * wl;
       extra = 0.008 * smooth(0.05, 0.08, f[1]) * smooth(0.2, 0.1, f[1]) * wl;
-      t = spec.thick + 0.0075 * cuff;
+      // A little more behind the ankle, where the sock's top rides up the Achilles and would prick
+      // through the cuff's back seam as a white speck.
+      t = spec.thick + (0.0075 + 0.0035 * smooth(0.2, 0.8, c.uz)) * cuff;
     }
     hang += extra;
     out[0] = n[0] * t + c.ux * hang;
@@ -242,6 +251,27 @@ function buildTop(ctx: PartContext, b: ClothBody, spec: TopSpec, under: BottomBu
     return hangT + hangA;
   };
   const s = growShell(ctx, (x, y, z, arm, _leg, out) => topFields(spec, b, x, y, z, arm, out), move);
+  // Where the shirt spans the seat's cleft, its two sides would ride opposite buttocks and split
+  // open as the legs part; there it takes most of its thigh weight from the pelvis instead. Away
+  // from the cleft it keeps the skin's, so the hem moves with the hips over the bottoms.
+  const thighs = new Set(['thigh', 'hipHelper', 'thighTwist1', 'thighFull'].flatMap((n) => [ctx.boneIndex(`${n}_R`), ctx.boneIndex(`${n}_L`)]));
+  const pelvis = ctx.boneIndex('pelvis');
+  const bb = [0, 0, 0, 0], ww = [0, 0, 0, 0];
+  for (let i = 0; i < surfCount(s); i++) {
+    const x = s.pos[i * 3], z = s.pos[i * 3 + 2];
+    const f = 0.75 * smooth(0.045 * H, 0.015 * H, Math.abs(x)) * smooth(b.z0, b.z0 + 0.04 * H, z);
+    if (f <= 0) continue;
+    let moved = 0;
+    for (let k = 0; k < 4; k++) if (thighs.has(s.bones[i * 4 + k])) moved += s.wts[i * 4 + k] * f;
+    if (moved <= 0) continue;
+    const b4 = s.bones.slice(i * 4, i * 4 + 4);
+    const keep = s.wts.slice(i * 4, i * 4 + 4).map((w, k) => (thighs.has(b4[k]) ? w * (1 - f) : w));
+    blendWeights([{ b: b4, w: keep, o: 0, f: 1 }, { b: [pelvis, 0, 0, 0], w: [moved, 0, 0, 0], o: 0, f: 1 }], bb, ww);
+    for (let k = 0; k < 4; k++) {
+      s.bones[i * 4 + k] = bb[k];
+      s.wts[i * 4 + k] = ww[k];
+    }
+  }
   const loops = boundaryLoops(s);
   const rim = rims(s, loops, 0.0028);
   for (let i = 0; i < surfCount(rim); i++) {
@@ -254,7 +284,8 @@ function buildTop(ctx: PartContext, b: ClothBody, spec: TopSpec, under: BottomBu
   const parts: Surf[] = [rim];
   const [sl, tor] = sleeves ? split(s, (i) => armSeam(b, s.pos[i * 3], s.pos[i * 3 + 1])) : [null, s];
   const [tf, tb] = split(tor, (i) => b.z0 - tor.pos[i * 3 + 2]);
-  parts.push(setCoords(tf, PANEL.torso, torsoUV(b, false)), setCoords(tb, PANEL.back, torsoUV(b, true)));
+  const arcUV = (back: boolean) => (x: number, y: number, z: number): [number, number] => [torso.table.arc(toCyl(torso.axis, x, y, z, c), back), y];
+  parts.push(setCoords(tf, PANEL.torso, arcUV(false)), setCoords(tb, PANEL.back, arcUV(true)));
   if (sl && sleeves) {
     const [sr, sll] = split(sl, (i) => sl.pos[i * 3]);
     for (const [side, ss] of [[0, sr], [1, sll]] as const) {
@@ -272,7 +303,7 @@ function underFields(b: ClothBody, spec: TopSpec, vee: boolean) {
     // Only what the open collar can show, so it never meets the shirt's shoulders.
     out[0] = necklineY(vee ? 'underV' : 'under', b, x, z) - y;
     out[1] = y - (spec.vBottom - 0.05 * b.H);
-    out[2] = Math.min(0.45 - arm, 0.075 * b.H - Math.abs(x));
+    out[2] = Math.min(0.45 - arm, 0.052 * b.H - Math.abs(x));
     out[3] = b.neck[2] + 0.03 * b.H - z;
   };
 }
@@ -424,7 +455,13 @@ export function buildClothes(ctx: PartContext): PartResult {
       trim('hood up', () => {
         const big = ['afro', 'curly', 'bun'].includes(app.hair.style) ? 0.03 : ['long', 'medium', 'braids', 'ponytail'].includes(app.hair.style) ? 0.008 : 0;
         const clearance = (app.headwear.style === 'beanie' ? 0.026 : app.headwear.style === 'none' || app.headwear.style === 'headband' ? 0.014 : 0.03) * ctx.head.frame.scale + big;
-        add('hood', buildHoodUp(ctx, b, top.shell, top.neck!, { clearance }), cloth(KIND.hood, app.top.color));
+        // The front comes in snug below a hat's lower edge at the temple (or the brow, bare-headed).
+        const fr = ctx.head.frame;
+        const eye = fr.eyeL.clone().add(fr.eyeR).multiplyScalar(0.5);
+        const hat = headwearCover(ctx);
+        const temple = (sx: number) => hat ? hat.bandY(eye.x + sx * fr.halfWidth * 0.9, eye.z + 0.03 * fr.scale) : eye.y + 0.02 * fr.scale;
+        const snugTop = Math.min(temple(1), temple(-1));
+        add('hood', buildHoodUp(ctx, b, top.shell, top.neck!, { clearance, snugTop }), cloth(KIND.hood, app.top.color));
       });
     }
     trim('cords', () => {

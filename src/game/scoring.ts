@@ -29,9 +29,25 @@ export function scoreCallout(strokes: number, par: number): Callout {
   return 'worse';
 }
 
-/** What the next throw is for, if it goes in: "for birdie", "for par", "to save bogey". */
-export function forScore(throwNumber: number, par: number): string {
-  if (throwNumber <= 1) return 'for an ace';
+/** How far the throw has to go, and how far this golfer could hole out from. */
+export interface ForScoreReach {
+  distanceM: number;
+  reachM: number;
+}
+
+/**
+ * What the next throw is for, if it goes in: "for birdie", "for par", "to save bogey". Said only
+ * when holing out is on, as a player would: a tee shot is "for an ace" on a par 3 or a par 4 the
+ * golfer can reach, and nothing on longer holes. Any throw from beyond reach is for nothing yet.
+ * Without `reach`, every throw is taken to be in range, and par 4 and 5 tee shots are not.
+ */
+export function forScore(throwNumber: number, par: number, reach?: ForScoreReach): string {
+  const inRange = !reach || reach.distanceM <= reach.reachM;
+  if (throwNumber <= 1) {
+    if (par <= 3) return 'for an ace';
+    return par === 4 && reach && inRange ? 'for an ace' : '';
+  }
+  if (!inRange) return '';
   const diff = throwNumber - par;
   if (diff <= -3) return 'for albatross';
   switch (diff) {

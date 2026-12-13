@@ -1,0 +1,67 @@
+{
+  "owner": "music",
+  "assets": [],
+  "readme": [
+    "The soundtrack. tools/fetch-music.mjs reads \"tracks\"; tools/fetch-assets.mjs reads \"assets\", which stays empty here.",
+    "To swap a track: replace its entry (id, title, artist, page, file, why), run `npm run music`, delete the old public/assets/music/<old id>.m4a,",
+    "and commit the manifest, the new .m4a, public/assets/music/tracks.json, src/audio/playlist.ts, and public/assets/credits/music.md together.",
+    "Only CC0: the track's own page must state CC0, and the tool checks it. Exactly one \"menu\" track; the \"round\" tracks shuffle.",
+    "If `npm run assets` ever rewrites public/assets/credits/music.md, `npm run music -- --offline` writes it back without the network."
+  ],
+  "tracks": [
+    {
+      "id": "ville-aux-ponts",
+      "scene": "menu",
+      "title": "La ville aux ponts suspendus",
+      "artist": "Komiku",
+      "page": "https://opengameart.org/content/la-ville-aux-ponts-suspendus",
+      "file": "https://opengameart.org/sites/default/files/Komiku_-_06_-_La_ville_aux_ponts_suspendus_0.mp3",
+      "why": "Tagged joyful, fair, town, guitar, cello. About 130 BPM, the most lift of the clean candidates, with a steady level and four minutes before it repeats."
+    },
+    {
+      "id": "chill-out-theme",
+      "scene": "round",
+      "title": "Chill Out Theme",
+      "artist": "Komiku",
+      "page": "https://opengameart.org/content/chill-out-theme",
+      "file": "https://opengameart.org/sites/default/files/Komiku%20-%20It%27s%20time%20for%20adventure%20vol%202%20-%2002%20Chill%20Out%20Theme_0.mp3",
+      "why": "Tagged chill and guitar. About 118 BPM, a soft start, and an even level for three minutes."
+    },
+    {
+      "id": "down-the-river",
+      "scene": "round",
+      "title": "Down the river",
+      "artist": "Komiku",
+      "page": "https://opengameart.org/content/down-the-river",
+      "file": "https://opengameart.org/sites/default/files/Komiku%20-%20It%27s%20time%20for%20adventure%20vol%202%20-%2005%20Down%20the%20river_0.mp3",
+      "why": "Tagged acoustic and nature. An easy 84 BPM with a soft start and a natural fade at the end."
+    },
+    {
+      "id": "vintage-hawaii",
+      "scene": "round",
+      "title": "vintage hawaii",
+      "artist": "Tarush Singhal",
+      "page": "https://opengameart.org/content/vintage-hawaii",
+      "file": "https://opengameart.org/sites/default/files/vintage_hawaii.mp3",
+      "why": "Tagged summer, beach, guitar, ukulele, lo-fi. The clearest beat of the set at about 108 BPM, and very even in level."
+    },
+    {
+      "id": "happy-lofi-day",
+      "scene": "round",
+      "title": "happy lofi day",
+      "artist": "Tarush Singhal",
+      "page": "https://opengameart.org/content/happy-lofi-day",
+      "file": "https://opengameart.org/sites/default/files/rhodes.mp3",
+      "why": "Tagged happy, lo-fi, pleasing, drums; the file is named rhodes, so mellow electric piano. About 99 BPM and the evenest level of the set."
+    },
+    {
+      "id": "joy-ride",
+      "scene": "round",
+      "title": "Joy Ride",
+      "artist": "Pro Sensory",
+      "page": "https://opengameart.org/content/joy-ride",
+      "file": "https://opengameart.org/sites/default/files/Joy%20Ride.wav",
+      "why": "Tagged folk. A lossless source with 3 dB of headroom, about 90 BPM, and an even level."
+    }
+  ]
+}

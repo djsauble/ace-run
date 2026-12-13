@@ -65,6 +65,40 @@ export class VecOffset {
   }
 }
 
+/** A decaying signed scalar that starts with a rate of change, like VecOffset in one dimension. */
+export class SignedOffset {
+  private sign = 1;
+  private x0 = 0;
+  private v0 = 0;
+  private T = 0;
+  private t = 0;
+
+  /** Start from `offset`, changing at `rate` per second. */
+  start(offset: number, rate: number, duration: number): void {
+    this.sign = offset < 0 ? -1 : 1;
+    this.x0 = Math.abs(offset);
+    this.v0 = rate * this.sign;
+    this.T = duration;
+    this.t = 0;
+  }
+
+  clear(): void {
+    this.x0 = 0;
+  }
+
+  advance(dt: number): void {
+    this.t += dt;
+  }
+
+  value(): number {
+    return this.sign * quinticDecay(this.x0, this.v0, this.T, this.t);
+  }
+
+  active(): boolean {
+    return this.x0 > 0 && this.t < this.T;
+  }
+}
+
 /** A decaying scalar offset (field of view, heading). */
 export class ScalarOffset {
   private sign = 1;

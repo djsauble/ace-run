@@ -15,6 +15,11 @@ import { publicUrl } from '../core/url';
  *
  * Nobody has said how these four play yet. Every attribute is 75 (the 450 budget), everyone throws
  * right-handed backhand, and everyone carries the same all-round bag. The owner will tune them.
+ *
+ * Reactions (the last argument, ids from src/render/character/reactions.ts) go by what each one
+ * wears, nothing more: the flat cap settles its brim, the fedora gets tipped, the raised hood keeps
+ * hands away from the head, and the sun hat and running kit run it in. Swap any id to change how
+ * someone moves; the first in each list is the most typical.
  */
 
 const EVEN: GolferAttributes = { power: 75, accuracy: 75, control: 75, putting: 75, forehand: 75, scramble: 75 };
@@ -32,7 +37,7 @@ const BIO = 'Added from a photo. Even ratings for now, until a real round says o
  */
 export const FRIEND_PHOTOS = import.meta.env?.VITE_FRIEND_PHOTOS !== '0';
 
-function friend(id: string, name: string, appearance: GolferDef['appearance']): GolferDef {
+function friend(id: string, name: string, appearance: GolferDef['appearance'], reactions: GolferDef['reactions']): GolferDef {
   const def: GolferDef = {
     id,
     name,
@@ -45,6 +50,7 @@ function friend(id: string, name: string, appearance: GolferDef['appearance']): 
     appearance,
     bag: [...ALL_ROUND_BAG],
     putterId: 'anchor',
+    reactions,
     custom: true,
     portrait: publicUrl(`golfers/${id}/portrait.jpg`),
   };
@@ -84,6 +90,15 @@ export const FRIENDS: GolferDef[] = [
         [0.3065, 0.6407], [0.2901, 0.5751], [0.2827, 0.5081], [0.2798, 0.4412], [0.2828, 0.3753],
       ],
     },
+  },
+  // Flat cap: a double fist pump from the knees for the best, a settle of the cap for the routine.
+  {
+    ace: ['kneePump'],
+    great: ['kneePump', 'doublePump', 'armsUpHop'],
+    good: ['capAdjust', 'doublePump:small', 'fistPump'],
+    ok: ['capAdjust:slow:small'],
+    bad: ['headShake', 'throwHand'],
+    awful: ['handsOnHead', 'slumpKnees'],
   }),
   // Dim, warm light. Head turned about 37 degrees. Far eye, mouth, and chin set by hand.
   friend('nathan', 'Nathan', {
@@ -111,6 +126,15 @@ export const FRIENDS: GolferDef[] = [
         [0.2098, 0.6364], [0.1719, 0.5618], [0.1529, 0.4801], [0.1438, 0.3970], [0.1398, 0.3168],
       ],
     },
+  },
+  // Fedora: a smooth spin into a hat tip; unhurried.
+  {
+    ace: ['spinTip'],
+    great: ['spinTip', 'spinPoint:slow', 'bow:slow'],
+    good: ['hatTip', 'pointChains:slow', 'nodClap:slow'],
+    ok: ['hatTip:slow:small'],
+    bad: ['headShake:slow', 'lookSky:slow'],
+    awful: ['slumpKnees:slow', 'handsOnHead:slow'],
   }),
   // Overcast light. Small face, hood up over a beanie. Chin set by hand.
   friend('caleb', 'Caleb', {
@@ -138,6 +162,15 @@ export const FRIENDS: GolferDef[] = [
         [0.2582, 0.6894], [0.2183, 0.6248], [0.1970, 0.5514], [0.1834, 0.4757], [0.1762, 0.4006],
       ],
     },
+  },
+  // Hood up: a shoulder shimmy, and nothing that brings the hands to the head.
+  {
+    ace: ['shimmy'],
+    great: ['shimmy', 'armsUpHop', 'pointSky'],
+    good: ['doublePump', 'pointChains', 'fistPump'],
+    ok: ['fistClench:small'],
+    bad: ['throwHand', 'kickGrass'],
+    awful: ['slumpKnees', 'kickGrass:big'],
   }),
   // Hat shade with a warm bounce off the underbrim. Eyes, mouth, and chin (under the beard) set by hand.
   friend('daniel', 'Daniel', {
@@ -166,5 +199,14 @@ export const FRIENDS: GolferDef[] = [
         [0.2396, 0.6383], [0.2024, 0.5664], [0.1850, 0.4882], [0.1764, 0.4078], [0.1714, 0.3294],
       ],
     },
+  },
+  // Sun hat and running kit: runs it in and breaks the tape; arms stay clear of the brim and flap.
+  {
+    ace: ['finishLine'],
+    great: ['finishLine', 'jogSpot', 'armsUpHop'],
+    good: ['jogSpot:small', 'fistPump', 'pointChains'],
+    ok: ['nodClap'],
+    bad: ['headShake', 'throwHand'],
+    awful: ['slumpKnees', 'lookSky'],
   }),
 ];

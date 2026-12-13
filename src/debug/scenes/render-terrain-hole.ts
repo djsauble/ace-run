@@ -7,7 +7,9 @@
  * top | water (the nearest water) | at=x,y,z&look=x,y,z. Also: wind=<m/s>, hud=0, props=0 (terrain
  * only), fov=<deg>, fps=<seconds> (measure, then report), mem=<n> (build and dispose n views and
  * compare renderer.info.memory), switch=1 (step through every tier), t=<seconds> (advance time),
- * debug=1..4 (ground albedo, roughness, normals, surface slots), hide=<name prefixes>, off=ao,bloom.
+ * debug=1..4 (ground albedo, roughness, normals, surface slots), hide=<name prefixes>, off=ao,bloom,
+ * gpu=1 (with fps: mean, median, and 95th percentile GPU ms per frame from a timer query),
+ * bench=<frames> (frames rendered back to back and synced: real ms per frame despite vsync).
  * Results land in window.__RENDER_TERRAIN__.
  */
 import { Timer, Vector3 } from 'three';
@@ -88,13 +90,33 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   let waiters: { at: number; resolve: () => void }[] = [];
   const advance = Number(params.get('t') ?? 0);
   let first = true;
+  // gpu=1: time each frame's GPU work with a timer query, since vsync hides it from fps.
+  const gl = gr.three.getContext() as WebGL2RenderingContext;
+  const gpuExt = params.get('gpu') === '1' ? gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null : null;
+  const gpuPending: WebGLQuery[] = [];
+  const gpuMs: number[] = [];
+  out.gpuTimer = params.get('gpu') === '1' ? (gpuExt ? 'EXT_disjoint_timer_query_webgl2' : 'unavailable') : 'off';
   const loop = (t: number) => {
     timer.update(t);
     let dt = Math.min(0.1, timer.getDelta());
     if (first && advance > 0) dt = advance;
     first = false;
     view.update(dt, cam, wind);
+    let q: WebGLQuery | null = null;
+    if (gpuExt) {
+      q = gl.createQuery();
+      if (q) gl.beginQuery(gpuExt.TIME_ELAPSED_EXT, q);
+    }
     gr.render(dt);
+    if (gpuExt && q) {
+      gl.endQuery(gpuExt.TIME_ELAPSED_EXT);
+      gpuPending.push(q);
+      while (gpuPending.length && gl.getQueryParameter(gpuPending[0], gl.QUERY_RESULT_AVAILABLE)) {
+        const done = gpuPending.shift()!;
+        if (!gl.getParameter(gpuExt.GPU_DISJOINT_EXT)) gpuMs.push(gl.getQueryParameter(done, gl.QUERY_RESULT) / 1e6);
+        gl.deleteQuery(done);
+      }
+    }
     frame++;
     waiters = waiters.filter((w) => (frame >= w.at ? (w.resolve(), false) : true));
     requestAnimationFrame(loop);
@@ -140,10 +162,41 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     out.tiers = tiers;
   }
 
+  // bench=<frames>: render that many frames back to back, then block on a pixel read, so the time
+  // per frame is the real CPU plus GPU cost whatever the display's vsync. Best of three runs.
+  const benchN = Number(params.get('bench') ?? 0);
+  if (benchN > 0) {
+    const px = new Uint8Array(4);
+    const runs: number[] = [];
+    for (let r = 0; r < 4; r++) {
+      const t0 = performance.now();
+      for (let i = 0; i < benchN; i++) {
+        view.update(1 / 60, cam, wind);
+        gr.render(1 / 60);
+      }
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      runs.push((performance.now() - t0) / benchN);
+      await frames(2);
+    }
+    // The first run warms caches and is dropped.
+    const kept = runs.slice(1).sort((a, b) => a - b);
+    out.benchMs = { best: +kept[0].toFixed(2), median: +kept[1].toFixed(2), runs: runs.map((v) => +v.toFixed(2)) };
+  }
+
   const fpsSeconds = Number(params.get('fps') ?? 0);
   if (fpsSeconds > 0) {
+    gpuMs.length = 0;
     await sleep(fpsSeconds * 1000);
     out.info = gr.info();
+    if (gpuMs.length) {
+      const sorted = [...gpuMs].sort((a, b) => a - b);
+      out.gpuMs = {
+        frames: sorted.length,
+        mean: +(sorted.reduce((a, b) => a + b, 0) / sorted.length).toFixed(2),
+        p50: +sorted[Math.floor(sorted.length * 0.5)].toFixed(2),
+        p95: +sorted[Math.floor(sorted.length * 0.95)].toFixed(2),
+      };
+    }
   } else {
     await frames(4);
   }

@@ -131,6 +131,26 @@ export function foliageFraction(world: HoleWorld, p: Vector3, subject: Vector3, 
   return clear;
 }
 
+/**
+ * True when the sight line from the camera to the subject passes through no crown or trunk, and
+ * the camera itself is in clear air. The last `skipEnd` meters are not checked: the subject may
+ * sit under a tree. Sampled about every meter.
+ */
+export function leafSightClear(world: HoleWorld, cam: Vector3, subject: Vector3, skipEnd = 1.5): boolean {
+  const len = cam.distanceTo(subject);
+  if (insideTree(world, cam.x, cam.y, cam.z, 0.5)) return false;
+  if (len <= skipEnd) return true;
+  const n = Math.min(60, Math.max(4, Math.ceil(len)));
+  const stop = 1 - skipEnd / len;
+  for (let i = 1; i < n; i++) {
+    const f = i / n;
+    if (f > stop) break;
+    tmp.copy(cam).lerp(subject, f);
+    if (insideTree(world, tmp.x, tmp.y, tmp.z, 0)) return false;
+  }
+  return true;
+}
+
 /** Raises the camera until the ground no longer hides the subject. */
 export function raiseForSight(world: HoleWorld, p: Vector3, subject: Vector3): void {
   const dx = p.x - subject.x;

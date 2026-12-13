@@ -66,6 +66,10 @@ export interface Hud {
   setMap(world: HoleWorld | null, lies: { position: Vec3; color: string }[], aim: { from: Vec3; heading: number; landing: Vec3 | null } | null): void;
   /** Re-render glyphs after a device change. */
   refreshDevice(): void;
+  /** Which side of the frame the golfer stands on; the swing meter takes the other bottom corner. */
+  setGolferSide(side: 'left' | 'right'): void;
+  /** True once after the Next hint was clicked. */
+  takeNext(): boolean;
 }
 
 function readout(label: string): { el: HTMLElement; value: HTMLElement } {
@@ -84,7 +88,9 @@ export function createHud(input: InputManager): Hud {
   const pName = h('span', 'hud-player__name');
   const pToPar = h('span', 'hud-player__topar');
   const pThrow = h('div', 'hud-player__throw');
-  const player = h('div', 'hud-player', h('div', 'hud-player__top', pName, pToPar), pThrow);
+  // Which controller plays this turn, so a shared couch knows whose hands it is in.
+  const pDevice = h('div', 'hud-player__device');
+  const player = h('div', 'hud-player', h('div', 'hud-player__top', pName, pToPar), pThrow, pDevice);
   const holePanel = h('section', 'panel hud-hole', h('div', 'hud-hole__line', holeNum, holePar), holeName, player);
   holePanel.setAttribute('aria-label', 'Hole');
 
@@ -131,7 +137,9 @@ export function createHud(input: InputManager): Hud {
   const meterPower = h('span', 'hud-meter__power');
   const meterLabel = h('span', 'hud-meter__label', 'Power');
   const meterCanvas = h('canvas', 'hud-meter__canvas');
-  const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterCanvas);
+  // While swinging the meter is the only bottom panel, so it carries the swing's hints.
+  const meterHints = h('div', 'hud-meter__hints');
+  const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterCanvas, meterHints);
   meterPanel.setAttribute('aria-label', 'Swing meter');
 
   const flDist = readout('Distance');
@@ -151,13 +159,16 @@ export function createHud(input: InputManager): Hud {
   const shotPanel = h('section', 'panel hud-shot', shotGrid, hintList);
   shotPanel.setAttribute('aria-label', 'Shot');
 
+  // While swinging the meter sits alone in the bottom corner away from the golfer (CSS, by the
+  // golfer-left and golfer-right classes): the whole motion, x-step and all, must show.
   const el = h(
     'div',
     'hud',
     h('div', 'hud-row hud-row--top', holePanel, standings, h('div', 'hud-tr', windPanel, mapPanel)),
-    h('div', 'hud-row hud-row--bottom', discPanel, h('div', 'hud-center', liePanel, meterPanel, flightPanel), shotPanel),
+    h('div', 'hud-row hud-row--bottom', discPanel, meterPanel, h('div', 'hud-center', liePanel, flightPanel), shotPanel),
   );
   el.hidden = true;
+  el.classList.add('golfer-left');
 
   // Meter canvas follows its box. Reading layout only on resize keeps frames clean.
   let meterW = 520;
@@ -211,22 +222,39 @@ export function createHud(input: InputManager): Hud {
 
   let lastDevice: DeviceId = 'kbm';
   let lastHints: HudViewModel['hints'] = [];
+  let hintsInMeter = false;
+  let nextClicked = false;
 
   function renderHints(device: DeviceId, hints: HudViewModel['hints']): void {
     const kind = deviceKind(input, device);
     const nodes: HTMLElement[] = [];
     for (const hnt of hints) {
-      nodes.push(h('span', 'hint', glyphEl(glyphLabel(input, hnt.action as InputAction, device), kind), h('span', 'hint__label', hnt.label)));
+      // A hint may name its own glyph: the analog swing is a stick or a drag, not a button.
+      const label = hnt.glyph || glyphLabel(input, hnt.action as InputAction, device);
+      if (hnt.action === 'skip' && hnt.label === 'Next') {
+        // A mouse-only player has no B or Enter to hand, so Next is also a button to click.
+        const btn = h('button', 'hint hint--button', glyphEl(label, kind), h('span', 'hint__label', hnt.label));
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          nextClicked = true;
+        });
+        nodes.push(btn);
+        continue;
+      }
+      nodes.push(h('span', 'hint', glyphEl(label, kind), h('span', 'hint__label', hnt.label)));
     }
-    hintList.replaceChildren(...nodes);
+    (hintsInMeter ? meterHints : hintList).replaceChildren(...nodes);
+    (hintsInMeter ? hintList : meterHints).replaceChildren();
   }
 
   // Element-wise compares: building keys would allocate every frame.
-  let shownHints: { action: string; label: string }[] = [];
+  let shownHints: { action: string; label: string; glyph: string }[] = [];
   function sameHints(hints: HudViewModel['hints']): boolean {
     if (hints.length !== shownHints.length) return false;
     for (let i = 0; i < hints.length; i++) {
-      if (hints[i].action !== shownHints[i].action || hints[i].label !== shownHints[i].label) return false;
+      const a = hints[i];
+      const b = shownHints[i];
+      if (a.action !== b.action || a.label !== b.label || (a.glyph ?? '') !== b.glyph) return false;
     }
     return true;
   }
@@ -276,13 +304,22 @@ export function createHud(input: InputManager): Hud {
     if (p.phase !== vm.phase) {
       p.phase = vm.phase;
       const flying = vm.phase === 'flight' || vm.phase === 'result';
-      setShown(meterPanel, vm.phase === 'swing');
+      const swinging = vm.phase === 'swing';
+      setShown(meterPanel, swinging);
       setShown(flightPanel, flying);
-      // While swinging the meter takes the lie panel's place, so the golfer shows above it.
+      // While swinging the golfer, the meter, and the line are all that matter: the meter stands
+      // alone, with its hints, and nothing else sits at the bottom.
       setShown(liePanel, vm.phase === 'aim');
-      setShown(discPanel, !flying);
+      setShown(discPanel, vm.phase === 'aim');
+      setShown(shotPanel, !swinging);
       setShown(shotGrid, !flying);
       setClass(el, 'is-flight', flying);
+      setClass(el, 'is-swing', swinging);
+      if (hintsInMeter !== swinging) {
+        hintsInMeter = swinging;
+        // Never equal to a real list, so the hints redraw into their new home.
+        shownHints = [{ action: '', label: '', glyph: '\0' }];
+      }
       // At rest only the distance thrown still means something.
       setShown(flHeight.el, vm.phase === 'flight');
       setShown(flSpeed.el, vm.phase === 'flight');
@@ -322,6 +359,9 @@ export function createHud(input: InputManager): Hud {
       p.pFor = vm.player.forScore;
       setText(pThrow, vm.player.forScore ? `Throw ${vm.player.throwNumber}, ${vm.player.forScore}` : `Throw ${vm.player.throwNumber}`);
     }
+    // setText and setShown skip unchanged values, so a repeat model still touches no DOM.
+    setText(pDevice, vm.player.deviceLabel ?? '');
+    setShown(pDevice, !!vm.player.deviceLabel);
 
     // Standings.
     if (vm.standings.length > 1) {
@@ -432,7 +472,7 @@ export function createHud(input: InputManager): Hud {
     // Hints.
     if (p.device !== vm.device || !sameHints(vm.hints)) {
       p.device = vm.device;
-      shownHints = vm.hints.map((x) => ({ action: x.action, label: x.label }));
+      shownHints = vm.hints.map((x) => ({ action: x.action, label: x.label, glyph: x.glyph ?? '' }));
       lastDevice = vm.device;
       lastHints = vm.hints;
       renderHints(vm.device, vm.hints);
@@ -509,6 +549,15 @@ export function createHud(input: InputManager): Hud {
     },
     refreshDevice() {
       renderHints(lastDevice, lastHints);
+    },
+    setGolferSide(side) {
+      setClass(el, 'golfer-left', side === 'left');
+      setClass(el, 'golfer-right', side === 'right');
+    },
+    takeNext() {
+      const was = nextClicked;
+      nextClicked = false;
+      return was;
     },
   };
 }

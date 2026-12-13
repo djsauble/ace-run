@@ -11,9 +11,25 @@ npm run dev        # http://localhost:5199
 
 It needs Node 22 or later. Screenshots and the end-to-end test need Google Chrome installed. Nothing else downloads a browser.
 
+## Starting a round
+
+Play (or Practice) opens Setup: the course, the holes, the mode, the wind, the time of day, and the gimme. Next: players opens the lobby, where everyone joins on the controller they will play with. Nobody picks a device from a list.
+
+- **Join.** Pick up a controller and press A, or Space on a keyboard. That device takes the next open slot and buzzes. From then on its buttons move only its own slot, so everyone picks at once.
+- **Pick.** Left and right change the golfer; friends come first. Down opens the rest: swing (3-click or analog), difficulty, tee, and, on a keyboard, a name. Enter saves the name and closes the options. The defaults are 3-click, Amateur, the pro tee, and the golfer's name. Two players may pick the same golfer; the second gets a number after the name.
+- **Which slot is mine?** Hold any button or stick. Your slot lights up and says so.
+- **Ready.** A marks the slot ready. B (Esc on a keyboard) un-readies it, and again leaves the slot. B from a device with no slot goes back to Setup; while others are in, it asks for a second B first, since everyone would have to join again.
+- **Share a device.** For pass-and-play on one keyboard or one pad, press Tab on the keyboard or X on the pad to add another player on it. The device picks for its newest player first.
+- **Start.** When everyone who joined is ready, the next A from any of them tees off. Practice is one player, match play two, skins two to four, and stroke play one to four. The screen says what is missing.
+- **Drops.** A controller that drops leaves its slot waiting. The next free controller to press A takes it over, golfer and all. A shared controller that comes back brings all its players back with one press.
+- **Other pads.** Each joined slot shows its own pad's buttons. When every pad in use is a PlayStation pad, the open slots say ✕ and □ instead of A and X; on Nintendo pads, B and Y.
+- **Mouse.** Clicks act as the keyboard: Join, the arrows, Ready, and Start round.
+
+The lobby remembers each slot's golfer and options for next time, but everyone presses to join every time. Play again and Restart keep the same players. In the round, the player chip names the device whose turn it is, and that controller buzzes as the turn starts (when Rumble is on in Settings).
+
 ## Controls
 
-Menus take any device. In a round, each player uses the device they picked in Setup.
+Menus take any device. In a round, each player uses the device they joined with in the lobby.
 
 | Action | Keyboard and mouse | Gamepad |
 | --- | --- | --- |
@@ -32,12 +48,14 @@ Menus take any device. In a round, each player uses the device they picked in Se
 | Caddie reset | C | Right stick click |
 | Swing, 3-click | Space or left click | A |
 | Swing, analog | Left-drag down, flick up | Right stick down, then up |
-| Skip or fast-forward | Space or Enter | A |
+| Next, skip, or fast-forward (held) | Enter, or click Next | B |
 | Retry, in practice | R | View, held |
 | Pause | Esc | Menu |
 | Menus | Arrows or WASD, Enter, Esc | D-pad or left stick, A, B |
 
 The 3-click swing: press to start the meter, press again to lock the power, press a third time at the line.
+
+The swing button only swings (and confirms in menus). Next after a throw, skipping the flyover, and fast-forward are on B or Enter, which do nothing while aiming, so anyone can press Next without starting the next player's throw. A new turn also ignores the swing button until its player has let go of it for a moment.
 
 ## Quick start
 

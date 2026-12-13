@@ -35,6 +35,8 @@ export interface GroundArrays {
   sets: SetId[];
   /** Array layer for each slot, in SLOTS order. */
   slotLayer: number[];
+  /** Array layer for steep rock (cliff faces), which may differ from the rock slot's top layer. */
+  rockSideLayer: number;
 }
 
 interface Counted<T> {
@@ -84,7 +86,7 @@ export function acquireGroundArrays(ace: AceRenderer, theme: ThemeId): { value: 
 }
 
 async function buildGroundArrays(ace: AceRenderer, theme: ThemeId): Promise<GroundArrays> {
-  const { sets, slotLayer } = themeLayers(theme);
+  const { sets, slotLayer, rockSideLayer } = themeLayers(theme);
   const S = LAYER_SIZE;
   const layerBytes = S * S * 4;
   const albedo = new Uint8Array(layerBytes * sets.length);
@@ -159,7 +161,7 @@ async function buildGroundArrays(ace: AceRenderer, theme: ThemeId): Promise<Grou
     t.name = `ace-ground-${theme}-${srgb ? 'albedo' : 'detail'}`;
     return t;
   };
-  return { albedo: make(albedo, true), detail: make(detail, false), sets, slotLayer };
+  return { albedo: make(albedo, true), detail: make(detail, false), sets, slotLayer, rockSideLayer };
 }
 
 /* ───────────────────────────── Noise ───────────────────────────── */

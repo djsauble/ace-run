@@ -18,9 +18,10 @@ import { bi, BONE_COUNT, BONE_NAMES, PARENT } from '../character/rig';
 import { throwMotion } from '../character/throws';
 import type { HumanAsset } from './asset';
 import { buildHuman, type HumanBuild } from './build';
-import { createDqDepthMaterial, createDqUniforms, writeDq } from './dq';
+import { createDqDepthMaterial, createDqUniforms, restSlot, writeDq } from './dq';
 import { createHeldDisc } from './disc';
-import { createBodyMaterial, createEyeMaterial, createHairCardMaterial } from './material';
+import { createBodyMaterial, createHairCardMaterial } from './material';
+import { createEyeMaterial } from './parts/face-eyes';
 import { createPartContext } from './parts/context';
 import { applyHide } from './parts/hide';
 import { CLOTHING_PARTS, PARTS } from './parts/index';
@@ -45,6 +46,23 @@ export interface HumanView extends CharacterView {
 const FADE_S = 0.22;
 const LBS_MIX = 0.5;
 
+export type ShoulderSkin = 'rest' | 'humerus' | 'solver';
+
+/**
+ * Rest arm directions for two-stage skinning, in the clavicle's frame for the right side (mirror x
+ * for the left). Each is near the center of the directions that arm takes across every throw, shot,
+ * and clip, so the swing from it stays under about 140 degrees: the throwing arm points forward
+ * and a little down, the other arm forward and further down.
+ */
+const REST_DIR = {
+  throwing: new THREE.Vector3(0, -0.3, -0.95).normalize(),
+  other: new THREE.Vector3(0, -0.6, -0.8).normalize(),
+};
+/** Share of the humerus's twist (from the rest) that the shoulder's upper-arm bone takes. */
+const SHOULDER_TWIST = 0;
+/** Share of the arm's swing (from the rest) that the shoulder helper, the deltoid's cap, takes. */
+const HELPER_SWING = 0.5;
+
 /** Where the throw model releases the disc (DESIGN section 6), as character.ts computes it. */
 export function releasePoint(def: GolferDef, style: ThrowStyle, shot: ShotType, lie: Vec3, heading: number, out: Vec3): Vec3 {
   const s = def.appearance.heightM / RELEASE_HEIGHT_REF_M;
@@ -65,8 +83,15 @@ export interface HumanViewOptions {
   showBones?: string[];
   /** How much linear blending mixes into dual-quaternion skinning at the shoulders, 0..1. */
   lbsMix?: number;
-  /** Shoulder skinning from the humerus and clavicle rather than the solver's swing bones. Default on. */
-  shoulderSkin?: boolean;
+  /**
+   * Shoulder skinning. 'rest' (default, or true): two-stage skinning through a mid-throw rest, the
+   * shoulder following the arm's swing from that rest and the humerus's twist spread down the upper
+   * arm. 'humerus': the upper arm rigid with the humerus, measured from the bind. 'solver' (or
+   * false): the solver's own swing and twist bones, measured from the bind. For comparisons.
+   */
+  shoulderSkin?: boolean | ShoulderSkin;
+  /** Debug: override the shoulder's swing and twist shares (HELPER_SWING, SHOULDER_TWIST). */
+  shoulderTune?: { helper?: number; twist?: number };
   /** Debug: more builders, run after the fixed parts with the same context (probes, prototypes). */
   debugParts?: PartBuilder[];
 }
@@ -101,8 +126,10 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
 
   const dq = createDqUniforms(BONE_COUNT);
   dq.uLbsMix.value = opts.lbsMix ?? LBS_MIX;
-  const shoulderSkin = opts.shoulderSkin ?? true;
+  const shoulderSkin: ShoulderSkin = opts.shoulderSkin === false ? 'solver' : opts.shoulderSkin === true || opts.shoulderSkin === undefined ? 'rest' : opts.shoulderSkin;
   const depthMat = createDqDepthMaterial(dq, BONE_COUNT);
+  const helperSwing = opts.shoulderTune?.helper ?? HELPER_SWING;
+  const shoulderTwist = opts.shoulderTune?.twist ?? SHOULDER_TWIST;
 
   // Parts, in a fixed order, from one shared context. A failing part is left out, loudly.
   const ctx = createPartContext(asset, def, build, bones, dq, depthMat);
@@ -147,6 +174,8 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
   lashes.renderOrder = 3;
   for (const m of [eyes, brows, lashes]) {
     m.frustumCulled = false;
+    // A brim's or a brow's shade reaches the eyes as it does the skin around them.
+    m.receiveShadow = true;
     headGroup.add(m);
   }
 
@@ -196,37 +225,91 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
 
   const uFor = (phase: ThrowPhase, t: number) => (phase === 'address' ? 0 : phase === 'backswing' ? clamp01(t) : 1 + clamp01(t));
 
+  /*
+   * Skinning. The pose solver's bones are measured from the arms-down bind, and a throw takes the
+   * arm 160 to 180 degrees from there, where the shoulder blend crumples or balloons and swing and
+   * twist come apart. So skin is measured from a rest in the middle of the throwing range (REST_DIR;
+   * dq.ts runs bind -> rest -> pose): the shoulder helper takes half the arm's swing from the rest,
+   * the upper-arm bone the whole swing, and the humerus's twist about its own axis spreads down the
+   * upper arm through the twist bones, as it does in a real arm. Pivots stay where the solver put
+   * them; only rotations of the shoulder chain differ from the solver's.
+   */
+  const restRot = BONE_NAMES.map(() => new THREE.Quaternion());
+  const restPos = bindV.map((v) => v.clone());
+  const SH = (['R', 'L'] as const).map((S) => {
+    const sg = S === 'R' ? 1 : -1;
+    const throwing = (S === 'R') !== lefty;
+    const C = (throwing ? REST_DIR.throwing : REST_DIR.other).clone();
+    C.x *= sg;
+    const D = new THREE.Vector3(rig.armDirR[0] * sg, rig.armDirR[1], rig.armDirR[2]);
+    const Q = new THREE.Quaternion().setFromUnitVectors(D, C);
+    return {
+      C, Q, halfQ: new THREE.Quaternion().slerp(Q, helperSwing),
+      clav: bi(`clavicle_${S}`), helper: bi(`shoulderHelper_${S}`), ua: bi(`upperarm_${S}`),
+      tw1: bi(`upperarmTwist1_${S}`), tw2: bi(`upperarmTwist2_${S}`), full: bi(`upperarmFull_${S}`),
+      slot: S === 'R' ? 0 : 2,
+    };
+  });
+  if (shoulderSkin === 'rest') {
+    for (const c of SH) {
+      const pivot = bindV[c.ua];
+      for (const [slot, q] of [[c.slot, c.Q], [c.slot + 1, c.halfQ]] as const) {
+        tmpT.copy(pivot).applyQuaternion(q);
+        tmpT.subVectors(pivot, tmpT);
+        writeDq(q, tmpT, dq.uDqRestReal.value, dq.uDqRestDual.value, slot);
+      }
+    }
+    BONE_NAMES.forEach((n, i) => {
+      const s = restSlot(n);
+      if (s < 0) return;
+      const c = SH[s < 2 ? 0 : 1];
+      const q = s % 2 === 0 ? c.Q : c.halfQ;
+      restRot[i].copy(q);
+      restPos[i].copy(bindV[i]).sub(bindV[c.ua]).applyQuaternion(q).add(bindV[c.ua]);
+    });
+  }
+
+  const skinQ = new THREE.Quaternion(), relQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
+  const swQ = new THREE.Quaternion(), twQ = new THREE.Quaternion(), dirV = new THREE.Vector3();
+  const restInv = new THREE.Quaternion();
+  const shoulderOf = new Map<number, (typeof SH)[number]>();
+  for (const c of SH) for (const i of [c.helper, c.ua, c.tw1, c.tw2]) shoulderOf.set(i, c);
+
   const writeSkin = (sol: Solved) => {
     for (let i = 0; i < BONE_COUNT; i++) {
-      const q = shoulderSkin ? skinRotation(sol, i) : sol.rot[i];
-      tmpT.copy(bindV[i]).applyQuaternion(q);
+      const q = skinRotation(sol, i);
+      // From the rest to the pose: rotate by q * rest^-1 about where the bone rests.
+      skinQ.copy(q).multiply(restInv.copy(restRot[i]).invert());
+      tmpT.copy(restPos[i]).applyQuaternion(skinQ);
       tmpT.subVectors(sol.pos[i], tmpT);
-      writeDq(q, tmpT, dq.uDqReal.value, dq.uDqDual.value, i);
+      writeDq(skinQ, tmpT, dq.uDqReal.value, dq.uDqDual.value, i);
     }
   };
 
-  /*
-   * Skinning rotations for the shoulder chain. The solver's swing-only upper-arm bone and its
-   * half-way helper are measured from the arms-down bind, and a throw takes the arm 160 to 180
-   * degrees from there, where swing and twist come apart. For skin we instead keep the upper arm
-   * rigid with the humerus (it turns at the joint, not along the bone) and put the helper on the
-   * shortest arc between clavicle and humerus. Pivots stay where the solver put them.
-   */
-  const SH = (['R', 'L'] as const).map((S) => ({
-    clav: bi(`clavicle_${S}`), helper: bi(`shoulderHelper_${S}`), ua: bi(`upperarm_${S}`),
-    tw1: bi(`upperarmTwist1_${S}`), tw2: bi(`upperarmTwist2_${S}`), full: bi(`upperarmFull_${S}`),
-  }));
-  const skinQ = new THREE.Quaternion(), relQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
+  /** A shoulder-chain bone's skinning rotation (root space, bind to pose); others are the solver's. */
+  const outQ = new THREE.Quaternion();
   const skinRotation = (sol: Solved, i: number): THREE.Quaternion => {
-    for (const c of SH) {
-      if (i !== c.helper && i !== c.ua && i !== c.tw1 && i !== c.tw2) continue;
-      const rc = sol.rot[c.clav], rf = sol.rot[c.full];
-      relQ.copy(rc).invert().multiply(rf);
+    const c = shoulderOf.get(i);
+    if (!c || shoulderSkin === 'solver') return sol.rot[i];
+    const rc = sol.rot[c.clav], rf = sol.rot[c.full];
+    relQ.copy(rc).invert().multiply(rf);
+    if (shoulderSkin === 'humerus') {
+      // The upper arm rigid with the humerus, the helper on the shortest arc from the clavicle.
       if (relQ.w < 0) relQ.set(-relQ.x, -relQ.y, -relQ.z, -relQ.w);
-      const f = i === c.helper ? 0.5 : 1;
-      return skinQ.copy(rc).multiply(relQ.slerp(idQ, 1 - f));
+      return outQ.copy(rc).multiply(relQ.slerp(idQ, i === c.helper ? 0.5 : 0));
     }
-    return sol.rot[i];
+    // From the rest: B = rel * Q^-1 = swing(C -> d) * twist(C, psi).
+    relQ.multiply(restInv.copy(c.Q).invert());
+    dirV.copy(c.C).applyQuaternion(relQ);
+    swQ.setFromUnitVectors(c.C, dirV);
+    if (i === c.helper) return outQ.copy(rc).multiply(twQ.identity().slerp(swQ, helperSwing)).multiply(c.halfQ);
+    twQ.copy(swQ).invert().multiply(relQ);
+    let psi = 2 * Math.atan2(twQ.x * c.C.x + twQ.y * c.C.y + twQ.z * c.C.z, twQ.w);
+    if (psi > Math.PI) psi -= 2 * Math.PI;
+    if (psi < -Math.PI) psi += 2 * Math.PI;
+    const f = i === c.ua ? shoulderTwist : i === c.tw1 ? (1 + 2 * shoulderTwist) / 3 : (2 + shoulderTwist) / 3;
+    twQ.setFromAxisAngle(c.C, psi * f);
+    return outQ.copy(rc).multiply(swQ).multiply(twQ).multiply(c.Q);
   };
 
   const solveAndApply = (s: PoseSpec, motion: Motion | null, solved = false) => {
