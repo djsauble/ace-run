@@ -563,7 +563,9 @@ Dead zone 0.15. Rumble on chains, trunk hits, and a perfect swing when `settings
 
 ## 16. Audio
 
-All sound is synthesized with Web Audio. No samples.
+Every sound effect and ambience is synthesized with Web Audio. No samples. The soundtrack is the one exception: recorded music, public domain (CC0) only.
+
+- Soundtrack: a menu theme and a round playlist, streamed, never decoded whole, and not requested until music is wanted. `setMusic('menu' | 'round' | null)` crossfades between them. The default level sits under the effects so the chains ring over it. `assets/manifests/music.json` lists the tracks; `npm run music` re-fetches them, checks each license page, measures loudness, and writes `public/assets/credits/music.md`. Swap a track by editing the manifest.
 
 - Ambience by theme: wind through firs and a creek; surf and gulls; dry wind and a far raven. Wind level follows wind speed.
 - The disc: a snap at release, a whir in flight that follows speed and pans with position.

@@ -1,20 +1,25 @@
 /**
- * The swing meter, drawn on a canvas from SwingState.
+ * The swing meter (DESIGN §14). One horizontal track in power units: the release line at power 0
+ * near the left end, power filling to the right, 100% to 115% the hatched overswing zone.
  *
- * One horizontal track in power units. The release line sits at power 0, near the left end.
- * Power fills to the right; 100% to 115% is the overswing zone. In the forward phase the live
- * marker runs back to the line, and the last ±1.5 timing units are drawn at a fixed scale around
- * the line, so the perfect and good zones are true to size.
+ * One scale for the whole swing. The three-click needle runs from the lock notch through the line
+ * to the shank point in one straight line, and the zones are drawn at that line's scale
+ * (ScaledSwingState.markerScale), so a zone's width on the meter is its width in time and the
+ * needle never changes speed or jumps on the way.
+ *
+ * The still parts draw on two canvases, under and over the power fill. The fill and the needle are
+ * layers of their own that hud.ts moves by transform only.
  */
-import { TUNING } from '../tuning';
 import type { SwingState } from '../core/types';
+import type { ScaledSwingState } from '../input';
 
 export const COLORS = { ink: '#343231', paper: '#FAF9F6', lime: '#32CD32', dim: '#8d8984' } as const;
+const FONT = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
 
 /** Track span in power units. The left margin holds late presses (marker up to +1.5). */
 export const TRACK_MIN = -0.24;
 export const TRACK_MAX = 1.15;
-/** Power units per timing unit near the release line. */
+/** Power units per marker unit for a state that carries no scale (made by hand, in debug scenes). */
 export const TIMING_SCALE = 0.14;
 export const MARKER_LIMIT = 1.5;
 
@@ -22,98 +27,83 @@ export function powerToX(p: number, x0: number, w: number): number {
   return x0 + ((p - TRACK_MIN) / (TRACK_MAX - TRACK_MIN)) * w;
 }
 
-/** Track position (power units) of a timing marker value. Late (positive) is left of the line. */
-export function markerToPower(marker: number): number {
-  return -marker * TIMING_SCALE;
+/** Track position (power units) of a marker value. Late (positive) is left of the line. */
+export function markerToPower(marker: number, scale = TIMING_SCALE): number {
+  return -marker * scale;
+}
+
+/** Fraction of the track, 0 at TRACK_MIN and 1 at TRACK_MAX. */
+export function trackFraction(p: number): number {
+  const f = (p - TRACK_MIN) / (TRACK_MAX - TRACK_MIN);
+  return f < 0 ? 0 : f > 1 ? 1 : f;
 }
 
 /**
- * Follows one swing to place the live marker. The controller reports `marker` only near the line
- * (it clamps at -1.5 while far away), so the run back from the locked power is estimated from the
- * same clock the controller uses, with the meter speed inferred from the climb.
+ * Power units per marker unit for this swing, or null while the zones have no size yet (before the
+ * lock). States the controllers make always say; one without the field (made by hand, in debug
+ * scenes) is drawn at the fixed TIMING_SCALE.
  */
-export class MeterTracker {
-  private meterSpeed = 1;
-  private forwardAt = -1;
-  private lastElapsed = -1;
-  private putt = false;
-
-  reset(putt: boolean): void {
-    this.meterSpeed = 1;
-    this.forwardAt = -1;
-    this.lastElapsed = -1;
-    this.putt = putt;
-  }
-
-  /** Live marker position in power units. */
-  position(s: SwingState): number {
-    if (s.elapsed < this.lastElapsed) this.reset(this.putt);
-    this.lastElapsed = s.elapsed;
-    if (s.phase === 'backswing' || s.phase === 'ready') {
-      if (s.lockedPower === null && s.power > 0.05 && s.power < 0.98 && s.elapsed > 0.05) {
-        const climb = this.putt ? TUNING.swing.climbPuttS : TUNING.swing.climbS;
-        const est = (s.power * climb) / s.elapsed;
-        if (est > 0.4 && est < 3) this.meterSpeed = est;
-      }
-      return s.power;
-    }
-    if (s.phase === 'forward') {
-      if (this.forwardAt < 0) this.forwardAt = s.elapsed;
-      if (s.marker !== null && s.marker > -MARKER_LIMIT + 1e-3) return markerToPower(s.marker);
-      const locked = s.lockedPower ?? s.power;
-      // A controller that animates `power` on the way back is the best source.
-      if (s.power < locked - 1e-3) return Math.max(MARKER_LIMIT * TIMING_SCALE, s.power);
-      const run = (TUNING.swing.forwardBaseS + TUNING.swing.forwardPerPowerS * locked) / this.meterSpeed;
-      const t = Math.min(1, (s.elapsed - this.forwardAt) / run);
-      return Math.max(MARKER_LIMIT * TIMING_SCALE, locked * (1 - t));
-    }
-    if (s.result && s.result.mechanic === 'threeClick') return markerToPower(s.result.timing);
-    if (s.marker !== null) return markerToPower(s.marker);
-    return s.lockedPower ?? s.power;
-  }
+export function markerScaleOf(s: SwingState): number | null {
+  const k = (s as Partial<ScaledSwingState>).markerScale;
+  return k === undefined ? TIMING_SCALE : k;
 }
 
-export interface MeterLayout {
-  w: number;
-  h: number;
+/**
+ * Where the needle sits on the power scale. Inside the timing range the marker places it; beyond
+ * it (far from the line) `power` carries the same straight run. The two agree where both hold, so
+ * the needle never changes speed or jumps as it enters the window.
+ */
+export function needlePower(s: SwingState): number {
+  const k = markerScaleOf(s);
+  if (k !== null && s.marker !== null && s.marker > -MARKER_LIMIT) return markerToPower(s.marker, k);
+  return s.power;
 }
 
-/** Everything the draw reads. Compared field by field so an unchanged swing costs no draw. */
-export interface MeterInput {
-  phase: SwingState['phase'];
-  power: number;
+/** The power fill: the climbing marker, then the locked power. */
+export function fillPower(s: SwingState): number {
+  return s.lockedPower ?? s.power;
+}
+
+/** The meter's still parts. Compared field by field so an unchanged swing costs no draw. */
+export interface MeterFrame {
   locked: number | null;
-  pos: number;
+  /** Power units per marker unit for the zones. Null hides them. */
+  scale: number | null;
   perfect: number;
   good: number;
   target: number | null;
-  showZones: boolean;
-  quality: string;
 }
 
-export function sameMeter(a: MeterInput, b: MeterInput): boolean {
-  return (
-    a.phase === b.phase && a.power === b.power && a.locked === b.locked && a.pos === b.pos && a.perfect === b.perfect &&
-    a.good === b.good && a.target === b.target && a.showZones === b.showZones && a.quality === b.quality
-  );
+export function sameFrame(a: MeterFrame, b: MeterFrame): boolean {
+  return a.locked === b.locked && a.scale === b.scale && a.perfect === b.perfect && a.good === b.good && a.target === b.target;
 }
 
-const FONT = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
+/** Track geometry in CSS pixels for a meter box of w × h. The layers and both canvases share it. */
+export interface MeterGeom {
+  w: number;
+  h: number;
+  padX: number;
+  tw: number;
+  top: number;
+  th: number;
+  fillH: number;
+}
 
-/** Draw in CSS pixels; the caller scales the context for the device pixel ratio. */
-export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: MeterInput): void {
-  const { w, h } = L;
-  ctx.clearRect(0, 0, w, h);
+export function meterGeom(w: number, h: number): MeterGeom {
   const padX = 14;
-  const tw = w - padX * 2;
   const top = 30;
   const th = Math.max(26, h - top - 26);
+  return { w, h, padX, tw: w - padX * 2, top, th, fillH: Math.round(th * 0.62) };
+}
+
+/** Under the fill: the track, the overswing hatch, the timing zones, and the ticks. */
+export function drawMeterUnder(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame): void {
+  const { w, h, padX, tw, top, th, fillH } = g;
+  ctx.clearRect(0, 0, w, h);
   const x = (p: number) => powerToX(p, padX, tw);
-  const xLine = x(0);
   const x100 = x(1);
   const xMax = x(TRACK_MAX);
 
-  // Track.
   ctx.fillStyle = COLORS.ink;
   ctx.fillRect(padX, top, tw, th);
 
@@ -132,20 +122,13 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
   }
   ctx.restore();
 
-  // Power fill, top two thirds of the track.
-  const fillH = Math.round(th * 0.62);
-  const fillTo = m.locked ?? m.power;
-  if (fillTo > 0) {
-    ctx.fillStyle = COLORS.paper;
-    ctx.fillRect(xLine, top, Math.max(0, x(Math.min(TRACK_MAX, fillTo)) - xLine), fillH);
-  }
-
-  // Timing zones, bottom band, centered on the release line.
-  if (m.showZones) {
+  // Timing zones, bottom band, centered on the release line, at the needle's own scale: the needle
+  // spends exactly goodMs crossing each half of the good zone.
+  if (m.scale !== null && m.good > 0) {
     const zy = top + fillH + 3;
     const zh = th - fillH - 3;
-    const gw = m.good * TIMING_SCALE;
-    const pw = m.perfect * TIMING_SCALE;
+    const gw = m.good * m.scale;
+    const pw = m.perfect * m.scale;
     ctx.fillStyle = COLORS.dim;
     ctx.fillRect(x(-gw), zy, x(gw) - x(-gw), zh);
     ctx.fillStyle = COLORS.lime;
@@ -155,22 +138,28 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
   // Ticks every 25%.
   ctx.fillStyle = COLORS.dim;
   for (let p = 0.25; p < 1.01; p += 0.25) ctx.fillRect(Math.round(x(p)) - 1, top + th - 8, 2, 8);
+}
 
-  // Frame.
+/** Over the fill: the frame, the 100% rule, the release line, the lock notch, the caddie tick, and labels. */
+export function drawMeterOver(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame): void {
+  const { w, h, padX, tw, top, th, fillH } = g;
+  ctx.clearRect(0, 0, w, h);
+  const x = (p: number) => powerToX(p, padX, tw);
+  const xLine = x(0);
+  const x100 = x(1);
+
   ctx.strokeStyle = COLORS.paper;
   ctx.lineWidth = 2;
   ctx.strokeRect(padX + 1, top + 1, tw - 2, th - 2);
-  // 100% rule.
   ctx.fillStyle = COLORS.paper;
   ctx.fillRect(Math.round(x100) - 1, top, 2, th);
 
-  // Release line: lime, the center of the sweet spot, so the paper marker never blends into it.
+  // Release line: lime, the center of the sweet spot, so the paper needle never blends into it.
   ctx.fillStyle = COLORS.ink;
   ctx.fillRect(Math.round(xLine) - 3, top - 6, 6, th + 12);
   ctx.fillStyle = COLORS.lime;
   ctx.fillRect(Math.round(xLine) - 2, top - 6, 4, th + 12);
 
-  // Locked power notch.
   if (m.locked !== null) {
     const lx = Math.round(x(Math.min(TRACK_MAX, m.locked)));
     ctx.fillStyle = COLORS.paper;
@@ -182,7 +171,7 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
   ctx.textBaseline = 'alphabetic';
   if (m.target !== null) {
     const cx = Math.round(x(m.target));
-    // Hollow, so it never reads as the live marker's solid pointer.
+    // Hollow, so it never reads as the live needle's solid pointer.
     ctx.strokeStyle = COLORS.paper;
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -208,25 +197,6 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
     ctx.fillText(label, lx, top - 6);
   }
 
-  // Live marker: a paper needle with an ink keyline and pointers, so it stands apart from the lime zone.
-  if (m.phase !== 'ready' && m.phase !== 'cancelled') {
-    const mx = Math.round(x(Math.max(TRACK_MIN, Math.min(TRACK_MAX, m.pos))));
-    ctx.fillStyle = COLORS.ink;
-    ctx.fillRect(mx - 4, top - 4, 8, th + 8);
-    ctx.fillStyle = COLORS.paper;
-    ctx.fillRect(mx - 2, top - 4, 4, th + 8);
-    ctx.beginPath();
-    ctx.moveTo(mx - 8, top - 16);
-    ctx.lineTo(mx + 8, top - 16);
-    ctx.lineTo(mx, top - 4);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = COLORS.ink;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-
-  // Labels under the track.
   ctx.fillStyle = COLORS.paper;
   const by = top + th + 20;
   ctx.textAlign = 'center';
@@ -234,3 +204,20 @@ export function drawMeter(ctx: CanvasRenderingContext2D, L: MeterLayout, m: Mete
   ctx.fillText('100', x100, by);
   ctx.textAlign = 'left';
 }
+
+/**
+ * The needle as SVG, drawn around x = 0 of its own box: a paper bar with an ink keyline and a
+ * pointer above the track. `left` and `top` place the box in the meter's coordinates.
+ */
+export function needleSvg(g: MeterGeom): { svg: string; left: number; top: number; width: number; height: number } {
+  const bar = g.th + 8;
+  const height = 14 + bar;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="${height}" viewBox="0 0 20 ${height}" aria-hidden="true">` +
+    `<rect x="6" y="14" width="8" height="${bar}" fill="${COLORS.ink}"/>` +
+    `<rect x="8" y="14" width="4" height="${bar}" fill="${COLORS.paper}"/>` +
+    `<path d="M2 2 L18 2 L10 14 Z" fill="${COLORS.paper}" stroke="${COLORS.ink}" stroke-width="2"/>` +
+    '</svg>';
+  return { svg, left: -10, top: g.top - 18, width: 20, height };
+}
+

@@ -1,19 +1,92 @@
 /**
  * Swing mechanics (DESIGN §7). Pure state machines: no DOM, numbers from TUNING.swing.
  *
- * Frame-rate independence: the power meter is a closed-form function of time, presses can
- * carry a sub-frame offset (`pressAgoS`), and stick and drag crossings are interpolated inside
- * the frame. The same physical input gives the same SwingResult at any frame rate.
+ * Frame-rate independence: the meter is a closed-form function of time, written once as straight
+ * keys (powerKeys, runKeys, tempoKeys) that both the controllers and the HUD read. Presses carry
+ * their own time (`pressAgoS`), and stick and drag crossings are interpolated inside the frame.
+ * The same physical input gives the same SwingResult at any frame rate, and a long frame neither
+ * slows the meter nor moves a press: the caller feeds real elapsed time.
  */
 import type {
   SwingContext, SwingController, SwingInput, SwingMechanic, SwingQuality, SwingResult, SwingState,
 } from '../core/types';
 import { TUNING } from '../tuning';
 
-/** A SwingInput that may say how long before the end of the frame the press happened. */
+/** A SwingInput that may say when its press happened. SwingInput has no room for times. */
 export interface TimedSwingInput extends SwingInput {
-  /** Seconds before the end of this frame that `press` happened. Clamped to 0..dt. Default 0. */
+  /**
+   * Seconds before the end of this update that `press` happened. Default 0. It may be longer than
+   * the update when a press is delivered late; the press still lands at its own time, unless the
+   * swing had already ended by then.
+   */
   pressAgoS?: number;
+  /** The press on the performance.now() clock (ms), when the device knows it. */
+  pressAtMs?: number;
+  /** When this input was sampled, on the performance.now() clock (ms): the end of its update. */
+  atMs?: number;
+}
+
+/**
+ * SwingState plus the scale the meter draws it at. SwingState's contract has no field for it, so it
+ * rides along the way TimedSwingInput.pressAgoS does.
+ *
+ * Field meanings, three-click: `power` is the needle on the power scale: the climbing marker in the
+ * backswing; in the forward phase the run from the lock back to the release line (lockedPower at
+ * the lock, 0 at the line, and 0 past it); when done, where the needle stopped, floored at 0.
+ * `marker` is the same run in timing units, clamped to ±timingClamp, null before the lock.
+ * Analog: `power` is the climbing marker, then the locked power; `marker` is the tempo.
+ */
+export interface ScaledSwingState extends SwingState {
+  /**
+   * Power units per marker unit, so marker m sits at −m × markerScale on the power scale and the
+   * zones are ±goodZone × markerScale and ±perfectZone × markerScale wide. Three-click: the run is
+   * one straight line from the lock notch through the line, so the scale is that line's slope times
+   * goodMs. Analog: TUNING.swing.analogMeterScale. Null until the power locks.
+   */
+  markerScale: number | null;
+}
+
+/** One key of a meter timeline. Straight lines between keys; the first and last values hold outside them. */
+export interface MeterKey {
+  /** Seconds. */
+  s: number;
+  value: number;
+}
+
+/**
+ * Where the meter goes, in seconds since the swing began (SwingState.elapsed), on the power scale.
+ * A null part is not moving. The arrays stay the same objects until the timeline changes.
+ */
+export interface MeterTimeline {
+  /** The power marker through climb, overswing, hold, and fall. Set during the backswing only. */
+  power: MeterKey[] | null;
+  /** The needle after the lock: the run to the line and past it (three-click), or the tempo (analog). */
+  marker: MeterKey[] | null;
+}
+
+/** A swing controller that can say where its meter will be. */
+export interface MeterSwingController extends SwingController {
+  readonly state: ScaledSwingState;
+  timeline(): MeterTimeline;
+}
+
+/** Value of a timeline at `s`. */
+export function evalKeys(keys: readonly MeterKey[], s: number): number {
+  const n = keys.length;
+  if (n === 0) return 0;
+  if (!(s > keys[0].s)) return keys[0].value;
+  for (let i = 1; i < n; i++) {
+    const b = keys[i];
+    if (s < b.s) {
+      const a = keys[i - 1];
+      return a.value + ((s - a.s) / (b.s - a.s)) * (b.value - a.value);
+    }
+  }
+  return keys[n - 1].value;
+}
+
+function shiftKeys(keys: readonly MeterKey[], by: number): MeterKey[] {
+  return keys.map((k) => ({ s: k.s + by, value: k.value }));
 }
 
 const T = () => TUNING.swing;
@@ -41,16 +114,22 @@ export function powerCurve(ctx: SwingContext): { climb: number; over: number; ho
   return { climb, over, hold, fall, end: climb + over + hold + fall };
 }
 
+/** The power marker as keys in seconds from the start of the backswing: climb, overswing, hold, fall. */
+export function powerKeys(ctx: SwingContext): MeterKey[] {
+  const { climb, over, hold, end } = powerCurve(ctx);
+  const max = T().maxPower;
+  return [
+    { s: 0, value: 0 },
+    { s: climb, value: 1 },
+    { s: climb + over, value: max },
+    { s: climb + over + hold, value: max },
+    { s: end, value: 0 },
+  ];
+}
+
 /** Power marker `s` seconds after the backswing began. Zero at and after the end of the fall. */
 export function powerAt(ctx: SwingContext, s: number): number {
-  const { climb, over, hold, fall, end } = powerCurve(ctx);
-  const max = T().maxPower;
-  if (s <= 0) return 0;
-  if (s <= climb) return s / climb;
-  if (s <= climb + over) return 1 + (max - 1) * ((s - climb) / over);
-  if (s <= climb + over + hold) return max;
-  if (s < end) return max * (1 - (s - climb - over - hold) / fall);
-  return 0;
+  return evalKeys(powerKeys(ctx), s);
 }
 
 /** Seconds into the backswing at which the climbing marker reaches `power`. */
@@ -72,6 +151,29 @@ export function releaseRunS(ctx: SwingContext, lockedPower: number): number {
 export function timingWindowsMs(ctx: SwingContext): { goodMs: number; perfectMs: number } {
   const w = windowScale(ctx);
   return { goodMs: T().goodMs * w, perfectMs: T().perfectMs * w };
+}
+
+/**
+ * Three-click: power units per timing unit for a run locked at `lockedPower`. The needle runs from
+ * the lock notch to the line at one speed, lockedPower / runS, and a timing unit is goodMs of it.
+ */
+export function runScale(ctx: SwingContext, lockedPower: number): number {
+  return (Math.max(0, lockedPower) * timingWindowsMs(ctx).goodMs) / (1000 * releaseRunS(ctx, lockedPower));
+}
+
+/**
+ * Three-click: the needle on the power scale, in seconds from the lock. One straight line from the
+ * locked power through the release line (0, at runS) to the shank point, timingClamp × goodMs late.
+ */
+export function runKeys(ctx: SwingContext, lockedPower: number): MeterKey[] {
+  const runS = releaseRunS(ctx, lockedPower);
+  const lateS = (T().timingClamp * timingWindowsMs(ctx).goodMs) / 1000;
+  const L = Math.max(0, lockedPower);
+  return [
+    { s: 0, value: L },
+    { s: runS, value: 0 },
+    { s: runS + lateS, value: (-L * lateS) / runS },
+  ];
 }
 
 /** Three-click quality from the miss in ms. */
@@ -97,13 +199,25 @@ export function tempoWindowMs(ctx: SwingContext): { lo: number; hi: number; mid:
   return { lo: mid - half, hi: mid + half, mid };
 }
 
-/** Tempo from the follow-through time: +1 rushed .. 0 ideal .. −1 lazy at the timeout. */
-export function tempoFromMs(ctx: SwingContext, ms: number): number {
+/**
+ * Analog: tempo as keys in seconds from the lock. +1 rushed until the rush span, down to 0 as the
+ * ideal window opens, 0 through it, then down to −1 (lazy) at the timeout.
+ */
+export function tempoKeys(ctx: SwingContext): MeterKey[] {
   const t = T();
   const { lo, hi } = tempoWindowMs(ctx);
-  if (ms < lo) return Math.min(1, (lo - ms) / (t.tempoRushSpanMs * windowScale(ctx)));
-  if (ms > hi) return -Math.min(1, (ms - hi) / Math.max(1, t.tempoTimeoutMs - hi));
-  return 0;
+  const span = t.tempoRushSpanMs * windowScale(ctx);
+  const keys: MeterKey[] = [];
+  if (lo - span > 0) keys.push({ s: 0, value: 1 }, { s: (lo - span) / 1000, value: 1 });
+  else keys.push({ s: 0, value: Math.min(1, lo / span) });
+  keys.push({ s: lo / 1000, value: 0 }, { s: hi / 1000, value: 0 });
+  keys.push({ s: (hi + Math.max(1, t.tempoTimeoutMs - hi)) / 1000, value: -1 });
+  return keys;
+}
+
+/** Tempo from the follow-through time: +1 rushed .. 0 ideal .. −1 lazy at the timeout. */
+export function tempoFromMs(ctx: SwingContext, ms: number): number {
+  return evalKeys(tempoKeys(ctx), ms / 1000);
 }
 
 /** Follow-through time (ms) that produces a given tempo. The inverse of tempoFromMs. */
@@ -137,45 +251,63 @@ export function msForFlickSpeed(pxPerS: number): number {
   return (t.mouseIdealFlickPxPerS * ((t.tempoIdealMinMs + t.tempoIdealMaxMs) / 2)) / Math.max(1e-6, pxPerS);
 }
 
-function freshState(): SwingState {
+function freshState(): ScaledSwingState {
   return {
     phase: 'ready', power: 0, lockedPower: null, marker: null,
-    perfectZone: 0, goodZone: 0, elapsed: 0, result: null,
+    perfectZone: 0, goodZone: 0, elapsed: 0, result: null, markerScale: null,
   };
 }
 
 /* ───────────────────────────── Three-click ───────────────────────────── */
 
-class ThreeClickController implements SwingController {
+/**
+ * Closed form in time: the state is a function of the clock and two moments, the start press and
+ * the lock press. So a press is judged at its own time even when it arrives a frame late, and a
+ * long frame changes nothing but how far the clock moved.
+ */
+class ThreeClickController implements MeterSwingController {
   readonly mechanic: SwingMechanic = 'threeClick';
-  readonly state: SwingState = freshState();
+  readonly state: ScaledSwingState = freshState();
   private ctx: SwingContext | null = null;
-  private back = 0;
-  private fwd = 0;
+  /** Seconds since start(). */
+  private clock = 0;
+  private tStart = 0;
+  private tLock = 0;
   private runS = 0;
+  private goodMs = 80;
+  private endS = 0;
+  private powerKeys: MeterKey[] = [];
+  private runKeys: MeterKey[] = [];
+  private readonly tl: MeterTimeline = { power: null, marker: null };
+  /** The same keys in seconds since the swing began, for timeline(). */
+  private powerTL: MeterKey[] = [];
+  private markerTL: MeterKey[] = [];
 
   start(ctx: SwingContext): void {
     this.ctx = ctx;
     Object.assign(this.state, freshState());
     // The marker is in timing units, so the good zone is always ±1 and the perfect zone a fixed
-    // fraction of it. Harder settings make the marker cross the zone faster instead.
+    // fraction of it. markerScale sizes them on the meter once the power locks.
     this.state.goodZone = 1;
     this.state.perfectZone = T().perfectMs / T().goodMs;
-    this.back = this.fwd = this.runS = 0;
+    this.clock = this.tStart = this.tLock = this.runS = 0;
+    this.goodMs = timingWindowsMs(ctx).goodMs;
+    this.endS = powerCurve(ctx).end;
+    this.powerKeys = this.powerTL = powerKeys(ctx);
+    this.runKeys = this.markerTL = [];
   }
 
-  update(dt: number, input: SwingInput): SwingState {
-    if (!this.ctx) return this.state;
-    const step = Math.max(0, dt);
+  update(dt: number, input: SwingInput): ScaledSwingState {
+    const s = this.state;
+    if (!this.ctx || s.phase === 'done' || s.phase === 'cancelled') return s;
+    this.clock += Math.max(0, dt);
     if (input.press) {
-      const ago = clamp((input as TimedSwingInput).pressAgoS ?? 0, 0, step);
-      this.advance(step - ago);
-      this.press();
-      this.advance(ago);
-    } else {
-      this.advance(step);
+      const ago = (input as TimedSwingInput).pressAgoS ?? 0;
+      const at = this.clock - (Number.isFinite(ago) ? Math.max(0, ago) : 0);
+      this.press(at);
     }
-    return this.state;
+    this.evaluate(this.clock);
+    return s;
   }
 
   cancel(): void {
@@ -185,61 +317,79 @@ class ThreeClickController implements SwingController {
     this.state.marker = null;
   }
 
-  private advance(dt: number): void {
-    const ctx = this.ctx!;
+  timeline(): MeterTimeline {
+    const p = this.state.phase;
+    this.tl.power = p === 'backswing' ? this.powerTL : null;
+    this.tl.marker = p === 'forward' ? this.markerTL : null;
+    return this.tl;
+  }
+
+  /** The state at time t, for any t since the current phase began. */
+  private evaluate(t: number): void {
     const s = this.state;
     if (s.phase === 'backswing') {
-      this.back += dt;
-      s.elapsed += dt;
-      if (this.back >= powerCurve(ctx).end) {
+      const back = t - this.tStart;
+      s.elapsed = back;
+      if (back >= this.endS) {
         this.cancel();
         return;
       }
-      s.power = powerAt(ctx, this.back);
+      s.power = evalKeys(this.powerKeys, back);
     } else if (s.phase === 'forward') {
-      this.fwd += dt;
-      s.elapsed += dt;
-      const { goodMs } = timingWindowsMs(ctx);
+      const fwd = t - this.tLock;
+      s.elapsed = t - this.tStart;
       const clampT = T().timingClamp;
-      const missMs = (this.fwd - this.runS) * 1000;
-      if (missMs >= clampT * goodMs) {
-        this.finish(clampT, 'shank');
+      const missMs = (fwd - this.runS) * 1000;
+      if (missMs >= clampT * this.goodMs) {
+        this.finish(clampT, 'shank', 0);
         return;
       }
-      s.marker = clamp(missMs / goodMs, -clampT, clampT);
-      // The power marker sweeps back from the lock to zero, which is the release line.
-      s.power = s.lockedPower! * Math.max(0, 1 - this.fwd / this.runS);
+      s.marker = clamp(missMs / this.goodMs, -clampT, clampT);
+      s.power = Math.max(0, evalKeys(this.runKeys, fwd));
     }
   }
 
-  private press(): void {
+  private press(at: number): void {
     const ctx = this.ctx!;
     const s = this.state;
     if (s.phase === 'ready') {
       s.phase = 'backswing';
-      this.back = 0;
+      this.tStart = at;
       s.elapsed = 0;
       s.power = 0;
-    } else if (s.phase === 'backswing') {
-      s.lockedPower = powerAt(ctx, this.back);
-      this.runS = releaseRunS(ctx, s.lockedPower);
-      this.fwd = 0;
+      return;
+    }
+    // A press cannot come before the phase it ends began.
+    if (s.phase === 'backswing') {
+      const t = Math.max(at, this.tStart);
+      // Delivered late, after the meter had already run out: the swing was cancelled by then.
+      this.evaluate(t);
+      if (s.phase !== 'backswing') return;
+      const locked = s.power;
+      s.lockedPower = locked;
+      this.tLock = t;
+      this.runS = releaseRunS(ctx, locked);
+      this.runKeys = runKeys(ctx, locked);
+      this.markerTL = shiftKeys(this.runKeys, t - this.tStart);
+      s.markerScale = runScale(ctx, locked);
       s.phase = 'forward';
-      const { goodMs } = timingWindowsMs(ctx);
-      s.marker = clamp((-this.runS * 1000) / goodMs, -T().timingClamp, T().timingClamp);
-    } else if (s.phase === 'forward') {
-      const missMs = (this.fwd - this.runS) * 1000;
-      const { goodMs } = timingWindowsMs(ctx);
+      return;
+    }
+    if (s.phase === 'forward') {
+      const t = Math.max(at, this.tLock);
+      this.evaluate(t);
+      if (s.phase !== 'forward') return;
+      const missMs = (t - this.tLock - this.runS) * 1000;
       const clampT = T().timingClamp;
-      this.finish(clamp(missMs / goodMs, -clampT, clampT), threeClickQuality(ctx, missMs));
+      this.finish(clamp(missMs / this.goodMs, -clampT, clampT), threeClickQuality(ctx, missMs), s.power);
     }
   }
 
-  private finish(timing: number, quality: SwingQuality): void {
+  private finish(timing: number, quality: SwingQuality, needle: number): void {
     const s = this.state;
     s.phase = 'done';
     s.marker = timing;
-    s.power = s.lockedPower ?? 0;
+    s.power = needle;
     s.result = { mechanic: 'threeClick', power: s.lockedPower ?? 0, timing, path: 0, tempo: 0, quality };
   }
 }
@@ -248,10 +398,15 @@ class ThreeClickController implements SwingController {
 
 interface MouseLockFrame { t0: number; t1: number; y0: number; y1: number; x0: number; x1: number }
 
-class AnalogController implements SwingController {
+class AnalogController implements MeterSwingController {
   readonly mechanic: SwingMechanic = 'analog';
-  readonly state: SwingState = freshState();
+  readonly state: ScaledSwingState = freshState();
   private ctx: SwingContext | null = null;
+  private readonly tl: MeterTimeline = { power: null, marker: null };
+  private powerTL: MeterKey[] = [];
+  private markerTL: MeterKey[] = [];
+  /** tLock the marker keys were built for, so a refined lock rebuilds them. */
+  private markerFor = NaN;
   private mode: 'none' | 'stick' | 'mouse' = 'none';
   /** Seconds since start(). */
   private clock = 0;
@@ -291,9 +446,28 @@ class AnalogController implements SwingController {
     this.mx = this.my = this.yLow = this.yLock = 0;
     this.postTravel = this.postTime = this.driftX = 0;
     this.pendingFinish = false;
+    this.powerTL = powerKeys(ctx);
+    this.markerTL = [];
+    this.markerFor = NaN;
   }
 
-  update(dt: number, input: SwingInput): SwingState {
+  timeline(): MeterTimeline {
+    const p = this.state.phase;
+    this.tl.power = p === 'backswing' ? this.powerTL : null;
+    if (p === 'forward' && this.ctx) {
+      if (this.markerFor !== this.tLock) {
+        this.markerFor = this.tLock;
+        const k = T().analogMeterScale;
+        this.markerTL = tempoKeys(this.ctx).map((key) => ({ s: key.s + this.tLock - this.tStart, value: -key.value * k }));
+      }
+      this.tl.marker = this.markerTL;
+    } else {
+      this.tl.marker = null;
+    }
+    return this.tl;
+  }
+
+  update(dt: number, input: SwingInput): ScaledSwingState {
     const s = this.state;
     if (!this.ctx || s.phase === 'done' || s.phase === 'cancelled') return s;
     const step = Math.max(0, dt);
@@ -349,6 +523,7 @@ class AnalogController implements SwingController {
     this.tLock = t;
     s.lockedPower = powerAt(this.ctx!, t - this.tStart);
     s.power = s.lockedPower;
+    s.markerScale = T().analogMeterScale;
     s.phase = 'forward';
   }
 
@@ -560,6 +735,11 @@ class AnalogController implements SwingController {
 }
 
 export function createSwingController(mechanic: SwingMechanic): SwingController {
+  return createMeterSwingController(mechanic);
+}
+
+/** The same controllers, typed with their timeline and scaled state for the director and the meter. */
+export function createMeterSwingController(mechanic: SwingMechanic): MeterSwingController {
   return mechanic === 'analog' ? new AnalogController() : new ThreeClickController();
 }
 

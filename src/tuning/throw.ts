@@ -80,17 +80,22 @@ export const throwTuning: ThrowTuning = {
   timingExponent: 1.6,
   attrBase: 1.9,
   attrSlope: 0.012,
-  forehandErrBase: 1.6,
+  // Balance pass: a forehand of 95 now throws straighter than an ordinary backhand (0.93), so a
+  // forehand specialist's points buy something. At 1.6 the roster's forehand golfer trailed by 1.7.
+  forehandErrBase: 1.5,
   forehandErrSpan: 0.6,
   headingTimingDeg: 7,
   headingPathDeg: 7,
-  headingNoiseDeg: 1.3,
-  hyzerTimingDeg: 3.5,
-  hyzerNoiseDeg: 2.0,
-  launchNoiseDeg: 0.8,
+  // Balance pass. The golfer's own spread was 8 m at 100 m on Amateur, mostly from hyzer, and a
+  // 45 ms miss moved a drive half a meter: the late heading and the late hyzer cancelled. Now the
+  // spread is 5 m and the same miss puts it 4 m offline, so the swing decides the shot.
+  headingNoiseDeg: 1.1,
+  hyzerTimingDeg: 1.0,
+  hyzerNoiseDeg: 1.1,
+  launchNoiseDeg: 0.55,
   noseTempoDeg: 2.0,
-  noseNoiseDeg: 0.8,
-  speedNoise: 0.012,
+  noseNoiseDeg: 0.55,
+  speedNoise: 0.013,
   tempoSpeedLoss: 0.06,
   // Design gives no magnitude for wobble; these are starting guesses for the physics owner.
   wobblePerTiming: 4,

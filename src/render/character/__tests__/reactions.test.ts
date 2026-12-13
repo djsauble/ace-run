@@ -149,6 +149,18 @@ describe('choosing a reaction', () => {
     for (let s = 0; s < 20; s++) expect(signatureOf(pickReaction(greedy, 'good', s))).toBeUndefined();
   });
 
+  it('starts each round on its own seed, so rounds do not replay the same run', () => {
+    const tomas = golferById('tomas');
+    const run = (seed: number) => {
+      const c = new ReactionChooser();
+      c.reseed(seed);
+      return Array.from({ length: 8 }, () => c.next(tomas, 'good')).join(',');
+    };
+    const runs = new Set([1, 2, 3, 4, 5, 6].map(run));
+    expect(runs.size).toBeGreaterThan(1);
+    expect(run(4)).toBe(run(4));
+  });
+
   it('falls back on the library defaults for golfers without a list', () => {
     const plain: GolferDef = { ...golferById('bo'), reactions: undefined };
     for (const mood of MOODS) expect(DEFAULT_REACTIONS[mood]).toContain(pickReaction(plain, mood, 5));
@@ -176,6 +188,9 @@ describe('moods from outcomes', () => {
     expect(reactionMood(o(['doubleBogey'], { holed: true }))).toBe('awful');
     expect(reactionMood(o(['worse'], { holed: true }))).toBe('awful');
     expect(reactionMood(o(['fairway']))).toBeNull();
+    // A missed putt stings from inside the circle, not from a long way out.
+    expect(reactionMood(o([], { distanceLeftM: 2 }), { startLeftM: 6, putt: true })).toBe('bad');
+    expect(reactionMood(o([], { distanceLeftM: 3 }), { startLeftM: 15, putt: true })).toBeNull();
   });
 
   it('counts a tree hit as bad only when it cost the throw', () => {

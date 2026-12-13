@@ -34,7 +34,12 @@ export const lieTuning: LieTuning = {
   scrambleRelief: 0.6,
   scrambleFloor: 40,
   scrambleCeil: 99,
-  surfaceOverrides: {},
+  // Desert hardpan and rock: loose footing and a skittish release, so a missed fairway on the
+  // mesa costs something and the scramble attribute has work to do.
+  surfaceOverrides: {
+    dirt: { liePower: 0.92, lieError: 1.25 },
+    rock: { liePower: 0.88, lieError: 1.35 },
+  },
   holeWind: {
     headingSdDeg: 10,
     speedSd: 0.12,

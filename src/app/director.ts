@@ -5,22 +5,24 @@
  */
 import type { PerspectiveCamera } from 'three';
 import { musicLevel } from '../audio';
+import { registerWildlifeSounds } from '../audio/wildlife';
 import { throwTiming } from '../core/constants';
 import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAngle } from '../core/math';
 import { hashSeed } from '../core/rng';
 import type {
   BotPersona, CameraShot, CaddieContext, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
-  DiscView, LieInfo, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext, SwingController,
-  SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField,
+  DiscView, LieInfo, MeterTrack, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext,
+  SwingInput, SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField,
 } from '../core/types';
 import { buildHoleWorld } from '../course';
 import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
 import { createRound } from '../game';
-import { createSwingController } from '../input';
-import { computeRelease, createWindField, defaultSetup, predictFlight, simulateThrow } from '../physics';
+import { createMeterSwingController, type MeterKey, type MeterSwingController, type MeterTimeline, type TimedSwingInput } from '../input';
+import { createWindField, defaultSetup, predictFlight } from '../physics';
 import { ReactionChooser, reactionMood } from '../render/character/reactions';
-import { asAceRenderer, isAceRenderer } from '../render/renderer';
+import { asAceRenderer, isAceRenderer, type AceRenderer } from '../render/renderer';
 import { meshHeightAt } from '../render/terrain/splat';
+import { pumpWildlifeSounds } from '../render/wildlife';
 import { clearCallouts, deviceName, setHudGolferSide, setPlayerStats, takeHudNext } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
 import { SwingGuard, heldNext, pressedNext, swingBusy } from './round/advance';
@@ -34,7 +36,9 @@ import {
 import { clearHoldHeading } from './round/holdView';
 import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
 import { PreviewClient } from './round/preview';
-import { REACTION_PACE, reactionHold } from './round/reactionShot';
+import type { ThrowJob } from './round/previewProtocol';
+import { simulateThrowJob } from './round/throwJob';
+import { REACTION_PACE, chainsHold, reactionHold } from './round/reactionShot';
 import { SwingReplay } from './round/replay';
 import { RoundScene } from './round/scene';
 import { HINTS, announceLine, outcomeBeat } from './round/voice';
@@ -70,6 +74,10 @@ const AIM = {
 
 /** A new turn whose lie is farther than this from the camera cuts instead of blending (m). */
 const CUT_BEYOND_M = 30;
+/** The render resolution holds from the swing through the release and this far into the flight (s). */
+const HOLD_RESOLUTION_FLIGHT_S = 0.5;
+/** A turning aim redraws the mini map at most this often (ms). */
+const MAP_GAP_MS = 100;
 /** The turn-start buzz: brief, and lighter than a chain hit. */
 const TURN_RUMBLE = { strength: 0.45, ms: 120 };
 /** An outcome hold this far round the disc from the camera cuts instead of blending. */
@@ -87,10 +95,12 @@ interface Seat {
   difficulty: DifficultyDef;
   bag: DiscDef[];
   persona: BotPersona | null;
-  swing: SwingController;
+  swing: MeterSwingController;
   /** The last setup thrown, for difficulties without caddie auto. */
   last: ShotSetup | null;
   connected: boolean;
+  /** The HUD's device line, made once rather than every frame. */
+  deviceLabel: string;
 }
 
 /** Extra hooks for debug scenes and tests. Not part of the Director contract. */
@@ -122,6 +132,8 @@ class RoundDirector implements Director {
   private engine: RoundEngine | null = null;
   private config: RoundConfig | null = null;
   private scene: RoundScene | null = null;
+  /** The renderer's own API (adaptive resolution), or null for another renderer. */
+  private ace: AceRenderer | null = null;
   private seats: Seat[] = [];
   private timeScale = 1;
   private startDistanceM = 0;
@@ -153,6 +165,8 @@ class RoundDirector implements Director {
   private announced = false;
   private lastSeat = -1;
   private readonly swingGuard = new SwingGuard();
+  /** Set by resume(): the round reads no input in the frame the pause menu closed. */
+  private resumeHold = false;
   private armedShot: ShotType | null = null;
   private armedPower = -1;
 
@@ -161,10 +175,22 @@ class RoundDirector implements Director {
   /** Seconds since the power locked, for the reach-back that finishes after the lock. */
   private sinceLock = 0;
   private replay = new SwingReplay();
+  /**
+   * A person's swing runs on the wall clock: performance.now() of the last swing input its controller
+   * read (ms), or null to start counting again (a new turn, a pause).
+   */
+  private swingAtMs: number | null = null;
+  /** The controller timeline last put on the wall clock, the tracks made from it, and whether to redo them. */
+  private readonly stamped: MeterTimeline = { power: null, marker: null };
+  private readonly meterTracks: { power: MeterTrack | null; marker: MeterTrack | null } = { power: null, marker: null };
+  private restampMeter = false;
   private lockTicked = false;
   private swingResult: SwingResult | null = null;
   private thrownSetup: ShotSetup | null = null;
   private result: ThrowResult | null = null;
+  /** The throw simulating in the worker (-1 for none), and its inputs, to run here if the answer is late. */
+  private throwJob = -1;
+  private throwArgs: Omit<ThrowJob, 'kind' | 'id'> | null = null;
   private golferT = 0;
   private forwardS = 0.42;
   private releaseAtS = 0.26;
@@ -201,6 +227,8 @@ class RoundDirector implements Director {
     kind: 'orbit', target: { x: 0, y: 0, z: 0 }, distance: 7, height: 2.4, speed: 0.18,
   };
   private readonly mapAim = { from: { x: 0, y: 0, z: 0 }, heading: 0, landing: null as Vec3 | null };
+  /** performance.now() when the mini map last got a new aim. */
+  private mapAt = -Infinity;
   private mapLies: { position: Vec3; color: string }[] = [];
   private readonly tmpV: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly handPos: Vec3 = { x: 0, y: 0, z: 0 };
@@ -230,6 +258,7 @@ class RoundDirector implements Director {
 
   constructor(deps: DirectorDeps) {
     this.deps = deps;
+    registerWildlifeSounds();
     try {
       deps.input.onDevicesChanged(() => this.onDevicesChanged());
     } catch {
@@ -262,6 +291,14 @@ class RoundDirector implements Director {
     // Softer, not silent: the soundtrack carries on under the pause menu.
     const s = this.deps.settings;
     this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s, true));
+    // The swing waits for the player: its wall clock stops here and starts again on resume, and the
+    // meter's tracks stop so the compositor holds it still meanwhile.
+    this.swingAtMs = null;
+    if (this.stage === 'swing' && this.seat && !this.seat.persona) {
+      this.meterTracks.power = this.meterTracks.marker = null;
+      this.restampMeter = true;
+      this.writeHud('swing');
+    }
   }
 
   resume(): void {
@@ -271,7 +308,10 @@ class RoundDirector implements Director {
     this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s));
     // Any seat whose pad is back is live again.
     for (const s of this.seats) s.connected = this.deps.input.device(s.cfg.device).connected;
-    // The press that chose Resume (A, Enter) is read again this frame: it must not swing or move on.
+    // The press that closed the menu (A or Enter on Resume, B or Esc for Back) is still down this
+    // frame. Read by the round, it would lock a backswing's power, cancel a swing, skip the flyover,
+    // or move on, so the round sits this frame out.
+    this.resumeHold = true;
     if (this.stage === 'aim') this.swingGuard.arm();
     if (this.stage === 'outcome') this.stageT = 0;
   }
@@ -281,6 +321,7 @@ class RoundDirector implements Director {
     this.deps.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume, musicLevel(s, this.isPaused));
     if (!this.scene) return;
     this.scene.gr.setQuality(s.graphics, s.resolutionScale);
+    this.ace?.setAdaptiveResolution(s.adaptiveResolution !== false);
     this.scene.camera.setSettings(s);
     if (!s.showTrail) this.scene.fx.setTrail(null, 0, '#000');
   }
@@ -316,6 +357,7 @@ class RoundDirector implements Director {
     this.error = null;
     this.stage = 'loading';
     this.config = config;
+    this.reactions.reseed(config.seed);
     this.timeScale = clamp(Number.isFinite(opts.timeScale) ? opts.timeScale! : 1, 0.05, 100);
     this.startDistanceM = opts.startDistanceM && opts.startDistanceM > 0 ? opts.startDistanceM : 0;
     this.roundOverFired = false;
@@ -330,6 +372,8 @@ class RoundDirector implements Director {
       const [gr] = await Promise.all([this.deps.renderer(), loadAi()]);
       if (gen !== this.gen) return;
       gr.setQuality(settings.graphics, settings.resolutionScale);
+      this.ace = isAceRenderer(gr) ? gr : null;
+      this.ace?.setAdaptiveResolution(settings.adaptiveResolution !== false);
       ui.setLoading(0.08, 'Reading the course.');
       await nextFrame();
       if (gen !== this.gen) return;
@@ -341,6 +385,7 @@ class RoundDirector implements Director {
       previews.onFail = () => {
         this.previewDirty = true;
       };
+      previews.onThrow = (id, r) => this.onThrown(id, r);
       this.previews = previews;
       this.seats = config.players.map((cfg, index) => {
         const golfer = golferById(cfg.golferId);
@@ -352,9 +397,10 @@ class RoundDirector implements Director {
           difficulty: DIFFICULTIES[cfg.difficulty] ?? DIFFICULTIES.amateur,
           bag: sortedBag(golfer),
           persona,
-          swing: createSwingController(cfg.swing),
+          swing: createMeterSwingController(cfg.swing),
           last: null,
           connected: this.deps.input.device(cfg.device).connected,
+          deviceLabel: persona ? '' : deviceName(cfg.device),
         };
       });
       const world = engine.world();
@@ -416,7 +462,10 @@ class RoundDirector implements Director {
     if (dt > 0 && Number.isFinite(dt)) this.fps += (1 / Math.max(1e-3, dt) - this.fps) * Math.min(1, dt * 2);
     if (!this.isActive || !this.scene || this.stage === 'loading' || this.stage === 'idle') return;
     try {
-      if (!this.isPaused) this.tick(step);
+      if (!this.isPaused) {
+        if (this.resumeHold) this.resumeHold = false;
+        else this.tick(step);
+      }
     } catch (err) {
       this.fail(err);
     }
@@ -458,6 +507,8 @@ class RoundDirector implements Director {
     this.handDisc = null;
     this.flyDisc = null;
     this.lastSeat = -1;
+    this.throwJob = -1;
+    this.throwArgs = null;
     this.windFields.clear();
   }
 
@@ -481,7 +532,12 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     const e = this.engine;
     this.deps.audio.update(dt);
+    // Resizing render targets is a hitch of its own: none from the first press to just after the release.
+    const st = this.stage;
+    this.ace?.holdResolution(st === 'swing' || st === 'throw' || (st === 'flight' && this.flightT < HOLD_RESOLUTION_FLIGHT_S));
     scene.frame(dt, e ? e.windState() : CALM);
+    // Wildlife calls and wingbeats; dropped while the golfer swings.
+    pumpWildlifeSounds(scene.hole, this.deps.audio, scene.threeCamera, st === 'swing' || st === 'throw');
   }
 
   /* ───────────────────────────── Hole ───────────────────────────── */
@@ -685,6 +741,7 @@ class RoundDirector implements Director {
         g.setPlacement(this.tmpV, setup.heading);
       }
     }
+    scene.hole?.setGolfer?.(g.object.position);
     this.holdDisc();
   }
 
@@ -727,6 +784,7 @@ class RoundDirector implements Director {
       this.rumble(seat, TURN_RUMBLE.strength, TURN_RUMBLE.ms);
     }
     this.lastSeat = seat.index;
+    this.swingAtMs = null;
     if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
     if (this.prediction) this.applyPrediction(this.prediction);
     this.placeGolfer(true);
@@ -823,18 +881,20 @@ class RoundDirector implements Director {
     const ctl = seat.swing;
     const shot = this.setup!.shot;
     const analog = seat.cfg.swing === 'analog';
+    const inp = dev.swingInput();
+    const step = this.swingStep(inp);
     // A press still held or bouncing from the last screen, or a shared device's last player's, must not throw.
-    const shut = this.swingGuard.blocks(dt, swingBusy(dev.swingInput(), analog));
+    const shut = this.swingGuard.blocks(dt, swingBusy(inp, analog));
     if (analog) {
       // Re-arm only when the meter's context changes, so a slow pull is not reset mid-way.
       if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.powerTarget !== this.armedPower) this.armAnalog(seat);
       if (!shut) {
-        const st = ctl.update(dt, dev.swingInput());
+        const st = ctl.update(step, inp);
         if (st.phase === 'backswing') this.enterSwing(st);
       }
     } else if (!shut && dev.pressed('swing')) {
       ctl.start(this.swingContext(seat, shot, this.powerTarget));
-      this.enterSwing(ctl.update(dt, dev.swingInput()));
+      this.enterSwing(ctl.update(step, inp));
     }
 
     // A glance, not a new aim: the view drifts back when nothing is looking.
@@ -1006,6 +1066,38 @@ class RoundDirector implements Director {
     this.lockTicked = false;
     this.sinceLock = 0;
     this.view = 'aim';
+    this.stamped.power = this.stamped.marker = null;
+    this.meterTracks.power = this.meterTracks.marker = null;
+    const seat = this.seat;
+    if (seat && !seat.persona) this.stampMeter(seat.swing, st);
+  }
+
+  /**
+   * Seconds of real time since the last swing input was read, from the input's own sample times.
+   * Not the frame's dt, which is clamped: a long frame must neither slow the meter nor move a press.
+   */
+  private swingStep(inp: SwingInput): number {
+    const at = (inp as TimedSwingInput).atMs;
+    const now = typeof at === 'number' && at > 0 ? at : performance.now();
+    const prev = this.swingAtMs;
+    this.swingAtMs = now;
+    return prev === null ? 0 : Math.max(0, (now - prev) / 1000);
+  }
+
+  /**
+   * Put the controller's timeline on the wall clock when it changes (a new phase, a refined lock),
+   * so the HUD can move the meter on the compositor between and through frames.
+   */
+  private stampMeter(ctl: MeterSwingController, st: SwingState): void {
+    const tl = ctl.timeline();
+    if (tl.power === this.stamped.power && tl.marker === this.stamped.marker && !this.restampMeter) return;
+    this.restampMeter = false;
+    this.stamped.power = tl.power;
+    this.stamped.marker = tl.marker;
+    // The controller's clock has advanced by exactly the wall time it was fed, so this is when it began.
+    const origin = (this.swingAtMs ?? performance.now()) - st.elapsed * 1000;
+    this.meterTracks.power = tl.power ? wallTrack(tl.power, origin) : null;
+    this.meterTracks.marker = tl.marker ? wallTrack(tl.marker, origin) : null;
   }
 
   private startBotSwing(): void {
@@ -1025,11 +1117,13 @@ class RoundDirector implements Director {
       st = this.replay.update(dt * this.timeScale * hurry);
     } else {
       const dev = this.deps.input.device(seat.cfg.device);
-      st = seat.swing.update(dt, dev.swingInput());
+      const inp = dev.swingInput();
+      st = seat.swing.update(this.swingStep(inp), inp);
       if (dev.pressed('back') && st.phase !== 'done') {
         seat.swing.cancel();
         st = seat.swing.state;
       }
+      this.stampMeter(seat.swing, st);
     }
     this.swingState = st;
     const g = scene.golfer(seat.golfer.id);
@@ -1076,13 +1170,26 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     const t = this.turnInfo!;
     const seed = hashSeed(e.config.seed, 'throw', world.number, seat.index, t.throwNumber, this.retries);
-    const disc = discById(s.discId);
-    const release = computeRelease({ golfer: seat.golfer, disc, setup: s, swing, lie: this.lie!, difficulty: seat.difficulty, seed });
     // A fresh field per throw: gust time starts at zero on every throw, so a new seed varies them.
     // throwWind adds this throw's own gust; the bot harness flies the same.
     const tw = hashSeed(seed, 'wind');
-    const wind = createWindField(throwWind(e.windState(), tw), world, tw, seat.difficulty.windScale);
-    this.result = simulateThrow(world, wind, disc, release, { seed });
+    const job: Omit<ThrowJob, 'kind' | 'id'> = {
+      courseId: e.course.id,
+      hole: world.number,
+      golferId: seat.golfer.id,
+      discId: s.discId,
+      setup: s,
+      swing,
+      lie: this.lie!,
+      difficulty: seat.difficulty,
+      seed,
+      wind: { state: throwWind(e.windState(), tw), seed: tw, scale: seat.difficulty.windScale },
+    };
+    // The flight simulates in the worker while the forward motion plays, so the release frame stays
+    // light; startFlight runs it here instead if the answer is not back in time.
+    this.result = null;
+    this.throwArgs = job;
+    this.throwJob = this.previews?.simulate(job) ?? -1;
     this.swingResult = swing;
     this.thrownSetup = s;
     seat.last = { ...s };
@@ -1113,10 +1220,25 @@ class RoundDirector implements Director {
     if (g && this.golferT <= this.forwardS + 0.1) g.setThrowPose(s.style, s.shot, 'forward', clamp(this.golferT / this.forwardS, 0, 1));
   }
 
+  /** The worker's flight for the throw in progress. A late or stale answer is dropped. */
+  private onThrown(id: number, r: ThrowResult): void {
+    if (id !== this.throwJob || this.stage !== 'throw') return;
+    this.throwJob = -1;
+    this.result = r;
+  }
+
+  /** The thrown flight: the worker's, or simulated here when it has not come back (no worker, a fast bot). */
+  private takeResult(): ThrowResult {
+    if (this.result) return this.result;
+    this.result = simulateThrowJob(this.engine!.world(), this.throwArgs!);
+    this.throwJob = -1;
+    return this.result;
+  }
+
   private startFlight(): void {
     const seat = this.seat!;
     const scene = this.scene!;
-    const r = this.result!;
+    const r = this.takeResult();
     const s = this.thrownSetup!;
     this.stage = 'flight';
     this.flightT = 0;
@@ -1160,6 +1282,7 @@ class RoundDirector implements Director {
     }
 
     const p = positionAt(r, t, this.tmpV);
+    scene.hole?.setDisc?.(p);
     const speed = t >= this.flightEnd ? 0 : speedAt(r, t);
     this.deps.audio.setFlight(speed, panOf(cam, p.x, p.y, p.z));
     const hud = this.hud!;
@@ -1234,6 +1357,7 @@ class RoundDirector implements Director {
     const r = this.result!;
     const { audio, ui, settings } = this.deps;
     audio.setFlight(0, 0);
+    scene.hole?.setDisc?.(null);
     const o = e.resolveThrow(this.thrownSetup!, this.swingResult!, r);
     this.lastOutcome = o;
     this.outcomeLie = o.newLie;
@@ -1243,7 +1367,7 @@ class RoundDirector implements Director {
     if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
     const g = scene.golfer(seat.golfer.id);
     // The golfer's own reaction. After a make it waits for the cut from the chains (tickOutcome).
-    const mood = reactionMood(o, { startLeftM: this.lie?.distanceToBasket });
+    const mood = reactionMood(o, { startLeftM: this.lie?.distanceToBasket, putt: this.thrownSetup?.shot === 'putt' });
     const clip = mood ? this.reactions.next(seat.golfer, mood) : null;
     const made = o.holed && r.rest.inBasket;
     this.reactionClip = made ? clip : null;
@@ -1255,7 +1379,14 @@ class RoundDirector implements Director {
 
     // Hold on the disc from the side the camera is already on, or circle the basket after a make.
     const rest = r.rest.position;
-    if (o.holed && r.rest.inBasket) {
+    if (made && this.reactionClip && g) {
+      // The chains from the side for a beat, then the golfer (tickOutcome): from along the putt's
+      // line the golfer stands in front of them.
+      const world = e.world();
+      chainsHold(world, world.basket, g.object.position, seat.golfer.handedness === 'left' ? -1 : 1, this.shotHold);
+      scene.camera.set(this.shotHold);
+      scene.camera.cut();
+    } else if (o.holed && r.rest.inBasket) {
       const b = e.world().basket;
       this.shotOrbit.target.x = b.x;
       this.shotOrbit.target.y = b.y + 1.0;
@@ -1512,7 +1643,7 @@ class RoundDirector implements Director {
     vm.player.toPar = standingOf(this.standings, seat.index)?.toPar ?? 0;
     vm.player.throwNumber = t.throwNumber;
     vm.player.forScore = t.forScore;
-    vm.player.deviceLabel = seat.persona ? '' : deviceName(seat.cfg.device);
+    vm.player.deviceLabel = seat.deviceLabel;
     // After a throw the lie panel shows what is left.
     writeLie(vm, phase === 'result' ? this.outcomeLie ?? t.lie : this.lie!, t.isPutt);
     if (phase === 'result' && this.lastOutcome) vm.lie.distanceM = this.lastOutcome.distanceLeftM;
@@ -1533,6 +1664,8 @@ class RoundDirector implements Director {
     const putt = this.advice?.putt;
     vm.makeChance = (phase === 'aim' || phase === 'swing') && s.shot === 'putt' && putt && this.advice?.setup.discId === s.discId ? putt.makeChance : null;
     vm.swing = phase === 'swing' ? this.swingState : null;
+    // A bot's replay runs on the game clock, which fast-forward changes, so the HUD draws it as it comes.
+    vm.meterTracks = phase === 'swing' && !seat.persona ? this.meterTracks : null;
     vm.powerTarget = phase === 'swing' || phase === 'aim' ? this.powerTarget : null;
     vm.flight = phase === 'flight' || phase === 'result' ? hud.flight : null;
     vm.standings = this.standings;
@@ -1545,13 +1678,21 @@ class RoundDirector implements Director {
     else vm.hints = HINTS.result(this.config!.mode === 'practice');
     ui.hud.update(vm);
 
-    // Mini map: every lie, and the aim line while aiming.
+    // Mini map: every lie, and the aim line while aiming. Each new aim redraws it, so a turning aim
+    // sends one at most every MAP_GAP_MS; the last one always goes out.
     if (phase === 'aim' || phase === 'swing') {
       const a = this.mapAim;
-      copyVec(this.lie!.position, a.from);
-      a.heading = s.heading;
-      a.landing = p ? p.landing : null;
-      ui.hud.setMap(world, this.mapLies, a);
+      const lp = this.lie!.position;
+      const landing = p ? p.landing : null;
+      const moved = a.heading !== s.heading || a.landing !== landing || a.from.x !== lp.x || a.from.z !== lp.z;
+      const now = moved ? performance.now() : 0;
+      if (!moved || now - this.mapAt >= MAP_GAP_MS) {
+        if (moved) this.mapAt = now;
+        copyVec(lp, a.from);
+        a.heading = s.heading;
+        a.landing = landing;
+        ui.hud.setMap(world, this.mapLies, a);
+      }
     } else {
       ui.hud.setMap(world, this.mapLies, null);
     }
@@ -1630,6 +1771,11 @@ function copyVec(a: Vec3, out: Vec3): Vec3 {
   out.y = a.y;
   out.z = a.z;
   return out;
+}
+
+/** Timeline keys (seconds since the swing began) on the performance.now() clock. */
+function wallTrack(keys: MeterKey[], originMs: number): MeterTrack {
+  return { keys: keys.map((k) => ({ atMs: originMs + k.s * 1000, value: k.value })) };
 }
 
 /** Let the loading bar paint. A hidden tab never fires rAF, so a timer backs it up. */

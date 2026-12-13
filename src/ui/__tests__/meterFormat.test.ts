@@ -1,10 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import type { Standing, SwingState } from '../../core/types';
+import type { DifficultyDef, ShotType, Standing, SwingContext, SwingState } from '../../core/types';
+import { DIFFICULTIES } from '../../data/difficulty';
+import { createMeterSwingController, evalKeys, releaseRunS, timeToPower, timingWindowsMs, type TimedSwingInput } from '../../input';
 import { elevationText, holeScoreName, hyzerText, joinNames, toPar, windText, winnerLine } from '../format';
-import { MARKER_LIMIT, MeterTracker, TIMING_SCALE, TRACK_MAX, TRACK_MIN, markerToPower, powerToX, sameMeter } from '../meter';
+import {
+  MARKER_LIMIT, TIMING_SCALE, TRACK_MAX, TRACK_MIN, markerScaleOf, markerToPower, needlePower, powerToX, sameFrame,
+} from '../meter';
 
 function sw(p: Partial<SwingState>): SwingState {
   return { phase: 'backswing', power: 0, lockedPower: null, marker: null, perfectZone: 0.375, goodZone: 1, elapsed: 0, result: null, ...p };
+}
+
+function ctxOf(difficulty: DifficultyDef, shot: ShotType, forgiveness = 1): SwingContext {
+  return { difficulty, shot, powerTarget: 0.8, forgiveness };
+}
+
+const idle = (): TimedSwingInput => ({ press: false, held: false, stickX: 0, stickY: 0, dragX: 0, dragY: 0 });
+const press = (agoS = 0): TimedSwingInput => ({ ...idle(), press: true, pressAgoS: agoS });
+
+/** A real three-click swing locked at `power`, stepped at `dt` from the lock to the shank. Needle per step. */
+function run(ctx: SwingContext, power: number, dt: number): { needle: number[]; scale: number; runS: number } {
+  const ctl = createMeterSwingController('threeClick');
+  ctl.start(ctx);
+  ctl.update(0, press());
+  ctl.update(timeToPower(ctx, power), press());
+  const needle = [needlePower(ctl.state)];
+  while (ctl.state.phase === 'forward') {
+    ctl.update(dt, idle());
+    if (ctl.state.phase === 'forward') needle.push(needlePower(ctl.state));
+  }
+  return { needle, scale: ctl.state.markerScale!, runS: releaseRunS(ctx, power) };
 }
 
 describe('swing meter geometry', () => {
@@ -21,24 +46,62 @@ describe('swing meter geometry', () => {
     expect(markerToPower(MARKER_LIMIT)).toBeGreaterThanOrEqual(TRACK_MIN);
   });
 
-  it('follows the climb, then runs back to the line without jumping past the timing window', () => {
-    const t = new MeterTracker();
-    t.reset(false);
-    expect(t.position(sw({ power: 0.4, elapsed: 0.5 }))).toBeCloseTo(0.4);
-    const locked = 0.8;
-    const start = t.position(sw({ phase: 'forward', power: locked, lockedPower: locked, marker: -1.5, elapsed: 1.0 }));
-    expect(start).toBeCloseTo(locked, 1);
-    const mid = t.position(sw({ phase: 'forward', power: locked, lockedPower: locked, marker: -1.5, elapsed: 1.4 }));
-    expect(mid).toBeLessThan(start);
-    expect(mid).toBeGreaterThanOrEqual(MARKER_LIMIT * TIMING_SCALE - 1e-9);
-    const near = t.position(sw({ phase: 'forward', power: locked, lockedPower: locked, marker: -0.5, elapsed: 1.8 }));
-    expect(near).toBeCloseTo(0.5 * TIMING_SCALE);
+  it('runs the needle from the lock notch to the shank point at one speed: no stop, no lurch, every difficulty', () => {
+    // The old meter held still for 84-608 ms just outside the window, then ran 1.5-8.6 times faster.
+    for (const d of Object.values(DIFFICULTIES)) {
+      for (const [shot, power, forgiveness] of [['drive', 1, 1], ['drive', 0.5, 0.7], ['putt', 0.15, 1], ['putt', 0.53, 0.7]] as const) {
+        const ctx = ctxOf(d, shot, forgiveness);
+        const dt = 1 / 60;
+        const { needle, scale, runS } = run(ctx, power, dt);
+        expect(needle[0]).toBeCloseTo(power, 9);
+        const speed = power / runS;
+        for (let i = 1; i < needle.length; i++) expect((needle[i - 1] - needle[i]) / dt).toBeCloseTo(speed, 6);
+        // And it reaches the shank point, 1.5 timing units past the line, on the same line.
+        const last = needle[needle.length - 1];
+        expect(last).toBeLessThan(0);
+        expect(last).toBeGreaterThanOrEqual(-MARKER_LIMIT * scale - 1e-9);
+        expect(-MARKER_LIMIT * scale).toBeGreaterThanOrEqual(TRACK_MIN);
+      }
+    }
   });
 
-  it('compares meter inputs by value', () => {
-    const a = { phase: 'forward' as const, power: 1, locked: 1, pos: 0.1, perfect: 0.3, good: 1, target: 0.8, showZones: true, quality: '' };
-    expect(sameMeter(a, { ...a })).toBe(true);
-    expect(sameMeter(a, { ...a, pos: 0.11 })).toBe(false);
+  it('draws the zones at the needle scale: crossing half the good zone takes goodMs', () => {
+    const ctx = ctxOf(DIFFICULTIES.tour, 'drive', 0.7);
+    const { scale, runS } = run(ctx, 0.9, 1 / 60);
+    const speed = 0.9 / runS;
+    expect((1 * scale) / speed).toBeCloseTo(timingWindowsMs(ctx).goodMs / 1000, 9);
+  });
+
+  it('leaves the needle where the release press was, even before the window', () => {
+    const ctx = ctxOf(DIFFICULTIES.amateur, 'drive');
+    for (const earlyMs of [400, 40, -20]) {
+      const ctl = createMeterSwingController('threeClick');
+      ctl.start(ctx);
+      ctl.update(0, press());
+      ctl.update(timeToPower(ctx, 0.8), press());
+      const at = releaseRunS(ctx, 0.8) - earlyMs / 1000;
+      const keys = ctl.timeline().marker!;
+      const lockS = keys[0].s;
+      ctl.update(at, press());
+      expect(ctl.state.phase).toBe('done');
+      expect(needlePower(ctl.state)).toBeCloseTo(Math.max(-1, evalKeys(keys, lockS + at)), 9);
+    }
+  });
+
+  it('has no zone size before the lock, and draws hand-made states at the fixed scale', () => {
+    const ctl = createMeterSwingController('threeClick');
+    ctl.start(ctxOf(DIFFICULTIES.amateur, 'drive'));
+    ctl.update(0, press());
+    expect(markerScaleOf(ctl.state)).toBeNull();
+    expect(needlePower(ctl.state)).toBe(ctl.state.power);
+    expect(markerScaleOf(sw({}))).toBe(TIMING_SCALE);
+    expect(needlePower(sw({ phase: 'forward', power: 0.8, lockedPower: 0.8, marker: -0.5 }))).toBeCloseTo(0.5 * TIMING_SCALE, 9);
+  });
+
+  it('compares still parts by value', () => {
+    const a = { locked: 1, scale: 0.1, perfect: 0.3, good: 1, target: 0.8 };
+    expect(sameFrame(a, { ...a })).toBe(true);
+    expect(sameFrame(a, { ...a, scale: 0.11 })).toBe(false);
   });
 });
 

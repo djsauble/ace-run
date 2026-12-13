@@ -62,6 +62,8 @@ export function executePlan(persona: BotPersona, rng: Rng, ctx: CaddieContext, p
     slipDeg = (uSide < 0.5 ? -1 : 1) * persona.aimSlipDeg * scale;
     setup.heading += degToRad(slipDeg);
   }
+  // DESIGN §18: a badly held press is the power press ("holds the power press late or early more
+  // often"). The release press, path, and tempo keep the persona's own spread.
   const tail = uTail < (bt.tailChance[persona.id] ?? 0) ? bt.tailScale : 1;
   // The persona's power spread is a press-timing miss on the reference meter (a drive at meter speed 1).
   // The same human miss is less power on a slower meter (Rookie, putts) and more on a faster one.
@@ -71,11 +73,11 @@ export function executePlan(persona: BotPersona, rng: Rng, ctx: CaddieContext, p
   const power = clamp(plan.power + gPower * powerSd * tail, 0.02, TUNING.swing.maxPower);
   const sctx = swingContextFor(ctx.lie, ctx.difficulty, setup.shot, plan.power);
   const swing = mechanic === 'threeClick'
-    ? runThreeClick(sctx, { power, timingMs: gTiming * persona.timingSdMs * tail })
+    ? runThreeClick(sctx, { power, timingMs: gTiming * persona.timingSdMs })
     : runAnalog(sctx, analogPlanFor(sctx, {
       power,
-      path: clamp(gPath * persona.pathSd * tail, -1, 1),
-      tempo: clamp(gTempo * persona.tempoSd * tail, -1, 1),
+      path: clamp(gPath * persona.pathSd, -1, 1),
+      tempo: clamp(gTempo * persona.tempoSd, -1, 1),
     }));
   return { setup, swing, plan, slipDeg };
 }

@@ -55,16 +55,19 @@ export const PUMPED: Arm = { p: [0.19, 1.16, -0.2], a: [-0.1, 0.85, -0.5], n: [-
 /** The top of a fist pump: fist up by the face, elbow out and down. */
 export const PUMP_UP: Arm = { p: [0.3, 1.58, -0.26], a: [0.0, 0.9, -0.4], n: [-1, 0, 0], e: [0.8, -1, 0.4], g: 'fist', c: [6, 6] };
 /**
- * Fingers to the right front of a hat brim, a salute's touch: elbow out and a little up, hand flat,
- * palm down and forward, so the face stays clear. Pair with a 'brim' reach using BRIM_PINCH.
+ * The hand takes the right front of a hat brim from above, the way a hat is tipped: palm down on
+ * the brim, fingers over it toward the crown, the wrist just in front of the brim, the forearm
+ * rising to it from an elbow low and in front of the chest. Two things it must not be: the elbow
+ * out at shoulder height is a salute, and a palm turned to the face covers it from the front.
+ * Pair with a 'brim' reach using BRIM_PINCH.
  */
-export const AT_BRIM: Arm = { p: [0.17, 1.72, -0.15], a: [-0.6, 0.25, -0.75], n: [0.3, -0.6, -0.75], e: [1, 0.15, 0.1], g: { open: 0.7, cup: 0.3 }, c: [10, 6] };
-/** The hand coming away from a brim: on forward and out, as a salute ends. */
-export const OFF_BRIM: Arm = { p: [0.34, 1.62, -0.36], a: [-0.1, 0.55, -0.85], n: [0.4, -0.4, -0.85], e: [1, -0.2, 0.2], g: 'open', c: [8, 4] };
-/** On the way up to a brim, the hand in line with the forearm. */
-export const TO_BRIM: Arm = { p: [0.3, 1.36, -0.24], a: [-0.1, 0.75, -0.6], n: [-0.4, -0.3, -0.85], e: [1, -0.5, 0.2], g: 'open', c: [4, 4] };
-/** Where on the hand the brim is touched (fingertips), and how far right of center. */
-export const BRIM_PINCH = { on: [0.9, 0.02, 0.04] as V3, off: [0.075, 0.008, 0.012] as V3 };
+export const AT_BRIM: Arm = { p: [0.13, 1.71, -0.28], a: [-0.25, -0.2, 0.95], n: [0, -1, -0.2], e: [0.6, -0.6, -0.6], g: { cup: 0.6, open: 0.4 }, c: [8, 10] };
+/** The hand coming off a brim: a short flick forward, flat and palm down (palm out would be a wave), before it drops. */
+export const OFF_BRIM: Arm = { p: [0.3, 1.42, -0.36], a: [0.05, 0.22, -0.97], n: [0, -1, -0.2], e: [0.6, -0.8, -0.4], g: { open: 0.6, relax: 0.4 }, c: [2, 8] };
+/** On the way up to a brim: the hand rising in front of the chest, fingers leading, elbow low. */
+export const TO_BRIM: Arm = { p: [0.24, 1.36, -0.3], a: [-0.15, 0.85, -0.45], n: [-0.7, 0, 0.6], e: [0.5, -0.6, -0.8], g: 'open', c: [2, 6] };
+/** Where on the hand the brim is held (the undersides of the fingers), and where on the brim: on top of its right front. */
+export const BRIM_PINCH = { on: [0.62, 0.12, 0.02] as V3, off: [0.075, 0.012, 0.025] as V3 };
 /** A palm flat on the belly; a 'belly' reach seats it. */
 export const ON_BELLY: Arm = { p: [0.06, 1.1, -0.2], a: [-1, 0.1, -0.2], n: [0, 0, 1], e: [1, -0.8, 0.3], g: 'open', c: [0, 6] };
 /** On the way to the belly: out in front, so the hand never sweeps through the hip. */

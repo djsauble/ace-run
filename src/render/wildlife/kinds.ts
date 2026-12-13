@@ -34,6 +34,31 @@ export interface KindDef {
   jitter: number;
   /** Beyond this it is smaller than a pixel or two at 720p, so it is not drawn (m). */
   drawM: number;
+  /** Body pitch when standing (negative is head up). */
+  standPitch: number;
+}
+
+/** Height of the body center above level ground when standing with the body at `pitch`. */
+export function standY(spec: Spec, pitch = 0): number {
+  if (spec.rig === 'bird') {
+    const hy = spec.legs.hip[1];
+    const hz = spec.legs.hip[2];
+    // The hip turns with the body; the legs stay vertical below it.
+    return spec.legs.len - hy - (Math.cos(pitch) * hy - Math.sin(pitch) * hz - hy);
+  }
+  const L = spec.legs;
+  return -Math.min(L.front[1] - L.frontLen, L.hind[1] - L.hindLen);
+}
+
+/** Rough reach from the body center: half the span for birds, nose to tail for the rest (m). */
+export function reach(spec: Spec): number {
+  if (spec.rig === 'bird') return Math.max(spec.wing.shoulder[0] + spec.wing.half, (spec.body.z1 - spec.body.z0) * 0.6);
+  return Math.max(spec.head.c[2] + spec.head.r[2], -spec.tail.base[2] + spec.tail.len * 0.5);
+}
+
+/** Body center above the water line when afloat: a duck or a gull rides high, a pelican lower. */
+export function floatY(spec: Spec): number {
+  return spec.rig === 'bird' ? spec.body.h * 0.18 : 0;
 }
 
 const kind = (k: KindDef) => k;
@@ -42,88 +67,88 @@ export const KINDS: Record<KindId, KindDef> = {
   squirrel: kind({
     id: 'squirrel', spec: SQUIRREL, react: 12, look: 22, golferClear: 9,
     ground: { style: 'bound', walk: 0.9, run: 5, stride: 0.32 }, fly: null,
-    sound: { call: 'wildlifeSquirrel', callChance: 0.6 }, jitter: 0.08, drawM: 140,
+    sound: { call: 'wildlifeSquirrel', callChance: 0.6 }, jitter: 0.08, drawM: 140, standPitch: 0,
   }),
   robin: kind({
     id: 'robin', spec: ROBIN, react: 9, look: 16, golferClear: 8,
     ground: { style: 'run', walk: 0.5, run: 2.5, stride: 0.06 },
     fly: { style: 'bound', speed: 8, flapHz: 13, flapAmp: 1.0, turn: 5, climb: 3 },
-    sound: { wings: 'wildlifeWingsSmall', callChance: 0 }, jitter: 0.06, drawM: 130,
+    sound: { wings: 'wildlifeWingsSmall', callChance: 0 }, jitter: 0.06, drawM: 130, standPitch: -0.4,
   }),
   junco: kind({
     id: 'junco', spec: JUNCO, react: 8, look: 14, golferClear: 7,
     ground: { style: 'hop', walk: 0.35, run: 1.5, stride: 0.06 },
     fly: { style: 'bound', speed: 7, flapHz: 16, flapAmp: 1.0, turn: 6, climb: 3 },
-    sound: { wings: 'wildlifeWingsSmall', callChance: 0 }, jitter: 0.06, drawM: 100,
+    sound: { wings: 'wildlifeWingsSmall', callChance: 0 }, jitter: 0.06, drawM: 100, standPitch: -0.25,
   }),
   crow: kind({
     id: 'crow', spec: CROW, react: 18, look: 30, golferClear: 14,
     ground: { style: 'walk', walk: 0.6, run: 1.8, stride: 0.09 },
     fly: { style: 'flap', speed: 10, flapHz: 4.2, flapAmp: 0.75, turn: 2.6, climb: 3 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeCrow', callChance: 0.7 }, jitter: 0.06, drawM: 260,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeCrow', callChance: 0.7 }, jitter: 0.06, drawM: 260, standPitch: -0.18,
   }),
   drake: kind({
     id: 'drake', spec: MALLARD_DRAKE, react: 14, look: 24, golferClear: 12,
     ground: { style: 'walk', walk: 0.35, run: 1.2, stride: 0.07 },
     fly: { style: 'whirr', speed: 14, flapHz: 6, flapAmp: 0.85, turn: 2.2, climb: 3.5 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeDuck', callChance: 0.6 }, jitter: 0.05, drawM: 240,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeDuck', callChance: 0.6 }, jitter: 0.05, drawM: 240, standPitch: -0.12,
   }),
   hen: kind({
     id: 'hen', spec: MALLARD_HEN, react: 14, look: 24, golferClear: 12,
     ground: { style: 'walk', walk: 0.35, run: 1.2, stride: 0.07 },
     fly: { style: 'whirr', speed: 14, flapHz: 6, flapAmp: 0.85, turn: 2.2, climb: 3.5 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeDuck', callChance: 0.8 }, jitter: 0.05, drawM: 240,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeDuck', callChance: 0.8 }, jitter: 0.05, drawM: 240, standPitch: -0.12,
   }),
   pelican: kind({
     id: 'pelican', spec: PELICAN, react: 22, look: 40, golferClear: 18,
     ground: { style: 'walk', walk: 0.45, run: 1.6, stride: 0.16 },
     fly: { style: 'flapGlide', speed: 11, flapHz: 1.9, flapAmp: 0.72, turn: 0.9, climb: 1.6 },
-    sound: { wings: 'wildlifeWingsHeavy', callChance: 0 }, jitter: 0.05, drawM: 900,
+    sound: { wings: 'wildlifeWingsHeavy', callChance: 0 }, jitter: 0.05, drawM: 900, standPitch: -0.5,
   }),
   gull: kind({
     id: 'gull', spec: GULL, react: 16, look: 30, golferClear: 12,
     ground: { style: 'walk', walk: 0.55, run: 1.6, stride: 0.1 },
     fly: { style: 'glide', speed: 9, flapHz: 2.9, flapAmp: 0.6, turn: 1.8, climb: 2 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeGull', callChance: 0.8 }, jitter: 0.06, drawM: 450,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeGull', callChance: 0.8 }, jitter: 0.06, drawM: 450, standPitch: -0.2,
   }),
   sanderling: kind({
     id: 'sanderling', spec: SANDERLING, react: 13, look: 20, golferClear: 12,
     ground: { style: 'run', walk: 0.5, run: 2.6, stride: 0.05 },
     fly: { style: 'flap', speed: 12, flapHz: 11, flapAmp: 0.95, turn: 3.5, climb: 2 },
-    sound: { wings: 'wildlifeWingsSmall', call: 'wildlifePeep', callChance: 0.5 }, jitter: 0.05, drawM: 110,
+    sound: { wings: 'wildlifeWingsSmall', call: 'wildlifePeep', callChance: 0.5 }, jitter: 0.05, drawM: 110, standPitch: -0.05,
   }),
   rabbit: kind({
     id: 'rabbit', spec: RABBIT, react: 14, look: 24, golferClear: 12,
     ground: { style: 'bound', walk: 0.5, run: 7, stride: 0.45 }, fly: null,
-    sound: { callChance: 0 }, jitter: 0.06, drawM: 180,
+    sound: { callChance: 0 }, jitter: 0.06, drawM: 180, standPitch: 0,
   }),
   hawk: kind({
     id: 'hawk', spec: HAWK, react: 20, look: 40, golferClear: 20,
     ground: { style: 'walk', walk: 0.3, run: 1, stride: 0.1 },
     fly: { style: 'glide', speed: 9, flapHz: 2.6, flapAmp: 0.55, turn: 1.2, climb: 1.5 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeHawk', callChance: 0.5 }, jitter: 0.05, drawM: 450,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeHawk', callChance: 0.5 }, jitter: 0.05, drawM: 450, standPitch: -0.5,
   }),
   raven: kind({
     id: 'raven', spec: RAVEN, react: 20, look: 34, golferClear: 15,
     ground: { style: 'walk', walk: 0.6, run: 1.8, stride: 0.12 },
     fly: { style: 'flap', speed: 10, flapHz: 3.2, flapAmp: 0.7, turn: 2, climb: 2.5 },
-    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeRaven', callChance: 0.7 }, jitter: 0.05, drawM: 320,
+    sound: { wings: 'wildlifeWingsLarge', call: 'wildlifeRaven', callChance: 0.7 }, jitter: 0.05, drawM: 320, standPitch: -0.18,
   }),
   quail: kind({
     id: 'quail', spec: QUAIL, react: 12, look: 20, golferClear: 11,
     ground: { style: 'scuttle', walk: 0.45, run: 3.2, stride: 0.07 },
     fly: { style: 'whirr', speed: 12, flapHz: 16, flapAmp: 0.9, turn: 3, climb: 3 },
-    sound: { wings: 'wildlifeWingsCovey', call: 'wildlifeQuail', callChance: 0.6 }, jitter: 0.05, drawM: 130,
+    sound: { wings: 'wildlifeWingsCovey', call: 'wildlifeQuail', callChance: 0.6 }, jitter: 0.05, drawM: 130, standPitch: -0.1,
   }),
   lizard: kind({
     id: 'lizard', spec: LIZARD, react: 7, look: 12, golferClear: 6,
     ground: { style: 'crawl', walk: 0.4, run: 4, stride: 0.06 }, fly: null,
-    sound: { callChance: 0 }, jitter: 0.08, drawM: 70,
+    sound: { callChance: 0 }, jitter: 0.08, drawM: 70, standPitch: 0,
   }),
   jackrabbit: kind({
     id: 'jackrabbit', spec: JACKRABBIT, react: 18, look: 30, golferClear: 15,
     ground: { style: 'bound', walk: 0.6, run: 9, stride: 0.8 }, fly: null,
-    sound: { callChance: 0 }, jitter: 0.05, drawM: 220,
+    sound: { callChance: 0 }, jitter: 0.05, drawM: 220, standPitch: 0,
   }),
 };
 

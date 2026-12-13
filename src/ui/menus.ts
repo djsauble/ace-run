@@ -132,6 +132,13 @@ export function settingsScreen(ctx: UiCtx): Screen {
       note: () => (s().graphics === 'ultra' ? 'For a strong graphics card.' : s().graphics === 'low' ? 'For older machines.' : ''),
     }),
     slider(nav, 'Resolution', () => s().resolutionScale, (v) => set({ resolutionScale: Math.max(0.5, v) }), pct, 0.5, 1, 0.05),
+    // Older saves lack it; missing means on.
+    choice(nav, {
+      label: 'Adaptive resolution',
+      value: () => onOff(s().adaptiveResolution !== false),
+      adjust: () => set({ adaptiveResolution: s().adaptiveResolution === false }),
+      note: () => 'Lowers the resolution when frames run long.',
+    }),
     slider(nav, 'Master volume', () => s().masterVolume, (v) => set({ masterVolume: v }), pct),
     slider(nav, 'Effects volume', () => s().sfxVolume, (v) => set({ sfxVolume: v }), pct),
     slider(nav, 'Ambience volume', () => s().ambienceVolume, (v) => set({ ambienceVolume: v }), pct),

@@ -5,8 +5,11 @@ import { at, AT_BRIM, BRIM_PINCH, OFF_BRIM, TO_BELLY, TO_BRIM, B, clip, FL, FR, 
 const FIST_UP: Arm = { p: [0.42, 1.96, -0.1], a: [0.15, 1, -0.12], n: [-0.5, 0, -1], e: [1, -0.3, 0.4], g: 'fist', c: [8, 0] };
 /** Arms swinging up through the front, wrist well away from the shoulder so the elbow never folds flat. */
 const SWING_UP: Arm = { p: [0.28, 1.42, -0.44], a: [0.05, 0.35, -1], n: [-1, 0, -0.1], e: [0.5, -1, 0.4], g: 'fist', c: [2, 6] };
-/** A point straight ahead at the chains, the arm long but not locked. */
-export const POINT_OUT: Arm = { p: [0.16, 1.46, -0.5], a: [-0.05, 0.12, -1], n: [-1, 0, 0], e: [0.7, -1, 0.2], g: 'point', c: [4, 10] };
+/**
+ * A point ahead at the chains, the arm long but not locked. Chest high and out to the side, where the
+ * basket is from a few meters away, so the hand does not cover the face from the reaction camera.
+ */
+export const POINT_OUT: Arm = { p: [0.24, 1.33, -0.47], a: [-0.12, -0.04, -1], n: [-1, 0, -0.1], e: [0.7, -1, 0.2], g: 'point', c: [4, 10] };
 
 function clapApart(dy: number): Partial<Key> {
   return B({ p: [0.13, 1.2 + dy, -0.3], a: [-0.35, 0.45, -0.8], n: [-1, 0, -0.1], e: [0.8, -0.6, 0.6], g: 'open', c: [2, 6] });
@@ -81,14 +84,26 @@ export const CHEER: Record<string, ClipDef> = {
     at(1.75),
   ]),
 
-  /** A single low fist clench in front of the hip, head dipping into it. */
+  /**
+   * A single low fist clench: the fist rises a little and is yanked down to the hip, the knees and
+   * chest fold into it, the other arm swings forward against it, a sharp nod, then a breath out.
+   */
   fistClench: clip([
     at(0),
-    at(0.22, { chest: [-3, 2, 0], look: [-3, 5, 0], ...R({ p: [0.26, 1.12, -0.2], a: [0, 0.5, -0.85], n: [-1, 0, 0.1], e: [0.4, -0.6, 1], g: { fist: 0.5, relax: 0.5 }, c: [0, 2] }) }),
-    at(0.42, { pelvis: [0, -0.035, 0.01], hips: [-2, 3, 0], chest: [-6, 8, 0], look: [-4, 16, 0], ...R({ p: [0.22, 1.04, -0.14], a: [-0.15, 0.7, -0.7], n: [-1, 0, 0.2], e: [0.3, -0.8, 0.8], g: 'fist', c: [-3, 2] }), ...L(mv(LOOSE, 0, 0, 0.02)) }),
-    k(0.66, { pelvis: [0, -0.04, 0.01], chest: [-6, 9, 0], look: [-5, 19, 0], ...R({ p: [0.22, 1.03, -0.13], a: [-0.15, 0.7, -0.7], n: [-1, 0, 0.2], e: [0.3, -0.8, 0.8], g: 'fist', c: [-3, 2] }) }),
-    at(0.9, { pelvis: [0, -0.02, 0.005], chest: [-2, 4, 0], look: [-2, 8, 0], ...R(mv(LOOSE, 0, 0.03, 0.0, { g: { fist: 0.6, relax: 0.4 } })) }),
-    at(1.25),
+    at(0.18, {
+      pelvis: [0.01, -0.012, 0], hips: [2, 1, 0], chest: [3, -1, 0], look: [2, 1, 0],
+      ...R({ p: [0.28, 1.2, -0.24], a: [0, 0.55, -0.85], n: [-1, 0, 0.1], e: [0.4, -0.6, 1], g: { fist: 0.4, relax: 0.6 }, c: [2, 4] }),
+      ...L(mv(LOOSE, 0, 0.0, 0.03)),
+    }),
+    at(0.34, {
+      pelvis: [-0.005, -0.05, 0.012], hips: [-5, 5, 1], chest: [-9, 10, 0], look: [-6, 19, 0],
+      ...R({ p: [0.22, 1.03, -0.12], a: [-0.15, 0.7, -0.7], n: [-1, 0, 0.2], e: [0.3, -0.8, 0.8], g: 'fist', c: [-3, 2] }),
+      ...L(mv(LOOSE, -0.01, 0.05, -0.08, { g: { fist: 0.3, relax: 0.7 } })),
+    }),
+    k(0.48, { pelvis: [-0.003, -0.04, 0.01], chest: [-7, 7, 0], look: [-5, 12, 0], ...R({ p: [0.22, 1.06, -0.13], a: [-0.15, 0.7, -0.7], n: [-1, 0, 0.2], e: [0.3, -0.8, 0.8], g: 'fist', c: [-3, 2] }) }),
+    k(0.62, { pelvis: [-0.003, -0.045, 0.01], chest: [-7, 9, 0], look: [-5, 17, 0], ...L(mv(LOOSE, -0.005, 0.03, -0.04)) }),
+    at(0.9, { pelvis: [0, -0.02, 0.005], chest: [-2, 4, 0], look: [-2, 7, 0], rc: [-3, 0], lc: [-3, 0], ...R(mv(LOOSE, 0, 0.03, 0.0, { g: { fist: 0.6, relax: 0.4 } })), ...L(mv(LOOSE, 0, 0, 0.01)) }),
+    at(1.3),
   ]),
 
   /** A finger pointed at the chains: weight forward, the arm out, two small jabs, and back. */
@@ -100,8 +115,9 @@ export const CHEER: Record<string, ClipDef> = {
       ...L(mv(LOOSE, 0.0, 0.04, -0.02, { g: 'fist' })),
     }),
     at(0.46, { pelvis: [-0.02, -0.035, -0.035], hips: [10, 5, -2], chest: [8, 4, 0], look: [-2, 1, 0], ...R(POINT_OUT), ...L(mv(PUMPED, 0.02, -0.06, 0.04)) }),
-    k(0.6, { chest: [8, 3, 0], look: [-2, 2, 0], ...R(mv(POINT_OUT, 0.01, -0.02, 0.06)) }),
-    k(0.74, { chest: [8, 4, 0], look: [-2, 1, 0], ...R(mv(POINT_OUT, 0, 0.01, -0.01)) }),
+    // Two jabs at it, a nod and a bounce of the knees with each.
+    k(0.6, { pelvis: [-0.02, -0.05, -0.03], chest: [8, 6, 0], look: [-2, 9, 0], ...R(mv(POINT_OUT, 0.01, -0.02, 0.06)) }),
+    k(0.74, { pelvis: [-0.02, -0.035, -0.035], chest: [8, 4, 0], look: [-2, 1, 0], ...R(mv(POINT_OUT, 0, 0.01, -0.01)) }),
     k(1.05, { pelvis: [-0.015, -0.03, -0.03], hips: [8, 4, -2], chest: [6, 3, 0], look: [-1, 3, 0], ...R(mv(POINT_OUT, 0.01, -0.03, 0.04)) }),
     at(1.35, {
       pelvis: [-0.005, -0.02, -0.01], hips: [3, 2, -1], chest: [2, 2, 0], look: [0, 4, 0],
@@ -218,18 +234,31 @@ export const CHEER: Record<string, ClipDef> = {
     at(2.35),
   ]),
 
-  /** Chef's kiss: pinched fingers up to the lips, a kiss, then flung open. */
+  /**
+   * Chef's kiss: pinched fingers up to the lips, a kiss with the head bent to them, then the fingers
+   * spring open forward, palm up, and the hand sinks at once while the head tips back, satisfied.
+   * The open hand is never held up: held, it reads as a wave.
+   */
   chefKiss: clip([
     at(0),
-    at(0.18, { chest: [1, 1, 0], look: [-1, 3, 0], ...R({ p: [0.16, 1.26, -0.3], a: [-0.2, 0.8, -0.3], n: [-0.6, -0.3, 0.7], e: [0.6, -1, 0.3], g: { fist: 0.3, cup: 0.7 }, c: [2, 6] }) }),
-    at(0.34, { chest: [2, 2, 0], look: [-2, 4, 0], ...R({ p: [0.07, 1.46, -0.25], a: [-0.1, 0.85, 0.45], n: [0, -0.5, 0.85], e: [0.6, -1, 0.2], g: { fist: 0.35, cup: 0.65 }, c: [6, 8] }) }),
-    k(0.5, { chest: [2, 4, 0], look: [-2, 10, 0] }),
-    at(0.68, { chest: [0, -3, 0], look: [-4, -6, -3], ...R({ p: [0.34, 1.56, -0.4], a: [0.35, 0.6, -0.7], n: [0.2, 0.4, -1], e: [0.7, -1, 0.3], g: 'open', c: [6, 6] }) }),
-    k(1.0, { chest: [0, -2, 0], look: [-4, -4, -3], ...R({ p: [0.35, 1.54, -0.41], a: [0.35, 0.6, -0.7], n: [0.2, 0.4, -1], e: [0.7, -1, 0.3], g: 'open', c: [6, 6] }) }),
-    at(1.35, { ...R(mv(LOOSE, 0.02, 0.08, -0.06)) }),
-    at(1.7),
+    at(0.16, {
+      pelvis: [0.005, -0.012, 0], chest: [1, 1, 0], look: [-1, 3, 0],
+      ...R({ p: [0.18, 1.24, -0.3], a: [-0.2, 0.8, -0.3], n: [-0.6, -0.3, 0.7], e: [0.6, -1, 0.3], g: { fist: 0.3, cup: 0.7 }, c: [2, 6] }),
+      ...L(mv(LOOSE, 0.0, 0.01, -0.01)),
+    }),
+    at(0.32, { pelvis: [0.005, -0.015, 0.005], chest: [2, 3, 0], look: [-2, 7, 0], ...R({ p: [0.07, 1.46, -0.25], a: [-0.1, 0.85, 0.45], n: [0, -0.5, 0.85], e: [0.6, -1, 0.2], g: { fist: 0.35, cup: 0.65 }, c: [6, 8] }) }),
+    k(0.44, { chest: [2, 5, 0], look: [-2, 12, 0] }),
+    at(0.58, {
+      pelvis: [0.005, -0.01, 0.01], chest: [0, -4, 0], look: [-4, -6, -4],
+      ...R({ p: [0.27, 1.48, -0.4], a: [0.3, 0.45, -0.85], n: [0, 0.9, 0.45], e: [0.7, -1, 0.3], g: 'open', c: [6, 8] }),
+      ...L(mv(LOOSE, 0.01, 0.03, -0.04)),
+    }),
+    k(0.72, { chest: [0, -3, 0], look: [-4, -5, -4], ...R({ p: [0.33, 1.38, -0.37], a: [0.4, 0.3, -0.85], n: [0, 0.95, 0.3], e: [0.7, -1, 0.4], g: { open: 0.7, relax: 0.3 }, c: [3, 6] }) }),
+    at(0.94, { pelvis: [0, -0.02, 0.005], chest: [0, 4, 0], look: [-2, 12, 0], ...R(mv(LOOSE, 0.02, 0.05, -0.05)), ...L(mv(LOOSE, 0, 0.01, -0.01)) }),
+    k(1.16, { look: [-1, 5, 0] }),
+    at(1.5),
   ], [
-    { side: 'R', anchor: 'mouth', on: [0.95, 0.04, 0.02], off: [0.0, 0.012, -0.012], w: [[0.2, 0], [0.36, 1], [0.52, 1], [0.64, 0]] },
+    { side: 'R', anchor: 'mouth', on: [0.95, 0.04, 0.02], off: [0.0, 0.012, -0.012], w: [[0.2, 0], [0.33, 1], [0.47, 1], [0.56, 0]] },
   ]),
 
   /** A slow, confident nod with a small clap. */
@@ -245,32 +274,40 @@ export const CHEER: Record<string, ClipDef> = {
     at(1.95),
   ]),
 
-  /** Hand to the brim, a nod, and the hand comes away in a small salute. */
+  /**
+   * A tip of the hat: the hand comes up the front, takes the brim, the head and chest dip into it so
+   * the hat tips, a beat, then the hand flicks off forward and drops. Quick, elbow low. The left hand
+   * (the right for a left-hander): the reaction camera stands on the throwing side, so the far hand
+   * tips the hat without crossing the face.
+   */
   hatTip: clip([
     at(0),
-    at(0.24, { chest: [2, 1, 0], look: [-3, 2, 0], ...R(TO_BRIM) }),
-    at(0.5, { chest: [2, 2, 0], look: [-3, 3, 0], ...R(AT_BRIM) }),
-    k(0.78, { pelvis: [0, -0.02, 0], chest: [2, 7, 0], look: [-3, 22, 0] }),
-    k(1.05, { pelvis: [0, -0.01, 0], chest: [1, 2, 0], look: [-4, 2, 0] }),
-    at(1.3, { look: [-2, 3, 0], ...R(OFF_BRIM) }),
-    at(1.65, { ...R(mv(LOOSE, 0.03, 0.08, -0.04)) }),
-    at(2.0),
+    at(0.14, { pelvis: [-0.005, -0.018, 0], chest: [-1, 0, 0], look: [2, 1, 0], ...L(mv(LOOSE, -0.02, 0.1, -0.08)), ...R(mv(LOOSE, 0, 0, 0.01)) }),
+    at(0.3, { chest: [-2, 1, 0], look: [3, 2, 0], ...L(TO_BRIM) }),
+    at(0.46, { chest: [-3, 2, 0], look: [4, 4, 0], ...L(AT_BRIM) }),
+    k(0.68, { pelvis: [0, -0.03, 0.005], hips: [0, 3, 0], chest: [-3, 8, 0], look: [5, 20, -2] }),
+    k(0.88, { pelvis: [0, -0.02, 0], hips: [0, 1, 0], chest: [-2, 3, 0], look: [4, 5, 0] }),
+    at(1.06, { pelvis: [-0.005, -0.02, 0], chest: [0, 1, 0], look: [2, 3, 0], ...L(OFF_BRIM) }),
+    at(1.34, { ...L(mv(LOOSE, 0.03, 0.04, -0.04)) }),
+    at(1.7),
   ], [
-    { side: 'R', anchor: 'brim', ...BRIM_PINCH, w: [[0.2, 0], [0.48, 1], [1.1, 1], [1.3, 0]] },
+    { side: 'L', anchor: 'brim', ...BRIM_PINCH, w: [[0.28, 0], [0.46, 1], [0.92, 1], [1.05, 0]] },
   ]),
 
-  /** Settles the cap: fingers on the brim, a wiggle, a tug down. */
+  /** Settles the cap: fingers pinch the brim, a wiggle each way, a tug down with a nod, and the hand drops away. The far hand, as in hatTip. */
   capAdjust: clip([
     at(0),
-    at(0.24, { chest: [2, 1, 0], look: [-2, 3, 0], ...R(TO_BRIM) }),
-    at(0.45, { chest: [2, 2, 0], look: [-2, 2, 0], ...R(AT_BRIM) }),
-    k(0.62, { look: [-2, -2, -3] }),
-    k(0.8, { look: [-1, 3, 3] }),
-    k(1.0, { look: [-2, 10, 0], chest: [2, 4, 0] }),
-    at(1.2, { look: [-2, 4, 0], ...R(mv(OFF_BRIM, -0.02, -0.1, 0.04, { g: 'relax' })) }),
-    at(1.6),
+    at(0.14, { pelvis: [-0.005, -0.018, 0], look: [1, 2, 0], ...L(mv(LOOSE, -0.02, 0.1, -0.08)) }),
+    at(0.3, { chest: [-2, 1, 0], look: [2, 2, 0], ...L(TO_BRIM) }),
+    at(0.44, { chest: [-2, 2, 0], look: [2, 4, 0], ...L(AT_BRIM) }),
+    k(0.58, { look: [2, 1, 3] }),
+    k(0.72, { look: [1, 5, -3] }),
+    k(0.9, { pelvis: [0, -0.025, 0], look: [2, 11, 0], chest: [-2, 4, 0] }),
+    at(1.08, { pelvis: [0, -0.015, 0], chest: [-1, 1, 0], look: [1, 4, 0], lc: [3, 0], ...L(mv(OFF_BRIM, 0.02, -0.1, 0.1, { g: 'relax' })) }),
+    at(1.34, { ...L(mv(LOOSE, 0.02, 0.02, -0.02)) }),
+    at(1.65),
   ], [
-    { side: 'R', anchor: 'brim', ...BRIM_PINCH, offK: [[0.45, [0, 0, 0]], [0.62, [0.012, 0.008, 0]], [0.8, [-0.01, 0.006, 0]], [1.0, [0, -0.004, 0]]], w: [[0.22, 0], [0.45, 1], [1.05, 1], [1.22, 0]] },
+    { side: 'L', anchor: 'brim', ...BRIM_PINCH, offK: [[0.44, [0, 0, 0]], [0.58, [0.012, 0.006, 0]], [0.72, [-0.01, 0.004, 0]], [0.9, [0, -0.006, 0]]], w: [[0.28, 0], [0.44, 1], [0.94, 1], [1.08, 0]] },
   ]),
 
   /** A relieved wipe of the brow with the back of the fingers, and a flick of the hand. */

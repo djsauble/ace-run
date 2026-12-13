@@ -2,14 +2,17 @@
  * The in-round HUD (DESIGN §14). Built once. `update` compares the model with the last one it drew
  * and writes only what changed, so an unchanged model touches no DOM and draws no canvas.
  */
-import type { DeviceId, HoleWorld, HudViewModel, InputAction, InputManager, Standing, Vec3 } from '../core/types';
+import type { DeviceId, HoleWorld, HudViewModel, InputAction, InputManager, MeterTrack, Standing, Vec3 } from '../core/types';
 import { fitCanvas, h, setClass, setShown, setStyle, setText } from './dom';
 import {
   CLASS_LABEL, QUALITY_LABEL, SHOT_LABEL, STYLE_LABEL, degText, dist, elevationText, flightNumber, hyzerText, percent,
   speed, toPar, windText,
 } from './format';
-import { deviceKind, glyphEl, glyphLabel } from './glyphs';
-import { MeterTracker, drawMeter, sameMeter, type MeterInput } from './meter';
+import { activeKind, deviceKind, glyphEl, glyphLabel } from './glyphs';
+import {
+  TRACK_MAX, drawMeterOver, drawMeterUnder, fillPower, markerScaleOf, meterGeom, needlePower, needleSvg, powerToX,
+  sameFrame, trackFraction, type MeterFrame, type MeterGeom,
+} from './meter';
 import { drawWorldMap, loadCourseMap, type MapLies } from './minimap';
 
 interface Prev {
@@ -70,6 +73,92 @@ export interface Hud {
   setGolferSide(side: 'left' | 'right'): void;
   /** True once after the Next hint was clicked. */
   takeNext(): boolean;
+}
+
+/**
+ * Moves one meter layer by transform alone. Given a track it hands the whole path to the Web
+ * Animations API, keyed to the track's own times, so the compositor puts the layer where it belongs
+ * at every displayed frame, through main-thread and GPU stalls, and no frame ever estimates it.
+ * Without a track it sits where the state says.
+ */
+class Mover {
+  private anim: Animation | null = null;
+  private keys: MeterTrack['keys'] = [];
+  private shown = '';
+  private value = 0;
+
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly css: (v: number) => string,
+  ) {}
+
+  follow(track: MeterTrack | null, value: number): void {
+    const keys = track?.keys;
+    if (keys && keys.length > 1 && keys[keys.length - 1].atMs > keys[0].atMs && typeof this.el.animate === 'function') {
+      if (!this.anim || !sameKeys(this.keys, keys)) this.play(keys);
+      return;
+    }
+    this.stop();
+    // Without the Web Animations API a track is still exact, just sampled once a frame.
+    this.value = keys && keys.length > 0 ? trackAt(keys, performance.now()) : value;
+    this.set(this.css(this.value));
+  }
+
+  /** The meter changed size: the same path, in its new pixels. */
+  restyle(): void {
+    if (this.anim) {
+      this.play(this.keys);
+      return;
+    }
+    this.shown = '';
+    this.set(this.css(this.value));
+  }
+
+  stop(): void {
+    if (!this.anim) return;
+    this.anim.cancel();
+    this.anim = null;
+    this.keys = [];
+  }
+
+  private set(t: string): void {
+    if (t === this.shown) return;
+    this.shown = t;
+    this.el.style.transform = t;
+  }
+
+  private play(keys: MeterTrack['keys']): void {
+    this.stop();
+    const t0 = keys[0].atMs;
+    const span = keys[keys.length - 1].atMs - t0;
+    const frames = keys.map((k) => ({ transform: this.css(k.value), offset: (k.atMs - t0) / span }));
+    const anim = this.el.animate(frames, { duration: span, fill: 'both', easing: 'linear' });
+    // The document timeline counts from the same origin as performance.now(), so the track's own
+    // times place it: a layer created a frame late is still exactly where it should be.
+    anim.startTime = t0;
+    this.anim = anim;
+    this.keys = keys.map((k) => ({ atMs: k.atMs, value: k.value }));
+    this.shown = '';
+  }
+}
+
+function sameKeys(a: MeterTrack['keys'], b: MeterTrack['keys']): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i].atMs !== b[i].atMs || a[i].value !== b[i].value) return false;
+  return true;
+}
+
+/** A track's value at `ms`: straight lines between keys, holding outside them. */
+function trackAt(keys: MeterTrack['keys'], ms: number): number {
+  if (!(ms > keys[0].atMs)) return keys[0].value;
+  for (let i = 1; i < keys.length; i++) {
+    const b = keys[i];
+    if (ms < b.atMs) {
+      const a = keys[i - 1];
+      return a.value + ((ms - a.atMs) / (b.atMs - a.atMs)) * (b.value - a.value);
+    }
+  }
+  return keys[keys.length - 1].value;
 }
 
 function readout(label: string): { el: HTMLElement; value: HTMLElement } {
@@ -136,10 +225,16 @@ export function createHud(input: InputManager): Hud {
 
   const meterPower = h('span', 'hud-meter__power');
   const meterLabel = h('span', 'hud-meter__label', 'Power');
+  // Still parts on two canvases, under and over the fill. The fill and the needle are layers of
+  // their own that only ever change transform (see Mover).
   const meterCanvas = h('canvas', 'hud-meter__canvas');
+  const meterOver = h('canvas', 'hud-meter__canvas hud-meter__canvas--over');
+  const meterFill = h('div', 'hud-meter__fill');
+  const meterRun = h('div', 'hud-meter__run');
+  const meterGauge = h('div', 'hud-meter__gauge', meterCanvas, meterFill, meterOver, meterRun);
   // While swinging the meter is the only bottom panel, so it carries the swing's hints.
   const meterHints = h('div', 'hud-meter__hints');
-  const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterCanvas, meterHints);
+  const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterGauge, meterHints);
   meterPanel.setAttribute('aria-label', 'Swing meter');
 
   const flDist = readout('Distance');
@@ -170,36 +265,66 @@ export function createHud(input: InputManager): Hud {
   el.hidden = true;
   el.classList.add('golfer-left');
 
-  // Meter canvas follows its box. Reading layout only on resize keeps frames clean.
-  let meterW = 520;
-  let meterH = 92;
-  const tracker = new MeterTracker();
-  const meterIn: MeterInput = { phase: 'ready', power: 0, locked: null, pos: 0, perfect: 0, good: 0, target: null, showZones: false, quality: '' };
-  let meterDrawn: MeterInput | null = null;
-  let swingSerial = -1;
+  // The meter follows its box. Layout is read on resize and once when the meter is shown, never per frame.
+  let geom: MeterGeom = meterGeom(520, 88);
+  const meterIn: MeterFrame = { locked: null, scale: null, perfect: 0, good: 0, target: null };
+  let meterDrawn: MeterFrame | null = null;
+  const fillMover = new Mover(meterFill, (v) => `scaleX(${Math.max(0, Math.min(1, v / TRACK_MAX))})`);
+  // Pixels, not percent: every engine can run a pixel translate on the compositor. A resize redoes it.
+  const needleMover = new Mover(meterRun, (v) => `translateX(${trackFraction(v) * geom.tw}px)`);
+  const layoutMeter = (w: number, hh: number) => {
+    geom = meterGeom(w, hh);
+    fitCanvas(meterCanvas, w, hh);
+    fitCanvas(meterOver, w, hh);
+    const x0 = powerToX(0, geom.padX, geom.tw);
+    setStyle(meterFill, 'left', `${x0}px`);
+    setStyle(meterFill, 'top', `${geom.top}px`);
+    setStyle(meterFill, 'width', `${powerToX(TRACK_MAX, geom.padX, geom.tw) - x0}px`);
+    setStyle(meterFill, 'height', `${geom.fillH}px`);
+    const n = needleSvg(geom);
+    setStyle(meterRun, 'left', `${geom.padX}px`);
+    setStyle(meterRun, 'top', `${n.top}px`);
+    meterRun.innerHTML = n.svg;
+    const svg = meterRun.firstElementChild as SVGElement | null;
+    if (svg) {
+      svg.style.left = `${n.left}px`;
+      svg.style.top = '0px';
+    }
+    needleMover.restyle();
+    meterDrawn = null;
+  };
+  /** Read the meter's box now; true when it has one. */
+  const measureMeter = (): boolean => {
+    const w = meterGauge.clientWidth;
+    const hh = meterGauge.clientHeight;
+    if (w <= 0 || hh <= 0) return false;
+    if (w !== geom.w || hh !== geom.h || meterCanvas.width === 0 || meterDrawn === null) layoutMeter(w, hh);
+    return true;
+  };
   const redrawMeter = () => {
-    const ctx = meterCanvas.getContext('2d');
-    if (!ctx) return;
-    const dpr = meterCanvas.width / Math.max(1, meterW);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawMeter(ctx, { w: meterW, h: meterH }, meterIn);
+    const under = meterCanvas.getContext('2d');
+    const over = meterOver.getContext('2d');
+    if (!under || !over) return;
+    for (const [c, ctx] of [[meterCanvas, under], [meterOver, over]] as const) {
+      const dpr = c.width / Math.max(1, geom.w);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    drawMeterUnder(under, geom, meterIn);
+    drawMeterOver(over, geom, meterIn);
     meterDrawn = { ...meterIn };
   };
   const ro = new ResizeObserver(() => {
-    const w = meterCanvas.clientWidth;
-    const hh = meterCanvas.clientHeight;
+    const w = meterGauge.clientWidth;
+    const hh = meterGauge.clientHeight;
     if (w > 0 && hh > 0) {
-      meterW = w;
-      meterH = hh;
-      fitCanvas(meterCanvas, w, hh);
-      meterDrawn = null;
+      layoutMeter(w, hh);
       if (!meterPanel.hidden) redrawMeter();
     }
     const mw = mapCanvas.clientWidth;
     const mh = mapCanvas.clientHeight;
     if (mw > 0 && mh > 0 && fitCanvas(mapCanvas, mw, mh)) redrawMap();
   });
-  ro.observe(meterCanvas);
+  ro.observe(meterGauge);
   ro.observe(mapCanvas);
 
   // Map state.
@@ -226,11 +351,15 @@ export function createHud(input: InputManager): Hud {
   let nextClicked = false;
 
   function renderHints(device: DeviceId, hints: HudViewModel['hints']): void {
-    const kind = deviceKind(input, device);
+    const seatKind = deviceKind(input, device);
+    // Any controller may press skip, not only the seat's, so it names whichever was used last.
+    const anyone = activeKind(input);
     const nodes: HTMLElement[] = [];
     for (const hnt of hints) {
+      const skip = hnt.action === 'skip';
+      const kind = skip ? anyone.kind : seatKind;
       // A hint may name its own glyph: the analog swing is a stick or a drag, not a button.
-      const label = hnt.glyph || glyphLabel(input, hnt.action as InputAction, device);
+      const label = hnt.glyph || glyphLabel(input, hnt.action as InputAction, skip ? anyone.id : device);
       if (hnt.action === 'skip' && hnt.label === 'Next') {
         // A mouse-only player has no B or Enter to hand, so Next is also a button to click.
         const btn = h('button', 'hint hint--button', glyphEl(label, kind), h('span', 'hint__label', hnt.label));
@@ -324,7 +453,12 @@ export function createHud(input: InputManager): Hud {
       setShown(flHeight.el, vm.phase === 'flight');
       setShown(flSpeed.el, vm.phase === 'flight');
       setText(flDist.el.firstElementChild as HTMLElement, vm.phase === 'flight' ? 'Distance' : 'Thrown');
-      if (vm.phase === 'swing') meterDrawn = null;
+      if (swinging) {
+        meterDrawn = null;
+      } else {
+        fillMover.stop();
+        needleMover.stop();
+      }
     }
 
     // Hole.
@@ -441,7 +575,6 @@ export function createHud(input: InputManager): Hud {
     if (p.shot !== vm.shot.shot) {
       p.shot = vm.shot.shot;
       setText(roShot.value, SHOT_LABEL[vm.shot.shot]);
-      tracker.reset(vm.shot.shot === 'putt');
     }
     if (p.hyzer !== vm.shot.hyzerDeg) {
       p.hyzer = vm.shot.hyzerDeg;
@@ -481,25 +614,29 @@ export function createHud(input: InputManager): Hud {
     // Swing meter.
     if (vm.phase === 'swing' && vm.swing) {
       const s = vm.swing;
-      if (s.elapsed < swingSerial) tracker.reset(vm.shot.shot === 'putt');
-      swingSerial = s.elapsed;
-      meterIn.phase = s.phase;
-      meterIn.power = s.power;
       meterIn.locked = s.lockedPower;
-      meterIn.pos = tracker.position(s);
+      // Analog zones belong to the follow-through; once it is judged only the result is left.
+      meterIn.scale = s.goodZone > 0 && (!s.result || s.result.mechanic === 'threeClick') ? markerScaleOf(s) : null;
       meterIn.perfect = s.perfectZone;
       meterIn.good = s.goodZone;
       meterIn.target = vm.powerTarget;
-      meterIn.showZones = s.goodZone > 0 && (s.result ? s.result.mechanic === 'threeClick' : true);
-      meterIn.quality = s.result ? QUALITY_LABEL[s.result.quality] : '';
-      if (!meterDrawn || !sameMeter(meterDrawn, meterIn)) {
+      if (!meterDrawn || !sameFrame(meterDrawn, meterIn)) {
+        // A newly shown meter is measured now, so its first draw is not at whatever size it last had.
+        if (!meterDrawn) measureMeter();
         redrawMeter();
-        const shown = s.lockedPower ?? s.power;
-        setText(meterPower, `${Math.round(shown * 100)}%`);
-        setText(meterLabel, meterIn.quality || (s.lockedPower !== null ? 'Power locked' : 'Power'));
-        setClass(meterLabel, 'is-result', meterIn.quality !== '');
-        setClass(meterLabel, 'is-good', !!s.result && (s.result.quality === 'perfect' || s.result.quality === 'good'));
       }
+      // The moving parts: along the director's tracks when it gives them, else where the state says.
+      const tracks = vm.meterTracks ?? null;
+      const live = s.phase !== 'ready' && s.phase !== 'cancelled';
+      setShown(meterRun, live);
+      fillMover.follow(s.phase === 'backswing' ? tracks?.power ?? null : null, live ? fillPower(s) : 0);
+      const needleTrack = s.phase === 'backswing' ? tracks?.power : s.phase === 'forward' ? tracks?.marker : null;
+      needleMover.follow(needleTrack ?? null, needlePower(s));
+      const quality = s.result ? QUALITY_LABEL[s.result.quality] : '';
+      setText(meterPower, `${Math.round(fillPower(s) * 100)}%`);
+      setText(meterLabel, quality || (s.lockedPower !== null ? 'Power locked' : 'Power'));
+      setClass(meterLabel, 'is-result', quality !== '');
+      setClass(meterLabel, 'is-good', !!s.result && (s.result.quality === 'perfect' || s.result.quality === 'good'));
     }
   }
 
@@ -514,6 +651,9 @@ export function createHud(input: InputManager): Hud {
         shownHints = [];
         shownStandings = [];
         meterDrawn = null;
+      } else {
+        fillMover.stop();
+        needleMover.stop();
       }
     },
     update,

@@ -535,3 +535,119 @@ describe('lifecycle', () => {
     expect([...ACTIONS].sort()).toEqual([...all].sort());
   });
 });
+
+describe('press times', () => {
+  /** A window whose interval timer the test runs by hand, between frames. */
+  class TimerWindow extends FakeWindow {
+    tick: (() => void) | null = null;
+    setInterval(fn: () => void): number {
+      this.tick = fn;
+      return 1;
+    }
+    clearInterval(): void {
+      this.tick = null;
+    }
+  }
+
+  function padSetup() {
+    const win = new TimerWindow();
+    const input = createInput(win as unknown as Window);
+    const pad = { ...makePad(0), timestamp: 0 };
+    win.pads[0] = pad;
+    const at = (ms: number) => {
+      win.clock = ms;
+    };
+    const frame = (ms: number) => {
+      const dt = (ms - win.clock) / 1000;
+      win.clock = ms;
+      input.update(dt);
+    };
+    frame(1000);
+    return { win, input, pad, at, frame };
+  }
+
+  it('keys and clicks carry their event time and the sample time, however late the frame reads them', () => {
+    const { win, input } = setup();
+    win.clock = 2000;
+    win.key('keydown', 'Space');
+    // A 150 ms stall before the frame got to it: the press is still dated by its event.
+    win.clock = 2150;
+    input.update(0.1);
+    const s = input.device('kbm').swingInput() as TimedSwingInput;
+    expect(s.press).toBe(true);
+    expect(s.atMs).toBe(2150);
+    expect(s.pressAtMs).toBe(2000);
+    expect(s.pressAgoS).toBeCloseTo(0.15, 9);
+  });
+
+  it('a pad tap shorter than a frame still swings, dated by the pad when its clock marks changes', () => {
+    const { win, input, pad, at, frame } = padSetup();
+    expect(win.tick).not.toBeNull();
+    // Down at 1006.5, up at 1011; samples at 1004, 1008, 1012; the frame reads at 1016.7.
+    at(1004);
+    win.tick!();
+    setButton(pad, PAD.A, true);
+    pad.timestamp = 1006.5;
+    at(1008);
+    win.tick!();
+    setButton(pad, PAD.A, false);
+    pad.timestamp = 1011;
+    at(1012);
+    win.tick!();
+    frame(1016.7);
+    const s = input.device('pad0').swingInput() as TimedSwingInput;
+    expect(s.press).toBe(true);
+    expect(s.pressAtMs).toBe(1006.5);
+    expect(s.pressAgoS).toBeCloseTo(0.0102, 9);
+    frame(1033.4);
+    expect((input.device('pad0').swingInput() as TimedSwingInput).press).toBe(false);
+  });
+
+  it('a pad whose clock ticks without changes is dated mid-gap between samples', () => {
+    const { win, input, pad, at, frame } = padSetup();
+    // The timestamp moves with nothing new: it marks polls, so it cannot date an edge.
+    at(1004);
+    pad.timestamp = 1003;
+    win.tick!();
+    at(1008);
+    pad.timestamp = 1007;
+    win.tick!();
+    setButton(pad, PAD.A, true);
+    pad.timestamp = 1011;
+    at(1012);
+    win.tick!();
+    frame(1016.7);
+    const s = input.device('pad0').swingInput() as TimedSwingInput;
+    expect(s.press).toBe(true);
+    expect(s.pressAtMs).toBe(1010);
+  });
+
+  it('a pad clock that restarts is still trusted to date changes', () => {
+    const { win, input, pad, at, frame } = padSetup();
+    setButton(pad, PAD.B, true);
+    pad.timestamp = 1002;
+    at(1004);
+    win.tick!();
+    // Back to zero with nothing new, as after a reconnect: not a clock that ticks on its own.
+    pad.timestamp = 0;
+    at(1008);
+    win.tick!();
+    setButton(pad, PAD.A, true);
+    pad.timestamp = 1009.5;
+    at(1012);
+    win.tick!();
+    frame(1016.7);
+    expect((input.device('pad0').swingInput() as TimedSwingInput).pressAtMs).toBe(1009.5);
+  });
+
+  it('without samples between frames, a pad press is dated mid-frame', () => {
+    const { input, pad, frame } = padSetup();
+    frame(1016);
+    setButton(pad, PAD.A, true);
+    frame(1048);
+    const s = input.device('pad0').swingInput() as TimedSwingInput;
+    expect(s.press).toBe(true);
+    expect(s.pressAtMs).toBe(1032);
+    expect(s.atMs).toBe(1048);
+  });
+});

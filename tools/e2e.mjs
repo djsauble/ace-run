@@ -662,6 +662,14 @@ const SCENARIOS = {
     await h.tap('Space');
     const sw = await h.waitStage('swing', { timeout: 5000 });
     c.ok(sw.stage === 'swing', 'the round carries on: a press starts the swing');
+    // Esc is both pause and back (cancel). The Esc that closes the pause must not reach the swing.
+    await h.tap('Escape');
+    await h.waitScreen('pause');
+    await h.tap('Escape');
+    await h.waitScreen('none');
+    await h.sleep(60);
+    const kept = await h.snap();
+    c.ok(kept.stage === 'swing' && kept.swing?.phase !== 'cancelled', 'Esc out of the pause leaves the swing alone', { stage: kept.stage, phase: kept.swing?.phase });
   },
 
   /** Short bot rounds of match play and skins finish with a sensible results screen. */

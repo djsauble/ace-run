@@ -1,7 +1,8 @@
 /**
  * Where reaches land on each golfer: green dots for the head anchors (brim, crown, brow, mouth,
  * temple), red for the body anchors (heart, belly, hip, knee), on the golfer standing idle.
- * `?golfers=bo,nathan&body=first|human&part=head|body` (default: all twelve, human, head).
+ * `?golfers=bo,nathan&body=first|human&part=head|body` (default: all twelve, human, head). `&d=` sets the
+ * camera distance (m) for close-ups; `&side=1` makes the second row a view from the golfers' right.
  */
 import * as THREE from 'three';
 import type { CharacterView, DebugScene, GolferDef } from '../../core/types';
@@ -73,8 +74,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
       const vy = row === 0 ? Hpx / 2 : 0;
       r.setViewport(0, vy, W, Hpx / 2);
       r.setScissor(0, vy, W, Hpx / 2);
-      const d = Math.max(headPart ? 4 : 5, span * (headPart ? 2.4 : 1.4));
+      const d = params.has('d') ? Number(params.get('d')) : Math.max(headPart ? 4 : 5, span * (headPart ? 2.4 : 1.4));
       if (row === 0) cam.position.set(0, y + 0.05, -d);
+      else if (params.get('side') === '1') cam.position.set(d, y + 0.05, 0);
       else cam.position.set(d * 0.6, y + 0.05, -d * 0.8);
       cam.lookAt(row === 0 ? 0 : 0, y, 0);
       cam.updateProjectionMatrix();

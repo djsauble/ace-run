@@ -97,7 +97,7 @@ class Builder {
    * Joins rings of equal length into a tube, capped at both ends by a point (the ring's center,
    * or `tip0`/`tip1`). Ring vertices are made by `vertAt`.
    */
-  loft(rings: P3[][], part: Part, bone: (i: number) => number, weight: (i: number) => number, uOf: (i: number) => number, opts: { tip0?: P3; tip1?: P3; colors?: (i: number, j: number, p: P3) => string | undefined } = {}): void {
+  loft(rings: P3[][], part: Part, bone: (i: number) => number, weight: (i: number) => number, uOf: (i: number) => number, opts: { tip0?: P3; tip1?: P3; colors?: (i: number, j: number, p: P3) => string | undefined; splitCaps?: boolean } = {}): void {
     const n = rings.length;
     const k = rings[0].length;
     const ids: number[][] = [];
@@ -119,8 +119,11 @@ class Builder {
         this.tri(b, c, d);
       }
     }
-    const cap = (ring: P3[], row: number[], tip: P3 | undefined, i: number, flip: boolean) => {
+    const cap = (ring: P3[], shared: number[], tip: P3 | undefined, i: number, flip: boolean) => {
       const c: P3 = tip ?? centroid(ring);
+      // A flat end cap that shares its rim with the sides bends the rim's normals toward the axis,
+      // which draws a dark ring wherever a tube's end shows (a collar where a neck meets a head).
+      const row = opts.splitCaps && !tip ? ring.map((p, j) => this.vert(p, part, uOf(i), j / k, bone(i), weight(i), opts.colors?.(i, j, p))) : shared;
       const t = this.vert(c, part, uOf(i), 0.5, bone(i), weight(i), opts.colors?.(i, 0, c));
       for (let j = 0; j < k; j++) {
         if (flip) this.tri(t, row[(j + 1) % k], row[j]);
@@ -203,7 +206,7 @@ function tube(b: Builder, pts: P3[], radii: number[], k: number, part: Part, bon
     rings.push(ellipse(pts[i], ax, ay, radii[i], radii[i] * squash, k));
   }
   b.begin();
-  b.loft(rings, part, () => bone, w, (i) => i / (pts.length - 1));
+  b.loft(rings, part, () => bone, w, (i) => i / (pts.length - 1), { splitCaps: true });
   b.end();
 }
 
@@ -385,7 +388,6 @@ function birdWing(b: Builder, s: BirdSpec, sg: number): void {
     rings.push(AF.map(([cf, yt]) => [sg * x, y + yt * th, le - cf * c] as P3));
     us.push(u);
   }
-  const k = AF.length;
   b.begin();
   b.loft(rings, 'wingTop', () => (sg > 0 ? 3 : 4), (i) => smooth(W.wrist - 0.07, W.wrist + 0.07, us[i]), (i) => us[i], {
     colors: (i, j) => {
@@ -396,7 +398,6 @@ function birdWing(b: Builder, s: BirdSpec, sg: number): void {
     },
   });
   b.end();
-  void k;
 }
 
 function birdTail(b: Builder, s: BirdSpec): void {

@@ -34,16 +34,16 @@ export const REACTIONS: Record<string, ReactionInfo> = {
   celebrate: { moods: ['ace', 'great'], size: 'big', builtIn: true, label: 'Arms up, twice' },
   fistPump: { moods: ['great', 'good'], size: 'medium', builtIn: true, label: 'Fist pump' },
   wave: { moods: ['ok'], size: 'small', builtIn: true, label: 'Wave' },
-  dejected: { moods: ['bad', 'awful'], size: 'medium', builtIn: true, label: 'Hands on hips, head down' },
+  dejected: { moods: ['bad', 'awful'], size: 'medium', builtIn: true, label: 'Hands on hips' },
   shrug: { moods: ['bad', 'ok'], size: 'small', builtIn: true, label: 'Shrug' },
 
   // Signatures, one per golfer.
-  sightLine: { moods: ['ace', 'great'], size: 'big', signature: 'mara', label: 'Sights the line, points, and locks a fist' },
+  sightLine: { moods: ['ace', 'great'], size: 'big', signature: 'mara', label: 'Lays a flat hand along the line, sights it, and locks a fist' },
   cannonRoar: { moods: ['ace', 'great'], size: 'big', signature: 'dane', label: 'Double flex and a roar' },
   deadbolt: { moods: ['ace', 'great'], size: 'big', signature: 'priya', label: 'Turns the key, walks it off' },
   fingerGuns: { moods: ['ace', 'great'], size: 'big', signature: 'tomas', label: 'Finger guns, blows off the smoke' },
   vanish: { moods: ['ace', 'great'], size: 'big', signature: 'june', label: 'A magician’s reveal and a bow' },
-  galleryWave: { moods: ['ace', 'great'], size: 'big', signature: 'bo', label: 'A hand to the gallery and a touch of the cap' },
+  easyNow: { moods: ['ace', 'great'], size: 'big', signature: 'bo', label: 'Tips the cap to the gallery, then pats the air: easy, easy' },
   sculpt: { moods: ['ace', 'great'], size: 'big', signature: 'ingrid', label: 'Traces the flight on her toes' },
   shadowBox: { moods: ['ace', 'great'], size: 'big', signature: 'kofi', label: 'Shadow-boxing combination' },
   kneePump: { moods: ['ace', 'great'], size: 'big', signature: 'marcus', label: 'Double fist pump from the knees, then the cap' },
@@ -64,17 +64,18 @@ export const REACTIONS: Record<string, ReactionInfo> = {
   fistClench: { moods: ['good', 'ok', 'great'], size: 'small', label: 'A low fist clench' },
   chefKiss: { moods: ['good'], size: 'small', label: 'Chef’s kiss' },
   nodClap: { moods: ['ok', 'good'], size: 'small', label: 'A slow nod and a small clap' },
-  hatTip: { moods: ['ok', 'good'], size: 'small', brim: true, label: 'Hand to the brim, a nod' },
-  capAdjust: { moods: ['ok', 'good'], size: 'small', brim: true, label: 'Settles the cap' },
+  hatTip: { moods: ['ok', 'good'], size: 'small', brim: true, label: 'Takes the brim and tips it with a nod' },
+  capAdjust: { moods: ['ok', 'good'], size: 'small', brim: true, label: 'Pinches the brim and settles the cap' },
   browWipe: { moods: ['ok'], size: 'small', label: 'Wipes the brow, relieved' },
 
   // Frustration.
   headShake: { moods: ['bad', 'awful', 'ok'], size: 'small', label: 'A slow head shake' },
   lookSky: { moods: ['bad', 'awful'], size: 'medium', label: 'Looks to the sky' },
-  throwHand: { moods: ['bad'], size: 'medium', label: 'A hand thrown out at the basket' },
+  throwHand: { moods: ['bad'], size: 'medium', label: 'A hand thrown out at the basket, then slapped on the thigh' },
   kickGrass: { moods: ['bad', 'awful'], size: 'medium', label: 'Kicks at the grass' },
   handsOnHead: { moods: ['awful', 'bad'], size: 'medium', label: 'Hands on the head' },
   slumpKnees: { moods: ['awful'], size: 'big', label: 'Slumps, hands on knees' },
+  hangHead: { moods: ['awful', 'bad'], size: 'medium', label: 'Hands on hips, head hanging' },
 };
 
 /** What a golfer without their own list, or without a mood in it, falls back on. Most typical first. */
@@ -83,8 +84,8 @@ export const DEFAULT_REACTIONS: Record<ReactionMood, readonly string[]> = {
   great: ['armsUpHop', 'doublePump', 'pointSky', 'celebrate'],
   good: ['fistPump', 'pointChains', 'fistClench'],
   ok: ['nodClap', 'fistClench'],
-  bad: ['headShake', 'throwHand', 'shrug'],
-  awful: ['handsOnHead', 'dejected', 'slumpKnees'],
+  bad: ['headShake', 'throwHand', 'lookSky'],
+  awful: ['hangHead', 'handsOnHead', 'slumpKnees'],
 };
 
 export const MODIFIERS = ['slow', 'quick', 'small', 'big'] as const;
@@ -168,7 +169,13 @@ export function pickReaction(golfer: GolferDef, mood: ReactionMood, seed: number
 export class ReactionChooser {
   private readonly last = new Map<string, string>();
   private count = 0;
-  constructor(private readonly seed = 0) {}
+  constructor(private seed = 0) {}
+  /** Start a new round's run: its own seed, so each round's sequence differs, and nothing remembered. */
+  reseed(seed: number): void {
+    this.seed = seed | 0;
+    this.count = 0;
+    this.last.clear();
+  }
   next(golfer: GolferDef, mood: ReactionMood): string {
     const id = pickReaction(golfer, mood, this.seed * 7919 + this.count++, this.last.get(golfer.id));
     this.last.set(golfer.id, id);
@@ -182,12 +189,16 @@ const GREAT: ReadonlySet<Callout> = new Set(['albatross', 'eagle', 'throwIn', 'l
 const GOOD: ReadonlySet<Callout> = new Set(['birdie', 'parked', 'bigDrive']);
 const AWFUL: ReadonlySet<Callout> = new Set(['ob', 'water', 'doubleBogey', 'worse']);
 
+/** A missed putt from this close stings (circle 1). */
+const MAKEABLE_M = 10;
+
 /**
  * How a golfer feels about a throw, or null for an everyday throw that needs no reaction.
  * `startLeftM` is the distance to the pin before the throw; with it a tree hit that kept the disc
- * from getting even halfway there counts as costly.
+ * from getting even halfway there counts as costly, and with `putt` a miss from inside the circle
+ * is a bad moment.
  */
-export function reactionMood(o: ThrowOutcome, ctx: { startLeftM?: number } = {}): ReactionMood | null {
+export function reactionMood(o: ThrowOutcome, ctx: { startLeftM?: number; putt?: boolean } = {}): ReactionMood | null {
   const has = (c: Callout) => o.callouts.includes(c);
   const any = (set: ReadonlySet<Callout>) => o.callouts.some((c) => set.has(c));
   if (has('ace')) return 'ace';
@@ -199,6 +210,7 @@ export function reactionMood(o: ThrowOutcome, ctx: { startLeftM?: number } = {})
   if (any(GOOD)) return 'good';
   if (has('par')) return 'ok';
   if (o.holed) return 'ok';
+  if (ctx.putt && ctx.startLeftM !== undefined && ctx.startLeftM <= MAKEABLE_M) return 'bad';
   if (has('treeHit') && ctx.startLeftM !== undefined && ctx.startLeftM > 0) {
     const gained = ctx.startLeftM - o.distanceLeftM;
     if (gained < ctx.startLeftM * 0.5) return 'bad';

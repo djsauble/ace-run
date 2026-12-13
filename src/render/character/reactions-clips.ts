@@ -6,6 +6,7 @@
  */
 import { REST } from './clips-base';
 import { Motion, type Key, type V3 } from './motion';
+import type { PoseSpec } from './pose';
 import { parseReactionId, type Modifier } from './reactions';
 import type { ClipDef } from './reactions-keys';
 import { CHEER } from './reactions-lib-cheer';
@@ -45,9 +46,20 @@ export function buildReaction(id: string): Motion | null {
     post: (spec, u, scale, solver) => {
       // The head looks where the keys say once the clip is under way; at its ends it matches idle's head.
       spec.lookFix = Math.min(smooth(start, start + 0.22, u), smooth(end, end - 0.3, u));
+      if (FLAPPED.has(solver.rig.app.headwear.style)) limitHeadBack(spec);
       reach?.(spec, u, scale, solver);
     },
   });
+}
+
+/** Hats with a neck flap. The flap is rigid on the head, so a head thrown back pushes it into the upper back. */
+const FLAPPED: ReadonlySet<string> = new Set(['sunHat']);
+/** How far such a head may tip back from the line of the chest (deg); past it, only a little more gets through. */
+const FLAP_BACK_DEG = 8;
+
+function limitHeadBack(spec: PoseSpec): void {
+  const floor = spec.hips.y + spec.chest.y - FLAP_BACK_DEG;
+  if (spec.look.y < floor) spec.look.y = floor + (spec.look.y - floor) * 0.15;
 }
 
 function smooth(e0: number, e1: number, x: number): number {

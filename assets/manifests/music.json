@@ -3,9 +3,10 @@
   "assets": [],
   "readme": [
     "The soundtrack. tools/fetch-music.mjs reads \"tracks\"; tools/fetch-assets.mjs reads \"assets\", which stays empty here.",
-    "To swap a track: replace its entry (id, title, artist, page, file, why), run `npm run music`, delete the old public/assets/music/<old id>.m4a,",
+    "To swap a track: replace its entry (id, title, artist, page, file, why, and an optional note for the credits), run `npm run music`, delete the old public/assets/music/<old id>.m4a,",
     "and commit the manifest, the new .m4a, public/assets/music/tracks.json, src/audio/playlist.ts, and public/assets/credits/music.md together.",
-    "Only CC0: the track's own page must state CC0, and the tool checks it. Exactly one \"menu\" track; the \"round\" tracks shuffle.",
+    "Only CC0: the track's own page must state CC0, and the tool checks it, along with the page's Copyright/Attribution Notice (it refuses one that adds terms).",
+    "If the uploader is not plainly the artist, confirm the artist's own release is CC0 and say where in \"note\". Exactly one \"menu\" track; the \"round\" tracks shuffle.",
     "If `npm run assets` ever rewrites public/assets/credits/music.md, `npm run music -- --offline` writes it back without the network."
   ],
   "tracks": [
@@ -16,7 +17,8 @@
       "artist": "Komiku",
       "page": "https://opengameart.org/content/la-ville-aux-ponts-suspendus",
       "file": "https://opengameart.org/sites/default/files/Komiku_-_06_-_La_ville_aux_ponts_suspendus_0.mp3",
-      "why": "Tagged joyful, fair, town, guitar, cello. About 130 BPM, the most lift of the clean candidates, with a steady level and four minutes before it repeats."
+      "why": "Tagged joyful, fair, town, guitar, cello. About 130 BPM, the most lift of the clean candidates, with a steady level and four minutes before it repeats.",
+      "note": "Komiku is a name the artist behind the OpenGameArt account Loyalty Freak Music records under. The artist's own site lists \"Time for adventure vol 1\" by Komiku under CC0 1.0 (https://loyaltyfreakmusic.com/music/time-for-adventure-vol-1/). Bandcamp, which has no CC0 option, shows CC BY 4.0 for the same album; the CC0 dedication from the artist is what this game relies on."
     },
     {
       "id": "chill-out-theme",
@@ -25,7 +27,8 @@
       "artist": "Komiku",
       "page": "https://opengameart.org/content/chill-out-theme",
       "file": "https://opengameart.org/sites/default/files/Komiku%20-%20It%27s%20time%20for%20adventure%20vol%202%20-%2002%20Chill%20Out%20Theme_0.mp3",
-      "why": "Tagged chill and guitar. About 118 BPM, a soft start, and an even level for three minutes."
+      "why": "Tagged chill and guitar. About 118 BPM, a soft start, and an even level for three minutes.",
+      "note": "Komiku is a name the artist behind the OpenGameArt account Loyalty Freak Music records under. The artist's own site lists \"It's time for adventure vol 2\" by Komiku under CC0 1.0 (https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-2/). Bandcamp, which has no CC0 option, shows CC BY 4.0 for the same album; the CC0 dedication from the artist is what this game relies on."
     },
     {
       "id": "down-the-river",
@@ -34,7 +37,8 @@
       "artist": "Komiku",
       "page": "https://opengameart.org/content/down-the-river",
       "file": "https://opengameart.org/sites/default/files/Komiku%20-%20It%27s%20time%20for%20adventure%20vol%202%20-%2005%20Down%20the%20river_0.mp3",
-      "why": "Tagged acoustic and nature. An easy 84 BPM with a soft start and a natural fade at the end."
+      "why": "Tagged acoustic and nature. An easy 84 BPM with a soft start and a natural fade at the end.",
+      "note": "Komiku is a name the artist behind the OpenGameArt account Loyalty Freak Music records under. The artist's own site lists \"It's time for adventure vol 2\" by Komiku under CC0 1.0 (https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-2/). Bandcamp, which has no CC0 option, shows CC BY 4.0 for the same album; the CC0 dedication from the artist is what this game relies on."
     },
     {
       "id": "vintage-hawaii",
@@ -58,7 +62,7 @@
       "id": "joy-ride",
       "scene": "round",
       "title": "Joy Ride",
-      "artist": "Pro Sensory",
+      "artist": "Pro Sensory (Alex McCulloch)",
       "page": "https://opengameart.org/content/joy-ride",
       "file": "https://opengameart.org/sites/default/files/Joy%20Ride.wav",
       "why": "Tagged folk. A lossless source with 3 dB of headroom, about 90 BPM, and an even level."

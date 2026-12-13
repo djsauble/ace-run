@@ -16,9 +16,12 @@
  * ── How to swap a track ──
  * 1. Find a CC0 track. Its own page must state CC0 (an OpenGameArt page lists "CC0" under License(s);
  *    any other page must link the CC0 1.0 deed, creativecommons.org/publicdomain/zero/1.0). Nothing
- *    that needs attribution or forbids commercial use.
+ *    that needs attribution or forbids commercial use. Read the page's Copyright/Attribution Notice
+ *    too: the tool refuses one that adds terms. If the uploader is not plainly the artist, confirm
+ *    the artist's own release is CC0 and say where in the entry's "note".
  * 2. Edit assets/manifests/music.json: replace the entry's id, title, artist, page, file (the audio
- *    URL, listed on that page), and why. "scene" is "menu" for the theme (exactly one) or "round".
+ *    URL, listed on that page), why, and (optional) note, which goes into the credits.
+ *    "scene" is "menu" for the theme (exactly one) or "round".
  * 3. Run `npm run music`. It refuses a track whose page does not state CC0, or whose audio clips,
  *    goes silent inside, swings in loudness, or starts hard; the reason is printed. Then delete the old
  *    public/assets/music/<old id>.m4a, run the game, and commit the manifest, the new .m4a,
@@ -105,6 +108,7 @@ function loadManifest() {
     if (ids.has(t.id)) throw new Error(`${where}: duplicate id ${t.id}`);
     ids.add(t.id);
     if (t.scene !== 'menu' && t.scene !== 'round') throw new Error(`${where}: "scene" is "menu" or "round"`);
+    if (t.note !== undefined && typeof t.note !== 'string') throw new Error(`${where}: "note" is a string`);
   }
   const menus = json.tracks.filter((t) => t.scene === 'menu').length;
   if (menus !== 1) throw new Error(`music.json: exactly one "menu" track, found ${menus}`);
@@ -147,8 +151,18 @@ async function download(url, dest) {
 const unescape = (s) => s.replace(/<[^>]*>/g, ' ').replace(/&#0?39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
 /**
+ * A Copyright/Attribution Notice can add terms the License(s) field does not show, e.g. "you must
+ * credit me" beside a CC0 badge. Such a track is refused; a courtesy ("appreciated but not
+ * required", "made by ...") is recorded and passes.
+ */
+function noticeDemands(notice) {
+  return /\b(must|required?|requires|mandatory|have to|need to|only if|non-?commercial)\b/i.test(notice) &&
+    !/\b(not required|not necessary|not needed|no need|optional|appreciated)\b/i.test(notice);
+}
+
+/**
  * Reads the license off the track's own page. OpenGameArt lists licenses by name; anything else
- * must link the CC0 deed. Returns the wording as found, or throws.
+ * must link the CC0 deed. Returns the wording as found and the page's notice, or throws.
  */
 async function checkLicense(track) {
   const html = await fetchText(track.page);
@@ -161,11 +175,13 @@ async function checkLicense(track) {
     if (!names.includes('CC0') || !block.includes(CC0_DEED)) {
       throw new Error(`the page's License(s) field reads "${names.join(', ') || 'nothing'}", not CC0`);
     }
+    const notice = unescape((html.match(/field-name-field-copyright-notice[\s\S]*?field-items">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/) ?? [])[1] ?? '');
+    if (notice && noticeDemands(notice)) throw new Error(`the page's Copyright/Attribution Notice adds terms: "${notice}"`);
     const others = names.filter((n) => n !== 'CC0');
-    return `License(s): ${names.join(', ')} (CC0 links ${CC0_DEED})${others.length ? '; used under CC0' : ''}`;
+    return { license: `License(s): ${names.join(', ')} (CC0 links ${CC0_DEED})${others.length ? '; used under CC0' : ''}`, notice };
   }
   if (!html.includes(CC0_DEED)) throw new Error(`the page does not link the CC0 deed (${CC0_DEED})`);
-  return `The page links the CC0 1.0 deed (${CC0_DEED})`;
+  return { license: `The page links the CC0 1.0 deed (${CC0_DEED})`, notice: '' };
 }
 
 /* ───────────── Audio I/O ───────────── */
@@ -620,6 +636,16 @@ function creditsSource(records) {
     const scene = r.scene === 'menu' ? 'Menus' : 'Rounds';
     lines.push(`| ${r.title} | ${r.artist} | ${scene} | ${r.page} | ${r.license} | ${r.checkedOn} | \`assets/music/${r.id}.m4a\` |`);
   }
+  const notes = records.filter((r) => r.notice || r.note);
+  if (notes.length) {
+    lines.push('', '## Notes', '');
+    for (const r of notes) {
+      const parts = [];
+      if (r.notice) parts.push(`The page's Copyright/Attribution Notice reads: "${r.notice}"`);
+      if (r.note) parts.push(r.note);
+      lines.push(`- ${r.title}: ${parts.join(' ')}`);
+    }
+  }
   return lines.join('\n') + '\n';
 }
 
@@ -688,14 +714,15 @@ async function main() {
     for (const t of tracks) {
       const target = join(OUT_DIR, `${t.id}.m4a`);
       const old = prior.get(t.id);
-      const rec = { id: t.id, scene: t.scene, title: t.title, artist: t.artist, page: t.page, file: t.file, why: t.why ?? '' };
+      const rec = { id: t.id, scene: t.scene, title: t.title, artist: t.artist, page: t.page, file: t.file, why: t.why ?? '', note: t.note ?? '' };
       try {
         if (opts.offline) {
           if (!old || old.page !== t.page || old.file !== t.file) throw new Error('no license record for this page and file; run online once');
           rec.license = old.license;
+          rec.notice = old.notice ?? '';
           rec.checkedOn = old.checkedOn;
         } else {
-          rec.license = await checkLicense(t);
+          Object.assign(rec, await checkLicense(t));
           rec.checkedOn = today;
         }
         const wanted = !opts.only || opts.only === t.id;

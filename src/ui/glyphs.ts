@@ -10,7 +10,7 @@ const KBM: Record<InputAction, string> = {
   menuUp: '↑', menuDown: '↓', menuLeft: '←', menuRight: '→', tabPrev: 'Q', tabNext: 'E',
   swing: 'Space', discNext: 'E', discPrev: 'Q', styleCycle: 'F', shotCycle: 'T',
   hyzerMore: ']', hyzerLess: '[', launchUp: '↑', launchDown: '↓', noseUp: '.', noseDown: ',',
-  targetView: 'V', mapView: 'M', scorecard: 'Tab', resetAim: 'C', skip: 'Space', retry: 'R', fine: 'Shift',
+  targetView: 'V', mapView: 'M', scorecard: 'Tab', resetAim: 'C', skip: 'Enter', retry: 'R', fine: 'Shift',
 };
 
 const PAD: Record<InputAction, string> = {
@@ -19,7 +19,7 @@ const PAD: Record<InputAction, string> = {
   swing: 'A', discNext: 'RB', discPrev: 'LB', styleCycle: 'X', shotCycle: 'Y',
   hyzerMore: 'D-pad →', hyzerLess: 'D-pad ←', launchUp: 'D-pad ↑', launchDown: 'D-pad ↓',
   noseUp: 'LT + ↑', noseDown: 'LT + ↓',
-  targetView: 'RT', mapView: 'View', scorecard: 'LS', resetAim: 'RS', skip: 'A', retry: 'View', fine: 'LT',
+  targetView: 'RT', mapView: 'View', scorecard: 'LS', resetAim: 'RS', skip: 'B', retry: 'View', fine: 'LT',
 };
 
 export function deviceKind(input: InputManager, id: DeviceId): GlyphKind {

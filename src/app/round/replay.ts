@@ -1,17 +1,23 @@
 /**
  * Plays a finished SwingResult back as SwingState frames, so a bot's swing fills the meter and
- * drives the golfer the way a person's would. Display only; the result is already decided.
+ * drives the golfer the way a person's would. Display only; the result is already decided. The
+ * fields mean what they mean for the controllers (see ScaledSwingState), so the meter draws a bot's
+ * run in one straight line too.
  */
-import type { SwingContext, SwingResult, SwingState } from '../../core/types';
-import { powerAt, releaseRunS, tempoFromMs, tempoMsFor, timeToPower, timingWindowsMs } from '../../input';
+import type { SwingContext, SwingResult } from '../../core/types';
+import {
+  evalKeys, powerAt, releaseRunS, runKeys, runScale, tempoFromMs, tempoMsFor, timeToPower, timingWindowsMs,
+  type MeterKey, type ScaledSwingState,
+} from '../../input';
 import { TUNING } from '../../tuning';
 
 /** Beat after the release press, so the result reads on the meter. */
 const HOLD_S = 0.3;
 
 export class SwingReplay {
-  readonly state: SwingState = {
+  readonly state: ScaledSwingState = {
     phase: 'ready', power: 0, lockedPower: null, marker: null, perfectZone: 0, goodZone: 0, elapsed: 0, result: null,
+    markerScale: null,
   };
   private ctx: SwingContext | null = null;
   private result: SwingResult | null = null;
@@ -20,6 +26,8 @@ export class SwingReplay {
   private runS = 0;
   private endS = 0;
   private goodMs = 80;
+  private locked = 0;
+  private run: MeterKey[] = [];
 
   start(ctx: SwingContext, result: SwingResult): void {
     this.ctx = ctx;
@@ -30,9 +38,11 @@ export class SwingReplay {
     s.power = 0;
     s.lockedPower = null;
     s.marker = null;
+    s.markerScale = null;
     s.elapsed = 0;
     s.result = null;
     const lockPower = Math.max(0.02, Math.min(TUNING.swing.maxPower, result.power));
+    this.locked = Math.max(0, Math.min(TUNING.swing.maxPower, result.power));
     this.lockS = timeToPower(ctx, lockPower);
     if (result.mechanic === 'analog') {
       s.goodZone = TUNING.swing.analogGood;
@@ -43,6 +53,7 @@ export class SwingReplay {
       s.goodZone = 1;
       s.perfectZone = TUNING.swing.perfectMs / TUNING.swing.goodMs;
       this.runS = releaseRunS(ctx, lockPower) + (result.timing * this.goodMs) / 1000;
+      this.run = runKeys(ctx, this.locked);
     }
     this.endS = this.lockS + Math.max(0.05, this.runS);
   }
@@ -51,7 +62,7 @@ export class SwingReplay {
     return this.t >= this.endS + HOLD_S;
   }
 
-  update(dt: number): SwingState {
+  update(dt: number): ScaledSwingState {
     const ctx = this.ctx;
     const r = this.result;
     const s = this.state;
@@ -64,23 +75,26 @@ export class SwingReplay {
       s.power = powerAt(ctx, t);
       return s;
     }
-    s.lockedPower = Math.max(0, Math.min(TUNING.swing.maxPower, r.power));
+    const analog = r.mechanic === 'analog';
+    s.lockedPower = this.locked;
+    s.markerScale = analog ? TUNING.swing.analogMeterScale : runScale(ctx, this.locked);
+    const clampT = TUNING.swing.timingClamp;
     if (t < this.endS) {
       s.phase = 'forward';
       const f = t - this.lockS;
-      if (r.mechanic === 'analog') {
-        s.power = s.lockedPower;
+      if (analog) {
+        s.power = this.locked;
         s.marker = tempoFromMs(ctx, f * 1000);
       } else {
-        const run = releaseRunS(ctx, s.lockedPower);
-        s.marker = Math.max(-1.5, Math.min(1.5, ((f - run) * 1000) / this.goodMs));
-        s.power = s.lockedPower * Math.max(0, 1 - f / Math.max(1e-3, run));
+        const run = releaseRunS(ctx, this.locked);
+        s.marker = Math.max(-clampT, Math.min(clampT, ((f - run) * 1000) / this.goodMs));
+        s.power = Math.max(0, evalKeys(this.run, f));
       }
       return s;
     }
     s.phase = 'done';
-    s.power = s.lockedPower;
-    s.marker = r.mechanic === 'analog' ? r.tempo : r.timing;
+    s.power = analog ? this.locked : Math.max(0, evalKeys(this.run, this.endS - this.lockS));
+    s.marker = analog ? r.tempo : r.timing;
     s.result = r;
     return s;
   }

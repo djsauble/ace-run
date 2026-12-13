@@ -1,17 +1,28 @@
 /**
  * The hole view: the terrain (ground, water, grass, lines, backdrop) plus the props (trees,
- * rocks, basket, tee pad). Props load through a guarded dynamic import, so the ground still shows
+ * rocks, basket, tee pad) and the wildlife. Props load through a guarded dynamic import, so the ground still shows
  * while that module is unfinished or failing; the basket is then a stand-in that does nothing.
  */
 import { Group, Object3D, type PerspectiveCamera } from 'three';
-import type { BasketView, GameRenderer, HoleView, HoleWorld, WindState } from '../core/types';
+import type { BasketView, GameRenderer, HoleView, HoleWorld, Vec3, WindState } from '../core/types';
 import type { PropsView } from './props';
 import { createTerrainView } from './terrain';
+import { createHoleWildlife, type WildlifeView } from './wildlife';
 
 function nullBasket(): BasketView {
   const object = new Object3D();
   object.name = 'ace-basket-missing';
   return { object, hit() {}, update() {} };
+}
+
+/** Wildlife is cosmetic: if it fails to build, the hole plays without it. */
+function loadWildlife(gr: GameRenderer, world: HoleWorld): WildlifeView | null {
+  try {
+    return createHoleWildlife(gr, world);
+  } catch (err) {
+    console.warn('Hole view: wildlife unavailable.', err);
+    return null;
+  }
 }
 
 async function loadProps(gr: GameRenderer, world: HoleWorld): Promise<PropsView | null> {
@@ -36,6 +47,8 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
   object.name = `ace-hole-${world.courseId}-${world.number}`;
   object.add(terrain.object);
   if (props) object.add(props.object);
+  const wildlife = loadWildlife(gr, world);
+  if (wildlife) object.add(wildlife.object);
   const basket = props?.basket ?? nullBasket();
   let disposed = false;
   return {
@@ -45,6 +58,13 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
       if (disposed) return;
       terrain.update(dt, camera, wind);
       props?.update(dt, camera, wind);
+      wildlife?.update(dt, camera, wind);
+    },
+    setDisc(position: Vec3 | null) {
+      wildlife?.setDisc(position);
+    },
+    setGolfer(position: Vec3 | null) {
+      wildlife?.setGolfer(position);
     },
     dispose() {
       if (disposed) return;
@@ -52,6 +72,7 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
       object.removeFromParent();
       terrain.dispose();
       props?.dispose();
+      wildlife?.dispose();
     },
   };
 }

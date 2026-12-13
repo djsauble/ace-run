@@ -3,8 +3,8 @@
  * the newest setup waits, so a turning aim never queues stale work. If the worker cannot start or
  * keeps failing, `async` goes false and the director previews on the main thread instead.
  */
-import type { FlightPrediction } from '../../core/types';
-import type { PreviewReply, PreviewRequest } from './previewProtocol';
+import type { FlightPrediction, ThrowResult } from '../../core/types';
+import type { PreviewReply, PreviewRequest, ThrowJob } from './previewProtocol';
 
 type Predict = Extract<PreviewRequest, { kind: 'predict' }>;
 
@@ -22,6 +22,8 @@ export class PreviewClient {
   onResult: ((id: number, p: FlightPrediction, ms: number) => void) | null = null;
   /** Called once if the worker is given up on, so a waiting preview can be run another way. */
   onFail: (() => void) | null = null;
+  /** Called with each simulated throw. */
+  onThrow: ((id: number, result: ThrowResult, ms: number) => void) | null = null;
 
   constructor() {
     if (typeof Worker === 'undefined') {
@@ -64,9 +66,22 @@ export class PreviewClient {
     return id;
   }
 
+  /**
+   * Simulate a real throw in the worker, posted at once, ahead of any preview waiting its turn.
+   * Returns its id, or -1 without a worker; the caller runs it itself then, or whenever the answer
+   * is late.
+   */
+  simulate(job: Omit<ThrowJob, 'kind' | 'id'>): number {
+    if (!this.async) return -1;
+    const id = this.nextId++;
+    this.worker!.postMessage({ kind: 'throw', id, ...job } satisfies ThrowJob);
+    return id;
+  }
+
   dispose(): void {
     this.onResult = null;
     this.onFail = null;
+    this.onThrow = null;
     this.failed = true;
     this.worker?.terminate();
     this.worker = null;
@@ -88,6 +103,9 @@ export class PreviewClient {
     if (m.kind === 'prediction') {
       this.errors = 0;
       this.onResult?.(m.id, m.prediction, m.ms);
+    } else if (m.kind === 'thrown') {
+      this.errors = 0;
+      this.onThrow?.(m.id, m.result, m.ms);
     } else {
       console.warn('Preview worker error:', m.message);
       if (++this.errors >= MAX_ERRORS) this.giveUp();

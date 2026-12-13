@@ -200,13 +200,14 @@ export const FRIENDS: GolferDef[] = [
       ],
     },
   },
-  // Sun hat and running kit: runs it in and breaks the tape; arms stay clear of the brim and flap.
+  // Sun hat and running kit: runs it in and breaks the tape; arms stay clear of the brim and flap,
+  // and the bad days end bent over or hands on hips, as after a race, not head back into the flap.
   {
     ace: ['finishLine'],
     great: ['finishLine', 'jogSpot', 'armsUpHop'],
     good: ['jogSpot:small', 'fistPump', 'pointChains'],
     ok: ['nodClap'],
     bad: ['headShake', 'throwHand'],
-    awful: ['slumpKnees', 'lookSky'],
+    awful: ['slumpKnees', 'hangHead'],
   }),
 ];

@@ -16,6 +16,13 @@ import {
 import type { TimedSwingInput } from './swing';
 
 const PAD_IDS = ['pad0', 'pad1', 'pad2', 'pad3'] as const;
+/**
+ * Pads are polled, so a press is only known to lie between two samples. Sampling between frames
+ * narrows that gap from a frame to a few ms and catches taps shorter than a frame.
+ */
+const PAD_SAMPLE_MS = 4;
+/** A press dated further back than this came from a clock we cannot trust; treat it as now. */
+const MAX_PRESS_AGO_S = 1;
 const N = ACTIONS.length;
 const ACTION_INDEX = new Map<InputAction, number>(ACTIONS.map((a, i) => [a, i]));
 const AXIS_INDEX = new Map<InputAxis, number>(AXES.map((a, i) => [a, i]));
@@ -70,7 +77,19 @@ abstract class BaseDevice implements DeviceState {
   pointer: PointerState | null = null;
   readonly track = new ActionTrack();
   readonly axes = new Float64Array(AXES.length);
-  protected readonly swing: TimedSwingInput = { press: false, held: false, stickX: 0, stickY: 0, dragX: 0, dragY: 0, pressAgoS: 0 };
+  protected readonly swing: TimedSwingInput = {
+    press: false, held: false, stickX: 0, stickY: 0, dragX: 0, dragY: 0, pressAgoS: 0, pressAtMs: 0, atMs: 0,
+  };
+
+  /** Stamp this frame's swing input: sampled at `now`, pressed at `pressAt` (both performance.now() ms). */
+  protected stampSwing(now: number, pressAt: number): void {
+    const s = this.swing;
+    s.atMs = now;
+    const ago = (now - pressAt) / 1000;
+    const ok = s.press && Number.isFinite(ago) && ago >= 0 && ago <= MAX_PRESS_AGO_S;
+    s.pressAtMs = s.press ? (ok ? pressAt : now) : 0;
+    s.pressAgoS = ok ? ago : 0;
+  }
 
   pressed(a: InputAction): boolean { return this.track.pressed[ACTION_INDEX.get(a)!] === 1; }
   held(a: InputAction): boolean { return this.track.held[ACTION_INDEX.get(a)!] === 1; }
@@ -155,7 +174,8 @@ class KbmDevice extends BaseDevice {
     s.stickY = 0;
     s.dragX = this.drag[0].x;
     s.dragY = -this.drag[0].y;
-    s.pressAgoS = s.press ? Math.max(0, Math.min(dt, (now - this.swingEdgeTime(now)) / 1000)) : 0;
+    // The event's own timestamp, not the frame: a stall between the press and this read moves nothing.
+    this.stampSwing(now, s.press ? this.swingEdgeTime(now) : now);
 
     this.keyEdges.clear();
     this.mouseEdge.fill(false);
@@ -199,22 +219,93 @@ class PadDevice extends BaseDevice {
   raw = new Float64Array(4);
   dz = new Float64Array(4);
 
+  // Between frames: the state at the last sample, and the first down edge per button since the last
+  // frame with the best known time for it (performance.now() ms).
+  private sampBtn = new Uint8Array(MAX_BUTTONS);
+  private sampVal = new Float64Array(MAX_BUTTONS);
+  private sampAxes = new Float64Array(4);
+  private sampAt = -1;
+  private sampStamp = NaN;
+  latchDown = new Uint8Array(MAX_BUTTONS);
+  latchAt = new Float64Array(MAX_BUTTONS);
+  /** The pad's timestamp moved while nothing changed: it marks polls, not changes, so it cannot date an edge. */
+  private stampIsPollClock = false;
+
   constructor(readonly id: DeviceId) {
     super();
   }
 
-  /** Returns true if any button or stick did something new this frame. */
-  poll(gp: Gamepad, dt: number): boolean {
-    this.gamepad = gp;
-    let active = false;
-    this.prevBtn.set(this.btn);
+  /** Read the pad between frames (and at the top of each frame), latching down edges with their time. */
+  sample(gp: Gamepad, now: number): void {
+    const stamp = typeof gp.timestamp === 'number' ? gp.timestamp : NaN;
+    let changed = false;
+    let edgeAt = NaN;
     for (let i = 0; i < MAX_BUTTONS; i++) {
       const b = gp.buttons[i];
+      const v = b ? b.value : 0;
       let down = false;
       if (b) {
         const trigger = i === PAD.LT || i === PAD.RT;
         down = trigger ? b.value > INPUT_CONFIG.triggerButton || (b.pressed && b.value === 0) : b.pressed || b.value > 0.5;
       }
+      if (v !== this.sampVal[i] || (down ? 1 : 0) !== this.sampBtn[i]) changed = true;
+      if (down && !this.sampBtn[i] && !this.latchDown[i]) {
+        if (Number.isNaN(edgeAt)) edgeAt = this.edgeTime(now, stamp);
+        this.latchDown[i] = 1;
+        this.latchAt[i] = edgeAt;
+      }
+      this.sampBtn[i] = down ? 1 : 0;
+      this.sampVal[i] = v;
+    }
+    for (let i = 0; i < 4; i++) {
+      const v = gp.axes[i] ?? 0;
+      if (v !== this.sampAxes[i]) changed = true;
+      this.sampAxes[i] = v;
+    }
+    // Only a forward tick counts: a clock that restarts (a reconnect) says nothing about polls.
+    if (!changed && Number.isFinite(stamp) && Number.isFinite(this.sampStamp) && stamp > this.sampStamp) this.stampIsPollClock = true;
+    this.sampAt = now;
+    this.sampStamp = stamp;
+  }
+
+  /** When an edge first seen at `now` happened: the pad's own change time if it has one, else mid-gap. */
+  private edgeTime(now: number, stamp: number): number {
+    const prev = this.sampAt;
+    if (prev < 0) return now;
+    if (!this.stampIsPollClock && Number.isFinite(stamp) && stamp !== this.sampStamp && stamp > prev && stamp <= now) return stamp;
+    return (prev + now) / 2;
+  }
+
+  /** A plain button binding of action i went down since the last frame, even if it is already up. */
+  private latchedEdge(i: number): boolean {
+    for (const b of PAD_BINDINGS[ACTIONS[i]]) {
+      if ('axis' in b || b.tap || b.holdS !== undefined) continue;
+      if (!this.latchDown[b.button]) continue;
+      if (b.with !== undefined && !this.btn[b.with]) continue;
+      if (b.without !== undefined && this.btn[b.without]) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** Earliest latched down edge among the swing's buttons, or `now`. */
+  private swingPressAt(now: number): number {
+    let t = Infinity;
+    for (const b of PAD_BINDINGS.swing) {
+      if ('axis' in b || !this.latchDown[b.button]) continue;
+      t = Math.min(t, this.latchAt[b.button]);
+    }
+    return Number.isFinite(t) ? t : now;
+  }
+
+  /** Returns true if any button or stick did something new this frame. */
+  poll(gp: Gamepad, dt: number, now: number): boolean {
+    this.gamepad = gp;
+    this.sample(gp, now);
+    let active = false;
+    this.prevBtn.set(this.btn);
+    for (let i = 0; i < MAX_BUTTONS; i++) {
+      const down = this.sampBtn[i] === 1;
       this.btn[i] = down ? 1 : 0;
       if (down && !this.prevBtn[i]) {
         this.heldS[i] = 0;
@@ -239,7 +330,9 @@ class PadDevice extends BaseDevice {
       for (const a of [2, 3]) if (Math.abs(this.raw[a]) > INPUT_CONFIG.stickButton) this.spoiled[i] = 1;
     }
 
-    this.track.commit(dt, (i) => this.rawHeld(i), (i) => this.tapEdge(i));
+    // A tap that went down and up between frames still counts.
+    for (let i = 0; i < MAX_BUTTONS; i++) if (this.latchDown[i] && !this.prevBtn[i] && !this.btn[i]) active = true;
+    this.track.commit(dt, (i) => this.rawHeld(i), (i) => this.tapEdge(i) || this.latchedEdge(i));
 
     for (let i = 0; i < AXES.length; i++) {
       const b = PAD_AXES[AXES[i]];
@@ -256,8 +349,8 @@ class PadDevice extends BaseDevice {
     s.stickY = this.axes[AXIS_INDEX.get('swingY')!];
     s.dragX = 0;
     s.dragY = 0;
-    // Polled: the press happened somewhere in the last frame. Half a frame is the unbiased guess.
-    s.pressAgoS = s.press ? dt / 2 : 0;
+    this.stampSwing(now, s.press ? this.swingPressAt(now) : now);
+    this.latchDown.fill(0);
     return active;
   }
 
@@ -295,7 +388,14 @@ class PadDevice extends BaseDevice {
     this.dz.fill(0);
     this.axes.fill(0);
     this.track.clear();
-    Object.assign(this.swing, { press: false, held: false, stickX: 0, stickY: 0, pressAgoS: 0 });
+    this.sampBtn.fill(0);
+    this.sampVal.fill(0);
+    this.sampAxes.fill(0);
+    this.latchDown.fill(0);
+    this.sampAt = -1;
+    this.sampStamp = NaN;
+    this.stampIsPollClock = false;
+    Object.assign(this.swing, { press: false, held: false, stickX: 0, stickY: 0, pressAgoS: 0, pressAtMs: 0 });
   }
 }
 
@@ -469,6 +569,27 @@ export function createInput(target: Window): InputManager {
     }
   }
 
+  // Between frames, while a pad is connected. A GPU-bound frame leaves the main thread idle, and
+  // that is when these run; a busy one delays them, and the frame's own sample covers the gap.
+  let sampler: number | null = null;
+  function samplePads(): void {
+    // Timed after the read, so an edge it shows is never dated later than when it was seen.
+    const list = readPads();
+    const t = now();
+    for (let i = 0; i < pads.length; i++) {
+      const gp = list[i];
+      if (pads[i].connected && gp && gp.connected !== false) pads[i].sample(gp, t);
+    }
+  }
+  function syncSampler(): void {
+    const want = pads.some((p) => p.connected) && typeof target.setInterval === 'function';
+    if (want && sampler === null) sampler = target.setInterval(samplePads, PAD_SAMPLE_MS);
+    else if (!want && sampler !== null) {
+      target.clearInterval(sampler);
+      sampler = null;
+    }
+  }
+
   return {
     update(dt: number): void {
       const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
@@ -477,6 +598,7 @@ export function createInput(target: Window): InputManager {
       if (Math.abs(kbm.pointer.dx) + Math.abs(kbm.pointer.dy) >= INPUT_CONFIG.pointerActivePx) last = kbm;
 
       const list = readPads();
+      const tp = now();
       for (let i = 0; i < pads.length; i++) {
         const pad = pads[i];
         const gp = list[i];
@@ -491,10 +613,11 @@ export function createInput(target: Window): InputManager {
           if (last === pad) last = kbm;
           changed = true;
         }
-        if (ok && pad.poll(gp, step)) last = pad;
+        if (ok && pad.poll(gp, step, tp)) last = pad;
       }
       if (changed) {
         changed = false;
+        syncSampler();
         for (const cb of listeners) cb();
       }
     },
@@ -541,6 +664,8 @@ export function createInput(target: Window): InputManager {
       disposers.length = 0;
       listeners.length = 0;
       kbm.releaseAll();
+      for (const p of pads) p.connected = false;
+      syncSampler();
     },
   };
 }

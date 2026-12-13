@@ -3,11 +3,11 @@
  * The swing controllers and helpers are pure and safe to import in Node; createInput needs a window.
  */
 export { createInput } from './devices';
-export { createSwingController } from './swing';
-export type { TimedSwingInput } from './swing';
+export { createSwingController, createMeterSwingController } from './swing';
+export type { TimedSwingInput, ScaledSwingState, MeterKey, MeterTimeline, MeterSwingController } from './swing';
 export {
   powerAt, powerCurve, timeToPower, releaseRunS, timingWindowsMs, timingMsFor, threeClickQuality,
-  tempoWindowMs, tempoFromMs, tempoMsFor, analogQuality,
+  tempoWindowMs, tempoFromMs, tempoMsFor, analogQuality, evalKeys, powerKeys, runKeys, runScale, tempoKeys,
 } from './swing';
 export { simulateSwing, runThreeClick, runAnalog, analogPlanFor, threeClickPlanFor, analogTimeline } from './swingSim';
 export type { SwingTimeline, SwingSimResult, ThreeClickPlan, AnalogPlan } from './swingSim';

@@ -41,6 +41,7 @@ export function defaultSettings(): Settings {
     units: 'ft',
     graphics: 'high',
     resolutionScale: 1,
+    adaptiveResolution: true,
     masterVolume: 0.8,
     sfxVolume: 0.8,
     ambienceVolume: 0.6,

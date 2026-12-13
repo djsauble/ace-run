@@ -53,7 +53,15 @@ const scene: DebugScene = async (ctx) => {
   const s = await setupPropsScene(ctx, { theme: (p.get('theme') as never) ?? 'links', time: (p.get('time') as never) ?? 'midday', ground: '#7d8a52' });
   const poses = spec.rig === 'bird' ? BIRD_POSES : MAMMAL_POSES;
   const only = p.get('only');
-  const list = only ? only.split(',').map(Number).map((i) => poses[i]).filter(Boolean) : poses;
+  let list = only ? only.split(',').map(Number).map((i) => poses[i]).filter(Boolean) : poses;
+  // pose=label:v0,v1,...,v11:pitch;label2:... tries poses without editing this file.
+  const custom = p.get('pose');
+  if (custom) {
+    list = custom.split(';').map((s) => {
+      const [label, vals, pitch] = s.split(':');
+      return { label, pose: vals.split(',').map(Number), pitch: pitch ? Number(pitch) : 0 };
+    });
+  }
   const batch = createAnimalBatch(spec, list.length, `wl-rig-${kind}`);
   s.ace.scene.add(batch.mesh);
   const rig = batch.rig;

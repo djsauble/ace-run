@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { headingToDir } from '../../../core/math';
 import type { CameraShot } from '../../../core/types';
-import { reactionHold } from '../reactionShot';
+import { chainsHold, reactionHold } from '../reactionShot';
 
 const shot = (): Extract<CameraShot, { kind: 'hold' }> => ({ kind: 'hold', target: { x: 0, y: 0, z: 0 }, distance: 0, heading: 0, height: 0 });
 const camAt = (s: Extract<CameraShot, { kind: 'hold' }>) => {
@@ -28,7 +28,20 @@ describe('reaction shot', () => {
     const fits = (s: Extract<CameraShot, { kind: 'hold' }>, h: number) => 2 * s.distance * Math.tan((20 * Math.PI) / 180) > 1.35 * h;
     expect(fits(tall, 1.96)).toBe(true);
     expect(fits(short, 1.6)).toBe(true);
-    expect(tall.target.y).toBeCloseTo(2 + 1.96 * 0.6, 5);
+    // The camera sits about chest high, and with the hold's look above its target lands on the golfer's middle.
+    const camY = tall.target.y + tall.height;
+    expect(camY).toBeCloseTo(2 + 1.96 * 0.68, 5);
+    const look = Math.atan2(tall.height, tall.distance) - (9 * Math.PI) / 180;
+    expect(camY - Math.tan(look) * tall.distance).toBeCloseTo(2 + 1.96 * 0.6, 2);
+  });
+
+  it('stands the golfer a third of the way across, facing into the frame', () => {
+    const r = reactionHold(null, { x: 0, y: 0, z: 0 }, 0, 1.8, 1, { x: 0, y: 0, z: -8 }, shot());
+    const c = camAt(r);
+    const toGolfer = Math.atan2(-c.x, c.z);
+    const off = ((toGolfer - r.heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    expect(Math.abs(off)).toBeGreaterThan((8 * Math.PI) / 180);
+    expect(Math.abs(off)).toBeLessThan((16 * Math.PI) / 180);
   });
 
   it('turns wider rather than put the basket in front of the golfer', () => {
@@ -38,5 +51,39 @@ describe('reaction shot', () => {
     const toGolfer = Math.atan2(-c.x, c.z);
     const toBasket = Math.atan2(0 - c.x, -(-1 - c.z));
     expect(Math.abs(toGolfer - toBasket)).toBeGreaterThan((12 * Math.PI) / 180);
+  });
+});
+
+describe('chains shot', () => {
+  it('holds on the basket from beside the putt line, on the throwing side, with the golfer out of the way', () => {
+    const basket = { x: 0, y: 0, z: -6 };
+    for (const [side, sign] of [[1, 1], [-1, -1]] as const) {
+      const r = chainsHold(null, basket, { x: 0, y: 0, z: 0 }, side, shot());
+      const c = camAt(r);
+      // Off to the throwing side of the line, and not between the golfer and the chains.
+      expect(Math.sign(c.x), `side ${side}`).toBe(sign);
+      expect(Math.abs(c.x)).toBeGreaterThan(2.5);
+      expect(c.z).toBeLessThan(basket.z + 0.5);
+      // Looking just past the basket, so it stands left of center, clear of the callouts.
+      const d = headingToDir(r.heading);
+      const toB = Math.atan2(basket.x - c.x, -(basket.z - c.z));
+      const off = ((toB - r.heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+      expect(off).toBeLessThan((-8 * Math.PI) / 180);
+      expect(off).toBeGreaterThan((-16 * Math.PI) / 180);
+      expect(d.x * d.x + d.z * d.z).toBeCloseTo(1, 5);
+    }
+  });
+
+  it('never has the golfer between the camera and the chains, even on a tap-in', () => {
+    for (const dist of [1.2, 3, 6, 10]) {
+      const basket = { x: 0, y: 0, z: -dist };
+      const r = chainsHold(null, basket, { x: 0, y: 0, z: 0 }, 1, shot());
+      const c = camAt(r);
+      const toB = Math.atan2(basket.x - c.x, -(basket.z - c.z));
+      const toG = Math.atan2(0 - c.x, -(0 - c.z));
+      const apart = Math.abs(((toG - toB + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+      const golferNearer = Math.hypot(c.x, c.z) < Math.hypot(basket.x - c.x, basket.z - c.z);
+      expect(apart > (12 * Math.PI) / 180 || !golferNearer, `${dist} m`).toBe(true);
+    }
   });
 });

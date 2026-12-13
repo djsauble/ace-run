@@ -24,19 +24,22 @@ import {
   Color,
   PCFShadowMap,
   PerspectiveCamera,
+  Quaternion,
   Scene,
   SRGBColorSpace,
   type Texture,
   Vector2,
   Vector3,
+  Vector4,
   WebGLRenderer,
 } from 'three';
 import type { SunLight } from 'three/addons/lights/SunLight.js';
 import type { GameRenderer, GraphicsQuality, Settings, ThemeId, TimeOfDayId, Vec3 } from '../core/types';
+import { ResolutionGovernor } from './adaptive';
 import { AssetLoader } from './assets';
-import { EnvironmentController, installShaderPatches, type EnvironmentInfo } from './environment';
+import { EnvironmentController, installShaderPatches, MAX_CASCADES, type EnvironmentInfo } from './environment';
 import { PostChain, TONE_MAPPINGS, type ToneMapId } from './post';
-import { effectivePixelRatio, qualitySettings, type QualitySettings } from './quality';
+import { adaptiveFloorRatio, adaptivePixelRatio, effectivePixelRatio, qualitySettings, type QualitySettings } from './quality';
 
 export interface FrameStats {
   fps: number;
@@ -50,10 +53,17 @@ export interface FrameStats {
   /** Drawing-buffer size in device pixels. */
   width: number;
   height: number;
+  /** The size the scene renders at before the upscale; below width and height while adaptive resolution saves time. */
+  renderWidth: number;
+  renderHeight: number;
   pixelRatio: number;
   quality: GraphicsQuality;
   /** View-depth bounds of the shadow cascades in use (m). */
   shadowSplits: number[];
+  /** Shadow cascades drawn in the last frame, one bit each. Far ones take turns while the camera holds still. */
+  shadowMask: number;
+  /** Adaptive resolution: on or off, the scale in use (1 is the tier's full ratio), and changes so far. */
+  adaptive: { on: boolean; scale: number; floor: number; held: boolean; changes: number };
 }
 
 export interface SnapshotOptions {
@@ -108,6 +118,23 @@ export interface AceRenderer extends GameRenderer {
   stats(): FrameStats;
   /** True while the WebGL context is lost. render() does nothing then. */
   contextLost(): boolean;
+  /** Settings.adaptiveResolution: lower the render resolution when frames run long, raise it when there is room. */
+  setAdaptiveResolution(on: boolean): void;
+  /**
+   * Hold the render resolution where it is while timing matters (the swing, the release). A change
+   * decided meanwhile waits for the hold to end. Cheap: call it every frame.
+   */
+  holdResolution(on: boolean): void;
+  /**
+   * True while the resolution is held: from the swing's first press to just after the release.
+   * Work that can run at a lower rate for a second or two (a water mirror, grass sway) should then,
+   * so the frames the player times the release on stay the cheapest.
+   */
+  timingCritical(): boolean;
+  /** The size the scene renders at, in device pixels (see FrameStats.renderWidth). */
+  renderSize(out: Vector2): Vector2;
+  /** Debug: render at this fraction (0.25..1) of the canvas whatever adaptive resolution says, or null to let it choose. */
+  pinRenderScale(scale: number | null): void;
 }
 
 const GPU_FLAGS = ['isTexture', 'isMaterial', 'isBufferGeometry', 'isRenderTarget', 'isInstancedMesh'] as const;
@@ -147,11 +174,13 @@ export function asAceRenderer(gr: GameRenderer): AceRenderer {
 }
 
 export async function createGameRenderer(canvas: HTMLCanvasElement, settings: Settings): Promise<GameRenderer> {
-  return createAceRenderer(canvas, settings);
+  return createAceRenderer(canvas, settings, { adaptive: settings.adaptiveResolution !== false });
 }
 
 export interface AceRendererOptions {
   toneMapping?: ToneMapId;
+  /** Adaptive resolution from the start. Default off: debug scenes and portraits want a fixed size. */
+  adaptive?: boolean;
   /** First sky to show. Default: the Sky shader at links midday (no download), so the scene is never unlit. */
   initialEnvironment?: { theme: ThemeId; time: TimeOfDayId; forceFallback?: boolean } | null;
 }
@@ -184,6 +213,10 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
 
   let quality = qualitySettings(settings.graphics);
   let resolutionScale = settings.resolutionScale;
+  let adaptive = opts.adaptive ?? false;
+  const governor = new ResolutionGovernor();
+  /** performance.now() at the last render(), for frame intervals. */
+  let lastRenderAt = -1;
   const assets = new AssetLoader(three, quality.anisotropy);
   const env = new EnvironmentController(three, scene, assets);
   const post = new PostChain(three, scene, camera, quality, opts.toneMapping ?? 'aces');
@@ -198,6 +231,64 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
   const bufSize = new Vector2();
   const wb = new Color();
 
+  /*
+   * Far shadow cascades take turns while the camera and the sun hold still (aim, the swing). The
+   * near cascade, with the golfer and the disc in hand, is drawn every frame, plus one far cascade.
+   * A cascade not drawn keeps its last depth and matrices, which stay true while the camera is
+   * within STILL_M and a milliradian of where it was when they were drawn. Distant sway and wildlife
+   * shadows then step at 20-30 Hz, out where nobody can tell.
+   */
+  const STILL_M = 0.02;
+  const STILL_DOT = Math.cos(0.001);
+  const ALL_CASCADES = (1 << MAX_CASCADES) - 1;
+  const shadowRef = { pos: new Vector3(), quat: new Quaternion(), sun: new Vector3(), fov: 0, aspect: 0, near: 0, far: 0, map: 0, distance: 0, cascades: 0, valid: false };
+  let farTurn = 0;
+  const chooseShadowMask = (): number => {
+    const sh = env.shadow;
+    const n = sh.cascades;
+    const r = shadowRef;
+    const still =
+      r.valid && n > 1 && sh.map !== null &&
+      camera.position.distanceToSquared(r.pos) < STILL_M * STILL_M &&
+      Math.abs(camera.quaternion.dot(r.quat)) > STILL_DOT &&
+      camera.fov === r.fov && camera.aspect === r.aspect && camera.near === r.near && camera.far === r.far &&
+      env.sun.position.equals(r.sun) && sh.mapSize.x === r.map && sh.distance === r.distance && n === r.cascades;
+    if (!still) {
+      r.pos.copy(camera.position);
+      r.quat.copy(camera.quaternion);
+      r.sun.copy(env.sun.position);
+      r.fov = camera.fov;
+      r.aspect = camera.aspect;
+      r.near = camera.near;
+      r.far = camera.far;
+      r.map = sh.mapSize.x;
+      r.distance = sh.distance;
+      r.cascades = n;
+      r.valid = true;
+      return ALL_CASCADES;
+    }
+    farTurn = (farTurn % (n - 1)) + 1;
+    return 1 | (1 << farTurn);
+  };
+  // three clears the whole shadow atlas before drawing it; clear only the cascades drawn this frame.
+  const rawClear = three.clear.bind(three);
+  const clearRect = new Vector4();
+  three.clear = (color = true, depth = true, stencil = true) => {
+    const sh = env.shadow;
+    if (sh.updateMask === ALL_CASCADES || sh.map === null || three.getRenderTarget() !== sh.map) {
+      rawClear(color, depth, stencil);
+      return;
+    }
+    three.state.setScissorTest(true);
+    for (let i = 0; i < sh.cascades; i++) {
+      if (!(sh.updateMask & (1 << i))) continue;
+      clearRect.set(i * sh.mapSize.x, 0, sh.mapSize.x, sh.mapSize.y);
+      three.state.scissor(clearRect);
+      rawClear(color, depth, stencil);
+    }
+    three.state.setScissorTest(false);
+  };
+
   const applyShadowQuality = () => {
     const s = quality.shadows;
     env.shadow.configure(s.cascades, s.mapSize, s.distance);
@@ -205,13 +296,38 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
   };
   applyShadowQuality();
 
+  /**
+   * Adaptive resolution renders the post chain below the canvas's size and upscales; the canvas
+   * keeps the tier's ratio. Resizing the canvas itself waits for every queued GPU frame.
+   */
+  let pinnedScale: number | null = null;
+  const renderScale = () => {
+    if (pinnedScale !== null) return pinnedScale;
+    if (!adaptive) return 1;
+    const dpr = window.devicePixelRatio;
+    const top = effectivePixelRatio(dpr, quality.id, resolutionScale);
+    governor.setFloor(adaptiveFloorRatio(dpr, quality.id, resolutionScale) / top);
+    return adaptivePixelRatio(dpr, quality.id, resolutionScale, governor.scale) / top;
+  };
+  const rescale = () => post.setScale(renderScale());
+
+  let cssW = -1;
+  let cssH = -1;
+  const cssSize = new Vector2();
+  const renderSize = new Vector2();
   const resize = () => {
     const w = Math.max(1, canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, canvas.clientHeight || window.innerHeight);
-    three.setPixelRatio(effectivePixelRatio(window.devicePixelRatio, quality.id, resolutionScale));
-    three.setSize(w, h, false);
+    // A new canvas size (full screen, a resized window) is a new load: measure afresh.
+    if (w !== cssW || h !== cssH) governor.restart();
+    cssW = w;
+    cssH = h;
+    const ratio = effectivePixelRatio(window.devicePixelRatio, quality.id, resolutionScale);
+    // One canvas reallocation, and none when nothing changed (setPixelRatio then setSize made two).
+    three.getSize(cssSize);
+    if (cssSize.x !== w || cssSize.y !== h || three.getPixelRatio() !== ratio) three.setDrawingBufferSize(w, h, ratio);
     three.getDrawingBufferSize(bufSize);
-    post.setSize(bufSize.x, bufSize.y);
+    post.setSize(bufSize.x, bufSize.y, renderScale());
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   };
@@ -241,6 +357,8 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     sun: env.sun,
 
     setQuality(q: GraphicsQuality, scale: number) {
+      // Called at every round start; the learned scale survives unless the settings it was learned under changed.
+      if (q !== quality.id || scale !== resolutionScale) governor.reset();
       quality = qualitySettings(q);
       resolutionScale = scale;
       applyShadowQuality();
@@ -268,6 +386,8 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     render(_dt: number) {
       if (lost || three.getContext().isContextLost()) return;
       const t0 = performance.now();
+      if (adaptive && lastRenderAt >= 0 && governor.frame(t0 - lastRenderAt) !== null) rescale();
+      lastRenderAt = t0;
       if (windowStart < 0) windowStart = t0;
       frames++;
       if (t0 - windowStart >= 1000) {
@@ -279,6 +399,7 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
       const exposure = env.exposure();
       three.toneMappingExposure = exposure;
       three.shadowMap.needsUpdate = true;
+      env.shadow.updateMask = chooseShadowMask();
       post.render(exposure, env.whiteBalance(wb));
       cpuMs = performance.now() - t0;
     },
@@ -308,9 +429,13 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
         programs: three.info.programs?.length ?? 0,
         width: buf.x,
         height: buf.y,
+        renderWidth: post.renderSize(renderSize).x,
+        renderHeight: renderSize.y,
         pixelRatio: three.getPixelRatio(),
         quality: quality.id,
         shadowSplits: env.shadow.splits().map((v) => Math.round(v * 10) / 10),
+        shadowMask: env.shadow.updateMask,
+        adaptive: { on: adaptive, scale: governor.scale, floor: governor.floor, held: governor.holding, changes: governor.changes },
       };
     },
 
@@ -337,6 +462,24 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     setDebugAO: (on) => post.setDebugAO(on),
     setPostDisabled: (passes) => post.setDisabled(passes),
     contextLost: () => lost,
+
+    setAdaptiveResolution(on: boolean) {
+      if (on === adaptive) return;
+      adaptive = on;
+      governor.reset();
+      rescale();
+    },
+
+    holdResolution(on: boolean) {
+      if (governor.setHold(on) !== null && adaptive) rescale();
+    },
+
+    timingCritical: () => governor.holding,
+    renderSize: (out) => post.renderSize(out),
+    pinRenderScale(scale) {
+      pinnedScale = scale === null ? null : Math.min(1, Math.max(0.25, scale));
+      rescale();
+    },
 
     dispose() {
       observer?.disconnect();

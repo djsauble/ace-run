@@ -65,28 +65,32 @@ export const PELICAN: BirdSpec = {
   legs: { hip: [0.07, -0.075, -0.02], len: 0.17, r: 0.019, foot: 0.11, webbed: true },
   eye: { r: 0.009, color: '#d8d2c0' },
   paint(part, u, v, p) {
+    // Brown pelicans are streaked: a stable hash of position breaks the coverts into feathers.
+    const m = Math.sin(p[0] * 173.1 + p[1] * 91.7 + p[2] * 337.3) * 43758.5453;
+    const k = m - Math.floor(m);
     switch (part) {
       case 'body':
-        if (v > 0.32 && v < 0.68) return '#4b4743';
-        // Upper flanks carry the silvery coverts of the folded wing.
-        if ((v > 0.1 && v < 0.3) || (v > 0.7 && v < 0.9)) return u > 0.25 ? '#a29e94' : '#5f5b55';
-        return u < 0.3 ? '#69655e' : '#8a857b';
+        // A blackish-brown belly, so the bird reads dark against the sea and sand, not white.
+        if (v > 0.3 && v < 0.7) return u > 0.82 ? '#3b322b' : '#2c2723';
+        // Flanks and back are body plumage: the folded wing is its own mesh, and a flank painted as a
+        // wing still shows when the wings are spread in flight.
+        return u < 0.25 ? '#4c453e' : k > 0.5 ? '#72685c' : '#62594e';
       case 'neck':
-        // White neck with the dark chestnut stripe down its back, as in breeding plumage.
-        return v > 0.38 && v < 0.62 ? '#f0ebe0' : v < 0.12 || v > 0.88 ? '#5d3f2d' : '#ece6d8';
+        // White foreneck; the dark chestnut hindneck of a breeding bird down its back.
+        return v > 0.3 && v < 0.7 ? '#f1ece2' : v < 0.17 || v > 0.83 ? '#57361f' : '#e9e2d3';
       case 'head':
-        return p[1] > 0.4 ? '#ecd27e' : '#f1ead2';
+        return p[1] > 0.41 ? '#e2cd8a' : '#efe9da';
       case 'bill':
-        return u > 0.9 ? '#c8724e' : v > 0.3 && v < 0.7 ? '#7f7466' : '#a79a85';
+        return u > 0.9 ? '#c96f45' : v > 0.3 && v < 0.7 ? '#7c6f60' : '#9a8b76';
       case 'pouch':
-        return '#4a4640';
+        return '#3d3934';
       case 'wingTop':
-        if (u > 0.47) return v < 0.22 ? '#5e5952' : '#2a2623';
-        return v < 0.62 ? '#b3afa5' : '#2c2825';
+        if (u > 0.47) return v < 0.22 ? '#4a433c' : '#211d1a';
+        return v < 0.6 ? (k > 0.4 ? '#8f887d' : '#776f64') : '#2c2723';
       case 'wingBottom':
-        return v < 0.25 && u < 0.5 ? '#8c877c' : '#37332f';
+        return v < 0.25 && u < 0.5 ? '#7a7268' : '#2f2a26';
       case 'tail':
-        return '#57524c';
+        return '#433d37';
       case 'leg':
         return '#2f2e2c';
       default:
@@ -381,10 +385,13 @@ export const QUAIL: BirdSpec = {
   paint(part, u, v, p) {
     switch (part) {
       case 'body': {
-        const side = v > 0.12 && v < 0.38 || v > 0.62 && v < 0.88;
-        if (side && u > 0.2 && u < 0.75) return p[1] < -0.005 && p[1] > -0.012 ? '#e9e2d0' : '#8a5034';
-        if (v > 0.38 && v < 0.62) return u > 0.4 && u < 0.62 ? '#1b1b1b' : '#e5d7b2';
-        return '#7f838b';
+        // Colors sit on whole rings of vertices, so no stripe narrower than a ring: a thin white
+        // streak on one ring smeared into a white flank and the bird read pale at any distance.
+        if (u > 0.8) return v > 0.4 && v < 0.6 ? '#9a9077' : '#7c8088';
+        const lower = (v > 0.24 && v < 0.4) || (v > 0.6 && v < 0.76);
+        if (lower && u > 0.15) return '#7a4a31';
+        if (v > 0.38 && v < 0.62) return u > 0.4 && u < 0.62 ? '#1d1b19' : '#cdbb92';
+        return '#7a7d84';
       }
       case 'neck':
         return v > 0.3 && v < 0.7 ? '#141414' : '#7f838b';
@@ -417,23 +424,23 @@ export const SQUIRREL: MammalSpec = {
   head: { neck: [0, 0.015, 0.06], c: [0, 0.03, 0.105], r: [0.029, 0.029, 0.037], snout: 0.03, snoutR: 0.016 },
   ears: { base: [0.016, 0.052, 0.094], len: 0.024, w: 0.016 },
   tail: { base: [0, 0.02, -0.1], len: 0.26, r0: 0.024, r1: 0.05, r2: 0.03, lift: 0.25 },
-  legs: { front: [0.024, -0.02, 0.045], frontLen: 0.058, hind: [0.03, -0.012, -0.065], hindLen: 0.062, r: 0.009, foot: 0.018, hindFoot: 0.05, sprawl: 0 },
+  legs: { front: [0.024, -0.02, 0.045], frontLen: 0.048, hind: [0.03, -0.015, -0.062], hindLen: 0.053, r: 0.011, foot: 0.018, hindFoot: 0.05, sprawl: 0 },
   eye: { r: 0.0065, color: '#0a0a0a' },
   paint(part, u, v) {
     switch (part) {
       case 'body':
-        return v > 0.32 && v < 0.68 ? '#efede8' : u > 0.5 ? '#8e8c88' : '#86837d';
+        return v > 0.34 && v < 0.66 ? '#cfc8ba' : u > 0.5 ? '#6e675d' : '#655f56';
       case 'head':
-        return v > 0.38 && v < 0.62 ? '#e6e3dd' : '#8e8c88';
+        return v > 0.4 && v < 0.6 ? '#c4bdaf' : '#6e675d';
       case 'snout':
-        return '#8a8782';
+        return '#6a6359';
       case 'ear':
-        return '#9b968f';
+        return '#7a7268';
       case 'tail':
-        // A pale fringe on the outer hairs of the plume.
-        return v > 0.85 || v < 0.15 ? '#6f6d69' : u > 0.15 ? '#cfcdc8' : '#7e7c78';
+        // Grizzled gray-brown with a frosted fringe on the outer hairs of the plume.
+        return u < 0.12 ? '#625c53' : (v > 0.18 && v < 0.32) || (v > 0.68 && v < 0.82) ? '#a39d92' : '#6f695f';
       case 'leg':
-        return '#8a8782';
+        return '#5f594f';
       default:
         return '#0a0a0a';
     }
@@ -452,7 +459,8 @@ export const RABBIT: MammalSpec = {
   paint(part, u, v) {
     switch (part) {
       case 'body':
-        return v > 0.34 && v < 0.66 ? '#ebe6da' : u > 0.8 ? '#9a6c44' : '#8b7659';
+        // The cottontail's rufous patch is on the nape, not the chest.
+        return v > 0.34 && v < 0.66 ? '#ebe6da' : u > 0.8 && (v < 0.15 || v > 0.85) ? '#9a6c44' : '#8b7659';
       case 'head':
         return v > 0.4 && v < 0.6 ? '#d9cfbe' : '#867055';
       case 'snout':

@@ -1,6 +1,13 @@
 /**
  * The post chain (DESIGN §11 "Post"): scene into an HDR target with depth, GTAO from that depth,
- * low bloom, then one composite pass (AO, exposure, tone map, sRGB, faint vignette), then SMAA.
+ * low bloom, then one composite pass (bloom, AO, exposure, tone map, sRGB, faint vignette), then SMAA.
+ *
+ * AO and bloom run on pixel budgets (QualitySettings.aoMaxPixels, bloomMaxPixels), not fixed
+ * fractions of the screen, so a 4K frame pays for them about what a 1440p frame does.
+ *
+ * The chain can render below the canvas's size (setScale, for adaptive resolution) and upscale in a
+ * last pass. Resizing the canvas instead would make the browser wait for every frame the GPU still
+ * has queued: 100-300 ms on a busy GPU. Resizing these targets does not.
  *
  * Passes from three's addons run by hand, not through EffectComposer, so the scene target and its
  * depth texture stay fixed: GTAO reads the depth the scene pass already wrote instead of drawing
@@ -22,6 +29,7 @@ import {
   Vector2,
   WebGLRenderTarget,
   type Camera,
+  type IUniform,
   type PerspectiveCamera,
   type Scene,
   type Texture,
@@ -32,7 +40,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import type { QualitySettings } from './quality';
+import { aoScale, bloomScale, type QualitySettings } from './quality';
 
 export type ToneMapId = 'agx' | 'aces' | 'neutral';
 
@@ -68,6 +76,36 @@ const AO_FULL_PX = 6;
 const AO_FADE_START = 110;
 const AO_FADE_END = 170;
 const VIGNETTE = 0.16;
+const BLUR_X = new Vector2(1, 0);
+const BLUR_Y = new Vector2(0, 1);
+
+// Catmull-Rom from five bilinear taps: an upscale that stays about as crisp as the image it is given.
+const UPSCALE_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D tColor;
+uniform vec2 size;
+varying vec2 vUv;
+void main() {
+	vec2 p = vUv * size;
+	vec2 t1 = floor( p - 0.5 ) + 0.5;
+	vec2 f = p - t1;
+	vec2 w0 = f * ( -0.5 + f * ( 1.0 - 0.5 * f ) );
+	vec2 w1 = 1.0 + f * f * ( -2.5 + 1.5 * f );
+	vec2 w2 = f * ( 0.5 + f * ( 2.0 - 1.5 * f ) );
+	vec2 w3 = f * f * ( -0.5 + 0.5 * f );
+	vec2 w12 = w1 + w2;
+	vec2 t0 = ( t1 - 1.0 ) / size;
+	vec2 t3 = ( t1 + 2.0 ) / size;
+	vec2 t12 = ( t1 + w2 / w12 ) / size;
+	vec3 c = texture2D( tColor, vec2( t12.x, t0.y ) ).rgb * ( w12.x * w0.y )
+		+ texture2D( tColor, vec2( t0.x, t12.y ) ).rgb * ( w0.x * w12.y )
+		+ texture2D( tColor, t12 ).rgb * ( w12.x * w12.y )
+		+ texture2D( tColor, vec2( t3.x, t12.y ) ).rgb * ( w3.x * w12.y )
+		+ texture2D( tColor, vec2( t12.x, t3.y ) ).rgb * ( w12.x * w3.y );
+	float w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+	gl_FragColor = vec4( clamp( c / w, 0.0, 1.0 ), 1.0 );
+}
+`;
 
 // Replaces UnrealBloomPass's high-pass: a soft knee that subtracts the threshold, and a cap.
 const BLOOM_PREFILTER = /* glsl */ `
@@ -104,6 +142,8 @@ void main() {
 const COMPOSITE_FRAGMENT = /* glsl */ `
 precision highp float;
 uniform sampler2D tScene;
+uniform sampler2D tBloom;
+uniform float bloomOn;
 uniform sampler2D tAO;
 uniform highp sampler2D tDepth;
 uniform float cameraNear;
@@ -120,6 +160,8 @@ uniform vec3 whiteBalance;
 varying vec2 vUv;
 void main() {
 	vec4 c = texture2D( tScene, vUv );
+	// Added here rather than blended into the scene target: one full-resolution pass fewer.
+	c.rgb += bloomOn * texture2D( tBloom, vUv ).rgb;
 	float aoWeight = aoIntensity;
 	if ( aoWeight > 0.0 ) {
 		// View depth from the perspective depth buffer (three's packing chunk needs GLSL 3).
@@ -156,6 +198,8 @@ function makeComposite(tone: ToneMapId): RawShaderMaterial {
     name: 'ace-composite',
     uniforms: {
       tScene: { value: null },
+      tBloom: { value: null },
+      bloomOn: { value: 0 },
       tAO: { value: null },
       tDepth: { value: null },
       cameraNear: { value: 0.1 },
@@ -185,6 +229,16 @@ export class PostChain {
   private smaa: SMAAPass | null = null;
   private composite: RawShaderMaterial;
   private quad: FullScreenQuad;
+  private bloomQuad = new FullScreenQuad();
+  private clearColor = new Color();
+  /** The canvas's drawing-buffer size; width and height are the size the chain renders at. */
+  private outWidth = 1;
+  private outHeight = 1;
+  private scale = 1;
+  /** SMAA's output below canvas size, for the upscale. Made when first needed. */
+  private aaRT: WebGLRenderTarget | null = null;
+  private upscale: RawShaderMaterial | null = null;
+  private upQuad: FullScreenQuad | null = null;
   private white = whiteTexture();
   private quality: Readonly<QualitySettings>;
   private width = 1;
@@ -202,9 +256,7 @@ export class PostChain {
     this.quality = quality;
     this.tone = tone;
     this.sceneRT = this.makeSceneTarget(quality.msaa);
-    this.ldrRT = new WebGLRenderTarget(1, 1, { type: UnsignedByteType, depthBuffer: false, colorSpace: NoColorSpace });
-    this.ldrRT.texture.minFilter = LinearFilter;
-    this.ldrRT.texture.generateMipmaps = false;
+    this.ldrRT = this.makeLdrTarget();
     this.composite = makeComposite(tone);
     this.quad = new FullScreenQuad(this.composite);
     this.setQuality(quality);
@@ -273,22 +325,60 @@ export class PostChain {
       this.smaa.dispose();
       this.smaa = null;
     }
-    this.setSize(this.width, this.height);
+    this.setSize(this.outWidth, this.outHeight);
   }
 
-  /** Drawing-buffer size in device pixels. */
-  setSize(width: number, height: number): void {
-    this.width = Math.max(1, Math.floor(width));
-    this.height = Math.max(1, Math.floor(height));
+  /** Drawing-buffer size in device pixels, and the fraction of it (0.25..1) to render at. */
+  setSize(width: number, height: number, scale = this.scale): void {
+    this.outWidth = Math.max(1, Math.floor(width));
+    this.outHeight = Math.max(1, Math.floor(height));
+    this.scale = Math.min(1, Math.max(0.25, scale));
+    this.width = this.scale >= 1 ? this.outWidth : Math.max(1, Math.round(this.outWidth * this.scale));
+    this.height = this.scale >= 1 ? this.outHeight : Math.max(1, Math.round(this.outHeight * this.scale));
     this.sceneRT.setSize(this.width, this.height);
     this.ldrRT.setSize(this.width, this.height);
     if (this.gtao) {
-      const s = this.quality.ao === 'half' ? 0.5 : 1;
+      const s = aoScale(this.quality, this.width, this.height);
       this.gtao.setSize(Math.max(1, Math.floor(this.width * s)), Math.max(1, Math.floor(this.height * s)));
     }
-    this.bloom?.setSize(this.width, this.height);
+    if (this.bloom) {
+      const k = bloomScale(this.quality, this.width, this.height);
+      this.bloom.setSize(Math.max(2, Math.round(this.width * k)), Math.max(2, Math.round(this.height * k)));
+    }
     this.smaa?.setSize(this.width, this.height);
     this.composite.uniforms.aspect.value = this.width / this.height;
+    if (this.scaled()) {
+      if (this.smaa) {
+        this.aaRT ??= this.makeLdrTarget();
+        this.aaRT.setSize(this.width, this.height);
+      }
+      if (!this.upscale) {
+        this.upscale = new RawShaderMaterial({
+          name: 'ace-upscale',
+          uniforms: { tColor: { value: null }, size: { value: new Vector2() } },
+          vertexShader: COMPOSITE_VERTEX,
+          fragmentShader: UPSCALE_FRAGMENT,
+          depthTest: false,
+          depthWrite: false,
+        });
+        this.upQuad = new FullScreenQuad(this.upscale);
+      }
+      (this.upscale.uniforms.size.value as Vector2).set(this.width, this.height);
+    }
+  }
+
+  /** Render at this fraction (0.25..1) of the drawing buffer, upscaling at the end. Cheap to change: no canvas resize. */
+  setScale(scale: number): void {
+    this.setSize(this.outWidth, this.outHeight, scale);
+  }
+
+  /** The size the chain renders at, in device pixels. */
+  renderSize(out: Vector2): Vector2 {
+    return out.set(this.width, this.height);
+  }
+
+  private scaled(): boolean {
+    return this.width !== this.outWidth || this.height !== this.outHeight;
   }
 
   /** Draw one frame to the canvas. `whiteBalance` is RGB gains applied before tone mapping. */
@@ -303,6 +393,7 @@ export class PostChain {
       this.gtao.render(r, this.sceneRT, this.sceneRT, 0, false);
       ao = this.gtao.gtaoMap;
     }
+    let bloom: Texture = this.white;
     if (this.bloom) {
       // Bloom runs on scene-linear values, before exposure; express its limits in exposed units.
       const e = Math.max(exposure, 1e-6);
@@ -310,11 +401,13 @@ export class PostChain {
       const hp = this.bloom.materialHighPassFilter.uniforms;
       hp.smoothWidth.value = (0.5 * BLOOM_THRESHOLD) / e;
       hp.bloomCap.value = BLOOM_CAP / e;
-      this.bloom.render(r, this.sceneRT, this.sceneRT, 0, false);
+      bloom = this.renderBloom(this.bloom, this.sceneRT);
     }
 
     const u = this.composite.uniforms;
     u.tScene.value = this.sceneRT.texture;
+    u.tBloom.value = bloom;
+    u.bloomOn.value = this.bloom ? 1 : 0;
     u.tAO.value = ao;
     u.aoIntensity.value = this.gtao ? AO_INTENSITY : 0;
     u.tDepth.value = this.sceneRT.depthTexture;
@@ -327,7 +420,19 @@ export class PostChain {
     u.toneMappingExposure.value = exposure;
     if (whiteBalance) (u.whiteBalance.value as Color).copy(whiteBalance);
     else (u.whiteBalance.value as Color).setRGB(1, 1, 1);
-    if (this.smaa) {
+    if (this.scaled()) {
+      r.setRenderTarget(this.ldrRT);
+      this.quad.render(r);
+      let out = this.ldrRT;
+      if (this.smaa && this.aaRT) {
+        this.smaa.renderToScreen = false;
+        this.smaa.render(r, this.aaRT, this.ldrRT, 0, false);
+        out = this.aaRT;
+      }
+      this.upscale!.uniforms.tColor.value = out.texture;
+      r.setRenderTarget(null);
+      this.upQuad!.render(r);
+    } else if (this.smaa) {
       r.setRenderTarget(this.ldrRT);
       this.quad.render(r);
       this.smaa.renderToScreen = true;
@@ -358,6 +463,8 @@ export class PostChain {
 
       const u = this.composite.uniforms;
       u.tScene.value = hdr.texture;
+      u.tBloom.value = this.white;
+      u.bloomOn.value = 0;
       u.tAO.value = this.white;
       u.aoIntensity.value = 0;
       u.vignette.value = 0;
@@ -398,7 +505,70 @@ export class PostChain {
     this.smaa?.dispose();
     this.composite.dispose();
     this.quad.dispose();
+    this.bloomQuad.dispose();
+    this.aaRT?.dispose();
+    this.upscale?.dispose();
+    this.upQuad?.dispose();
     this.white.dispose();
+  }
+
+  /**
+   * UnrealBloomPass's own render, less its last step: it would blend the bloom over the scene target
+   * at full resolution; the composite adds it as it reads the scene instead. Returns the bloom texture.
+   */
+  private renderBloom(b: UnrealBloomPass, input: WebGLRenderTarget): Texture {
+    const r = this.renderer;
+    r.getClearColor(this.clearColor);
+    const clearAlpha = r.getClearAlpha();
+    const autoClear = r.autoClear;
+    r.autoClear = false;
+    r.setClearColor(b.clearColor, 0);
+    const q = this.bloomQuad;
+
+    const hp = b.highPassUniforms as Record<string, IUniform>;
+    hp.tDiffuse.value = input.texture;
+    hp.luminosityThreshold.value = b.threshold;
+    q.material = b.materialHighPassFilter;
+    r.setRenderTarget(b.renderTargetBright);
+    r.clear();
+    q.render(r);
+
+    let src = b.renderTargetBright;
+    for (let i = 0; i < b.nMips; i++) {
+      const m = b.separableBlurMaterials[i];
+      q.material = m;
+      m.uniforms.colorTexture.value = src.texture;
+      m.uniforms.direction.value = BLUR_X;
+      r.setRenderTarget(b.renderTargetsHorizontal[i]);
+      r.clear();
+      q.render(r);
+      m.uniforms.colorTexture.value = b.renderTargetsHorizontal[i].texture;
+      m.uniforms.direction.value = BLUR_Y;
+      r.setRenderTarget(b.renderTargetsVertical[i]);
+      r.clear();
+      q.render(r);
+      src = b.renderTargetsVertical[i];
+    }
+
+    const c = b.compositeMaterial;
+    c.uniforms.bloomStrength.value = b.strength;
+    c.uniforms.bloomRadius.value = b.radius;
+    c.uniforms.bloomTintColors.value = b.bloomTintColors;
+    q.material = c;
+    r.setRenderTarget(b.renderTargetsHorizontal[0]);
+    r.clear();
+    q.render(r);
+
+    r.setClearColor(this.clearColor, clearAlpha);
+    r.autoClear = autoClear;
+    return b.renderTargetsHorizontal[0].texture;
+  }
+
+  private makeLdrTarget(): WebGLRenderTarget {
+    const rt = new WebGLRenderTarget(1, 1, { type: UnsignedByteType, depthBuffer: false, colorSpace: NoColorSpace });
+    rt.texture.minFilter = LinearFilter;
+    rt.texture.generateMipmaps = false;
+    return rt;
   }
 
   private makeSceneTarget(samples: number): WebGLRenderTarget {

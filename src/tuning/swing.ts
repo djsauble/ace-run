@@ -44,6 +44,8 @@ export interface SwingTuning {
   analogPerfect: number;
   analogGood: number;
   analogOk: number;
+  /** Analog: power units on the meter per tempo unit, for the follow-through gauge around the release line. */
+  analogMeterScale: number;
   /** Mouse flick speed (px/s) that maps to ideal tempo. Starting guess. */
   mouseIdealFlickPxPerS: number;
   /** Mouse sideways drift (px) over the flick that maps to path ±1. Starting guess. */
@@ -82,6 +84,7 @@ export const swingTuning: SwingTuning = {
   analogPerfect: 0.15,
   analogGood: 0.4,
   analogOk: 0.75,
+  analogMeterScale: 0.14,
   mouseIdealFlickPxPerS: 2500,
   mousePathPx: 120,
   mouseFlickPx: 100,

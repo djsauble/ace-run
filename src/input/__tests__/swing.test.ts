@@ -3,8 +3,9 @@ import type { DifficultyDef, ShotType, SwingContext } from '../../core/types';
 import { DIFFICULTIES } from '../../data/difficulty';
 import { TUNING } from '../../tuning';
 import {
-  analogPlanFor, createSwingController, powerAt, powerCurve, releaseRunS, runAnalog, runThreeClick, simulateSwing,
-  tempoFromMs, tempoMsFor, threeClickPlanFor, timeToPower, timingWindowsMs,
+  analogPlanFor, createMeterSwingController, evalKeys, powerAt, powerCurve, powerKeys, releaseRunS, runAnalog, runScale,
+  runThreeClick, simulateSwing, tempoFromMs, tempoKeys, tempoMsFor, tempoWindowMs, threeClickPlanFor, timeToPower,
+  timingWindowsMs,
 } from '..';
 import type { TimedSwingInput } from '../swing';
 
@@ -87,7 +88,7 @@ describe('three-click', () => {
       expect(releaseRunS(ctx, 0.6)).toBeCloseTo((0.55 + 0.45 * 0.6) / d.meterSpeed, 9);
     }
     // Live: the marker after 0.5 s of backswing on Pro.
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctxOf({ difficulty: DIFFICULTIES.pro }));
     ctl.update(0, inp({ press: true }));
     for (let i = 0; i < 50; i++) ctl.update(0.01, idle());
@@ -109,7 +110,7 @@ describe('three-click', () => {
   it('falling back to zero cancels at no cost', () => {
     const ctx = ctxOf();
     const { end } = powerCurve(ctx);
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctx);
     ctl.update(0.016, inp({ press: true, pressAgoS: 0.016 }));
     let t = 0.016;
@@ -130,7 +131,7 @@ describe('three-click', () => {
     expect(t).toBeLessThan(end + 0.033);
 
     // A single huge frame also cancels instead of locking stale power.
-    const big = createSwingController('threeClick');
+    const big = createMeterSwingController('threeClick');
     big.start(ctx);
     big.update(0, inp({ press: true }));
     big.update(end + 1, idle());
@@ -155,7 +156,7 @@ describe('three-click', () => {
     // It ends exactly 1.5 × goodMs past the line.
     const lockS = timeToPower(ctx, 0.8);
     const lineS = lockS + releaseRunS(ctx, 0.8);
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctx);
     ctl.update(0, inp({ press: true }));
     ctl.update(lockS, inp({ press: true, pressAgoS: 0 }));
@@ -169,7 +170,7 @@ describe('three-click', () => {
 
   it('the forward marker sweeps power back to zero at the release line', () => {
     const ctx = ctxOf();
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctx);
     expect(ctl.state.phase).toBe('ready');
     expect(ctl.state.goodZone).toBe(1);
@@ -195,7 +196,7 @@ describe('three-click', () => {
   });
 
   it('cancel() stops a swing in progress', () => {
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctxOf());
     ctl.update(0, inp({ press: true }));
     ctl.update(0.3, idle());
@@ -208,7 +209,7 @@ describe('three-click', () => {
     const ctx = ctxOf();
     const lockS = timeToPower(ctx, 0.5);
     const dt = 1 / 30;
-    const ctl = createSwingController('threeClick');
+    const ctl = createMeterSwingController('threeClick');
     ctl.start(ctx);
     ctl.update(dt, inp({ press: true, pressAgoS: dt }));
     let t = dt;
@@ -234,7 +235,7 @@ describe('analog', () => {
     for (const p of [0.3, 0.75, 1.0, 1.1]) expect(runAnalog(ctx, { power: p, drift: 0, followMs: 125 }).power).toBeCloseTo(p, 6);
 
     // Hand-driven: hold back 0.5 s, push past −0.2, then idle in the middle. The lock does not move.
-    const ctl = createSwingController('analog');
+    const ctl = createMeterSwingController('analog');
     ctl.start(ctx);
     const back = inp({ stickY: -1 });
     ctl.update(0.01, back);
@@ -317,7 +318,7 @@ describe('analog', () => {
   });
 
   it('holding the stick back until the meter empties cancels', () => {
-    const ctl = createSwingController('analog');
+    const ctl = createMeterSwingController('analog');
     const ctx = ctxOf();
     ctl.start(ctx);
     const back = inp({ stickY: -1 });
@@ -329,7 +330,7 @@ describe('analog', () => {
   it('putts climb on the slower clock', () => {
     const putt = ctxOf({ shot: 'putt' });
     expect(runAnalog(putt, { power: 0.35, drift: 0, followMs: 125 }).power).toBeCloseTo(0.35, 6);
-    const ctl = createSwingController('analog');
+    const ctl = createMeterSwingController('analog');
     ctl.start(putt);
     ctl.update(0.01, inp({ stickY: -1 }));
     ctl.update(0.8, inp({ stickY: -1 }));
@@ -367,7 +368,7 @@ describe('analog with the mouse', () => {
 
   it('works from raw drag deltas', () => {
     const ctx = ctxOf();
-    const ctl = createSwingController('analog');
+    const ctl = createMeterSwingController('analog');
     ctl.start(ctx);
     const drag = (dt: number, dx: number, dy: number, held = true) => ctl.update(dt, inp({ held, dragX: dx, dragY: dy }));
     drag(0.01, 0, -10);
@@ -386,7 +387,7 @@ describe('analog with the mouse', () => {
   });
 
   it('letting go during the backswing cancels', () => {
-    const ctl = createSwingController('analog');
+    const ctl = createMeterSwingController('analog');
     ctl.start(ctxOf());
     ctl.update(0.016, inp({ held: true, dragY: -40 }));
     expect(ctl.state.phase).toBe('backswing');
@@ -448,5 +449,128 @@ describe('frame-rate independence', () => {
         }
       }
     }
+  });
+});
+
+describe('wall clock', () => {
+  it('a long frame neither slows the meter nor moves the judged press', () => {
+    // Whatever the frames, the swing is a function of the press times alone.
+    const ctx = ctxOf({ difficulty: DIFFICULTIES.tour });
+    const lockS = timeToPower(ctx, 0.92);
+    const lineS = lockS + releaseRunS(ctx, 0.92);
+    const presses = [0, lockS, lineS + 0.007];
+    const smooth = simulateSwing('threeClick', ctx, { presses }, 240).result!;
+    for (const frames of [[0.016, 0.25, 0.016, 0.3, 0.12], [0.2], [0.05, 0.11, 0.33]]) {
+      const ctl = createMeterSwingController('threeClick');
+      ctl.start(ctx);
+      let t = 0;
+      let next = 0;
+      for (let i = 0; ctl.state.phase !== 'done' && i < 500; i++) {
+        const dt = frames[i % frames.length];
+        t += dt;
+        const p = presses[next];
+        const input = next < presses.length && p <= t ? inp({ press: true, pressAgoS: t - p }) : idle();
+        if (input.press) next++;
+        ctl.update(dt, input);
+      }
+      expect(ctl.state.result!.power).toBeCloseTo(smooth.power, 9);
+      expect(ctl.state.result!.timing).toBeCloseTo(smooth.timing, 9);
+      expect(ctl.state.result!.timing).toBeCloseTo(7 / timingWindowsMs(ctx).goodMs, 9);
+    }
+  });
+
+  it('a press delivered a frame late still lands at its own time', () => {
+    const ctx = ctxOf();
+    const lockS = timeToPower(ctx, 0.6);
+    const ctl = createMeterSwingController('threeClick');
+    ctl.start(ctx);
+    ctl.update(0, inp({ press: true }));
+    // The lock happened 30 ms before the last update ended, and was only read 16 ms after it.
+    ctl.update(lockS + 0.03, idle());
+    ctl.update(0.016, inp({ press: true, pressAgoS: 0.046 }));
+    expect(ctl.state.lockedPower).toBeCloseTo(0.6, 9);
+    expect(ctl.state.elapsed).toBeCloseTo(lockS + 0.046, 9);
+  });
+
+  it('a press delivered after the meter ran out does not bring the swing back', () => {
+    const ctx = ctxOf();
+    const ctl = createMeterSwingController('threeClick');
+    ctl.start(ctx);
+    ctl.update(0, inp({ press: true }));
+    ctl.update(powerCurve(ctx).end + 0.01, idle());
+    expect(ctl.state.phase).toBe('cancelled');
+    ctl.update(0.01, inp({ press: true, pressAgoS: 0.5 }));
+    expect(ctl.state.phase).toBe('cancelled');
+  });
+});
+
+describe('timeline', () => {
+  it('the power keys are the meter: climb, overswing, hold, fall', () => {
+    for (const d of Object.values(DIFFICULTIES)) {
+      for (const shot of ['drive', 'putt'] as const) {
+        const ctx = ctxOf({ difficulty: d, shot });
+        const keys = powerKeys(ctx);
+        const { climb, over, hold, end } = powerCurve(ctx);
+        expect(keys.map((k) => k.s)).toEqual([0, climb, climb + over, climb + over + hold, end]);
+        expect(keys.map((k) => k.value)).toEqual([0, 1, S.maxPower, S.maxPower, 0]);
+        for (let s = 0; s < end + 0.2; s += 0.013) expect(evalKeys(keys, s)).toBe(powerAt(ctx, s));
+      }
+    }
+  });
+
+  it('the three-click controller follows its own timeline, which changes only with the phase', () => {
+    const ctx = ctxOf({ difficulty: DIFFICULTIES.pro, forgiveness: 0.8 });
+    const ctl = createMeterSwingController('threeClick');
+    ctl.start(ctx);
+    ctl.update(0, inp({ press: true }));
+    const back = ctl.timeline().power!;
+    expect(ctl.timeline().marker).toBeNull();
+    for (let i = 0; i < 20; i++) {
+      ctl.update(0.021, idle());
+      expect(ctl.timeline().power).toBe(back);
+      expect(ctl.state.power).toBeCloseTo(evalKeys(back, ctl.state.elapsed), 12);
+    }
+    ctl.update(0.01, inp({ press: true, pressAgoS: 0.004 }));
+    const tl = ctl.timeline();
+    expect(tl.power).toBeNull();
+    const marker = tl.marker!;
+    expect(marker[0].value).toBeCloseTo(ctl.state.lockedPower!, 12);
+    expect(marker[0].s).toBeCloseTo(0.42 + 0.006, 12);
+    const k = ctl.state.markerScale!;
+    expect(k).toBeCloseTo(runScale(ctx, ctl.state.lockedPower!), 12);
+    expect(marker[marker.length - 1].value).toBeCloseTo(-S.timingClamp * k, 12);
+    while (ctl.state.phase === 'forward') {
+      ctl.update(0.017, idle());
+      if (ctl.state.phase !== 'forward') break;
+      expect(ctl.timeline().marker).toBe(marker);
+      const v = evalKeys(marker, ctl.state.elapsed);
+      expect(ctl.state.power).toBeCloseTo(Math.max(0, v), 12);
+      if (ctl.state.marker! > -S.timingClamp) expect(-ctl.state.marker! * k).toBeCloseTo(v, 9);
+    }
+    expect(ctl.timeline().marker).toBeNull();
+  });
+
+  it('the analog tempo keys are tempoFromMs, and the follow-through gauge is on the power scale', () => {
+    for (const d of Object.values(DIFFICULTIES)) {
+      for (const f of [1, 0.6]) {
+        const ctx = ctxOf({ difficulty: d, forgiveness: f });
+        const keys = tempoKeys(ctx);
+        const { lo, hi } = tempoWindowMs(ctx);
+        expect(evalKeys(keys, lo / 1000)).toBe(0);
+        expect(evalKeys(keys, hi / 1000)).toBe(0);
+        expect(evalKeys(keys, 0.5)).toBe(-1);
+        for (let ms = 0; ms < 500; ms += 7) expect(tempoFromMs(ctx, ms)).toBe(evalKeys(keys, ms / 1000));
+      }
+    }
+    const ctx = ctxOf();
+    const ctl = createMeterSwingController('analog');
+    ctl.start(ctx);
+    ctl.update(0.01, inp({ stickY: -1 }));
+    for (let i = 0; i < 40; i++) ctl.update(0.01, inp({ stickY: -1 }));
+    expect(ctl.timeline().power).not.toBeNull();
+    ctl.update(0.01, inp({ stickY: 0 }));
+    const m = ctl.timeline().marker!;
+    expect(ctl.state.markerScale).toBe(S.analogMeterScale);
+    expect(m[0].value).toBeCloseTo(-S.analogMeterScale, 12);
   });
 });

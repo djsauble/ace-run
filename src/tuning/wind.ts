@@ -13,8 +13,11 @@ export interface WindTuning {
   throwGustScale: number;
 }
 
+// Windy (gust 0.4) swells or drops a throw's wind by 28% and turns it 5 degrees, one sigma: on
+// the links that is two to five strokes a round for a casual player, and little in a sheltered
+// forest. Turning gusts push drives off the fairway more than swelling ones, so turning stays small.
 export const windTuning: WindTuning = {
-  gustSpeedSd: 0,
-  gustHeadingSdDeg: 0,
+  gustSpeedSd: 0.7,
+  gustHeadingSdDeg: 13,
   throwGustScale: 1,
 };

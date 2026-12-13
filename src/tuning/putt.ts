@@ -47,8 +47,10 @@ export interface PuttTuning {
 export const puttTuning: PuttTuning = {
   maxSpeed: 16,
   spinRatio: 0.42,
-  headingTimingDeg: 2.6,
-  headingNoiseDeg: 0.75,
+  // Balance pass: a little less from the press and a little more from the golfer, so a shaky
+  // first-timer is not punished twice while casual putting stays in its 65-80% band in circle 1.
+  headingTimingDeg: 1.8,
+  headingNoiseDeg: 1.4,
   hyzerNoiseDeg: 1.5,
   launchNoiseDeg: 0.6,
   noseNoiseDeg: 0.5,
@@ -56,7 +58,8 @@ export const puttTuning: PuttTuning = {
   wobblePerTiming: 1,
   makeChanceSamples: 48,
   chanceTimingSdMs: 45,
-  chancePowerSd: 0.045,
+  // A casual 45 ms power-press miss on the slower putt meter (1.25 s / 1.6 s of 0.045), as the bots press it.
+  chancePowerSd: 0.035,
   aimHeightM: 1.12,
   loftBaseDeg: 9,
   loftPerM: 0.25,

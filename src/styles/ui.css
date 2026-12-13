@@ -1627,10 +1627,47 @@
   line-height: 1;
 }
 
+/*
+ * The meter's still parts draw on two canvases, under and over the power fill. The fill and the
+ * needle are layers of their own, moved by transform only, so the compositor moves them on time
+ * even while the main thread or the GPU is busy. hud.ts sets their boxes from the track geometry.
+ */
+.hud-meter__gauge {
+  position: relative;
+  height: 88px;
+  overflow: hidden;
+}
+
 .hud-meter__canvas {
   display: block;
   width: 100%;
   height: 88px;
+}
+
+.hud-meter__gauge > .hud-meter__canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+}
+
+.hud-meter__fill {
+  position: absolute;
+  background: var(--paper);
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.hud-meter__run {
+  position: absolute;
+  width: 0;
+  height: 0;
+  will-change: transform;
+}
+
+.hud-meter__run > svg {
+  position: absolute;
+  display: block;
 }
 
 .hud-meter__hints {

@@ -295,6 +295,12 @@ const _origin = new Vector3();
 const _near = [new Vector3(), new Vector3(), new Vector3(), new Vector3()];
 const _far = [new Vector3(), new Vector3(), new Vector3(), new Vector3()];
 const _corners = Array.from({ length: 8 }, () => new Vector3());
+/** Culls every object: a cascade not redrawn this frame draws nothing. */
+const NO_FRUSTUM = new Frustum();
+for (const p of NO_FRUSTUM.planes) {
+  p.normal.set(0, 0, 0);
+  p.constant = -1e30;
+}
 
 /**
  * SunLightShadow with 1..4 cascades and a fixed shadow distance. Always reports MAX_CASCADES
@@ -313,6 +319,12 @@ export class CascadedSunShadow extends SunLightShadow {
   fade = 0.12;
   /** How far beyond the view toward the sun casters may stand (m). Tall trees behind the camera. */
   casterReach = 150;
+  /**
+   * Bit i set: cascade i is drawn this frame. A cascade left out keeps last frame's depth and
+   * matrices, which stay true while the camera and sun hold still. Set by the renderer, which also
+   * clears only the drawn cascades.
+   */
+  updateMask = (1 << MAX_CASCADES) - 1;
 
   constructor() {
     super();
@@ -339,6 +351,11 @@ export class CascadedSunShadow extends SunLightShadow {
     this.distance = distance;
     this.mapSize.set(mapSize, mapSize);
     (this as unknown as ShadowInternals)._frameExtents.set(this.cascades, 1);
+  }
+
+  override getFrustum(cascadeIndex = 0): Frustum {
+    if (!(this.updateMask & (1 << cascadeIndex))) return NO_FRUSTUM;
+    return (this as unknown as ShadowInternals)._frustums[cascadeIndex];
   }
 
   /** View-depth bounds of each cascade in use, for debugging. */
@@ -407,6 +424,7 @@ export class CascadedSunShadow extends SunLightShadow {
         }
         continue;
       }
+      if (!(this.updateMask & (1 << i))) continue;
       const cNear = i === 0 ? splits[0] : s._cascadeData[i - 1].z;
       const cFar = splits[i + 1];
       const fadeStart = cFar - this.fade * (cFar - splits[i]);

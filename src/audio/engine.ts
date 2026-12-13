@@ -49,11 +49,13 @@ export interface AudioEngineDebug extends AudioEngine {
 export const MAX_VOICES = 32;
 /**
  * Music bus gain at a full slider. Tracks arrive normalized to -20 LUFS, so at the default settings
- * the soundtrack plays near -39 LUFS: level with the forest and links ambience (-39 LUFS at 4 m/s),
- * and 10 to 14 LU under the chains (momentary -29 LUFS for a soft putt, -25 for a hard hit), all
- * measured offline through this engine. The chains ring over it; the wind no longer plays alone.
+ * the soundtrack plays near -42 LUFS: a little under the forest and links ambience (-39 and -40 LUFS
+ * at 4 m/s), above the desert's (-45). Set by the quietest effect that must read over it, the disc
+ * release: its loudest 100 ms is -38 LUFS at mid strength and -36 on a drive, against the music's
+ * 100 ms median of -43 to -45 and 90th percentile of -37 to -40. At 0.7 a mid release only matched the music's median. The chains (-25 to -22 LUFS
+ * over 100 ms) clear that median by 17 dB or more. A full slider brings the music to about -30 LUFS.
  */
-export const MUSIC_LEVEL = 0.7;
+export const MUSIC_LEVEL = 0.5;
 /** The music setting older saves lack reads as this. */
 export const DEFAULT_MUSIC_VOLUME = 0.5;
 /** Scheduling lead so a sound never starts in the past. */

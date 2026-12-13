@@ -68,7 +68,13 @@ describe('personal reaction sets', () => {
       if (crowded) expect(all, g.id).not.toContain('handsOnHead');
       // No wiping a brow behind glasses or a brim.
       if (a.eyewear.style !== 'none' || hasBrim(a)) expect(all, g.id).not.toContain('browWipe');
+      // A neck flap is rigid on the head: no throwing the head back at the sky in one.
+      if (a.headwear.style === 'sunHat') expect(all, g.id).not.toContain('lookSky');
     }
+  });
+
+  it('use clips that move the head, not the built-in dejected, which cannot hang it', () => {
+    for (const g of GOLFERS) for (const mood of MOODS) expect(ids(g, mood), `${g.id} ${mood}`).not.toContain('dejected');
   });
 
   it('keep the signatures plainly different from each other', () => {

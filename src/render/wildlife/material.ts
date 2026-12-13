@@ -175,6 +175,11 @@ function patch(shader: WebGLProgramParametersWithUniforms, kind: RigKind, pivots
   const body = kind === 'bird' ? BIRD : MAMMAL;
   const defs = kind === 'lizard' ? '#define WL_LIZARD\n' : '';
   shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${defs}${COMMON}\n${body}`);
+  if (!depth) {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float iShade;\nvarying float vWlShade;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWlShade = iShade;');
+  }
   if (depth) {
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -200,7 +205,11 @@ export function createAnimalMaterials(kind: RigKind, pivots: Vector3[], roughnes
   material.onBeforeCompile = (shader) => {
     patch(shader, kind, piv, false);
     // Feathers and fur scatter light; a mirror-like sky reflection at grazing angles looks like plastic.
-    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.indirectSpecular *= 0.35;');
+    // Under the crowns the ground shader darkens and occludes the floor; an animal there gets the same.
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vWlShade;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - 0.22 * vWlShade;')
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.indirectSpecular *= 0.35 * (1.0 - 0.6 * vWlShade);\nreflectedLight.indirectDiffuse *= 1.0 - 0.6 * vWlShade;');
   };
   material.customProgramCacheKey = () => `ace-wildlife-${kind}`;
   const depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });

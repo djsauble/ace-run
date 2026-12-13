@@ -26,24 +26,38 @@ function shimmyBeat(t: number, side: 1 | -1, down: number): Key {
   });
 }
 
-/** Mara's flat hand held upright at arm's length, a little right of her eye line, to read the line past it. */
-const BLADE: Arm = { p: [0.2, 1.47, -0.48], a: [-0.05, 1, -0.12], n: [-1, 0, -0.05], e: [0.8, -1, 0.2], g: { open: 0.55, cup: 0.45 }, c: [6, 10] };
+/**
+ * Mara's flat hands: two blades, palms facing, gathered at her sternum and then chopped out along
+ * the line to the basket at chest height, dead straight down the middle. Two hands read from the
+ * front; one hand pointing at the basket foreshortens to a hand on the heart from the reaction camera.
+ */
+const BLADE_IN: Arm = { p: [0.08, 1.28, -0.23], a: [-0.05, 0.55, -0.85], n: [-1, 0, 0.1], e: [0.7, -1, 0.3], g: { open: 0.8, cup: 0.2 }, c: [2, 6] };
+const BLADE_OUT: Arm = { p: [0.075, 1.22, -0.47], a: [0.0, 0.0, -1], n: [-1, 0, 0.02], e: [0.6, -1, 0.2], g: { open: 0.85, cup: 0.15 }, c: [4, 12] };
+
+/* Bo's palms-down pat of the air: easy, easy. */
+const PAT: Arm = { p: [0.24, 1.13, -0.3], a: [-0.15, -0.1, -1], n: [0.05, -1, 0.05], e: [0.9, -0.3, 0.4], g: 'open', c: [0, 4] };
 
 export const SIGNATURE: Record<string, ClipDef> = {
-  /** Mara, The Surveyor: sights down the line with a flat hand, nods once, and locks a fist. */
+  /**
+   * Mara, The Surveyor: hands gathered at her chest, she chops two flat hands out along the line,
+   * dead straight down the middle, head tilted to sight down them; a measured nod with a second,
+   * shorter chop; then her left hand goes to her hip and she pulls one crisp fist down, knees giving.
+   */
   sightLine: clip([
     at(0),
-    at(0.32, { pelvis: [-0.02, -0.02, -0.01], hips: [6, 2, -2], chest: [6, 2, 0], look: [0, 4, 0], ...R({ p: [0.24, 1.3, -0.34], a: [-0.05, 0.8, -0.5], n: [-1, 0, 0], e: [0.8, -1, 0.3], g: { open: 0.5, cup: 0.5 }, c: [2, 6] }), ...L(mv(ON_HIP, 0.03, -0.05, -0.03)) }),
-    at(0.72, { pelvis: [-0.025, -0.05, -0.02], hips: [6, 4, -2], chest: [6, 6, 0], look: [-5, 2, 0], ...R(BLADE), ...L(ON_HIP) }),
-    k(1.12, { pelvis: [-0.025, -0.052, -0.02], look: [-6, 3, 0], ...R(mv(BLADE, 0.005, 0.01, 0)) }),
-    k(1.36, { pelvis: [-0.025, -0.055, -0.02], chest: [6, 8, 0], look: [-4, 20, 0], ...R(mv(BLADE, 0.005, -0.01, 0.01)) }),
-    k(1.56, { pelvis: [-0.02, -0.045, -0.02], chest: [6, 6, 0], look: [-2, 4, 0], ...R(mv(PUMP_UP, -0.02, 0.0, -0.08)) }),
-    at(1.86, { pelvis: [0, -0.06, 0], hips: [2, 4, 0], chest: [-2, 11, 0], look: [-2, 15, 0], ...R(PUMPED), ...L(ON_HIP) }),
-    k(2.15, { pelvis: [0, -0.058, 0], chest: [-2, 10, 0], look: [-2, 12, 0], ...R(mv(PUMPED, 0, 0.01, 0.005)) }),
-    at(2.45, { pelvis: [0, -0.02, 0], chest: [0, 3, 0], look: [0, 4, 0], ...R(mv(LOOSE, 0, 0.04, 0, { g: { fist: 0.4, relax: 0.6 } })), ...L(mv(ON_HIP, 0.03, -0.06, -0.02, { g: 'relax' })) }),
-    at(2.9),
+    at(0.3, { pelvis: [0.005, -0.02, 0.02], chest: [0, -2, 0], look: [0, 2, 0], ...B(BLADE_IN) }),
+    at(0.6, { pelvis: [-0.005, -0.045, -0.035], hips: [1, 6, 0], chest: [1, 8, 0], look: [-1, 13, 4], fl: [FL[0], FL[1], FL[2], 6, 0], ...B(BLADE_OUT) }),
+    k(0.74, { pelvis: [-0.005, -0.042, -0.032], ...B(mv(BLADE_OUT, 0, 0.008, 0.015)) }),
+    k(0.94, { pelvis: [0, -0.035, -0.015], chest: [1, 7, 0], look: [-1, 20, 3], ...B(mv(BLADE_OUT, 0.005, 0.03, 0.12)) }),
+    k(1.12, { pelvis: [-0.005, -0.045, -0.035], chest: [1, 8, 0], look: [-1, 10, 4], ...B(mv(BLADE_OUT, 0, 0, -0.01)) }),
+    k(1.32, { look: [-2, 12, 3] }),
+    at(1.56, { pelvis: [0, -0.025, -0.01], hips: [2, 2, 0], chest: [3, 3, 0], look: [-2, 6, 0], fl: FL, ...R(mv(BLADE_IN, 0.04, 0.02, -0.03, { g: 'fist' })), ...L(mv(ON_HIP, 0.03, -0.05, -0.03)) }),
+    at(1.82, { pelvis: [0, -0.065, 0.01], hips: [2, 6, 0], chest: [-4, 12, 0], look: [-3, 17, 0], ...R(PUMPED), ...L(ON_HIP) }),
+    k(2.05, { pelvis: [0, -0.06, 0.01], chest: [-3, 10, 0], look: [-3, 13, 0], ...R(mv(PUMPED, 0, 0.01, 0.005)) }),
+    at(2.4, { pelvis: [0, -0.02, 0], chest: [0, 3, 0], look: [0, 5, 0], ...R(mv(LOOSE, 0, 0.04, 0, { g: { fist: 0.4, relax: 0.6 } })), ...L(mv(ON_HIP, 0.03, -0.06, -0.02, { g: 'relax' })) }),
+    at(2.85),
   ], [
-    { side: 'L', anchor: 'hip', on: [0.4, 0.15, 0], w: [[0.12, 0], [0.32, 1], [2.25, 1], [2.45, 0]] },
+    { side: 'L', anchor: 'hip', on: [0.4, 0.15, 0], w: [[1.45, 0], [1.72, 1], [2.2, 1], [2.42, 0]] },
   ]),
 
   /** Dane, Cannon: a wide stance, a double flex, a roar at the sky, and a pounding chest. */
@@ -137,20 +151,27 @@ export const SIGNATURE: Record<string, ClipDef> = {
     { side: 'R', anchor: 'belly', on: [0.42, 0.2, 0], w: [[1.3, 0], [1.5, 1], [2.6, 1], [2.8, 0]] },
   ]),
 
-  /** Bo, Steady: an open hand raised to the gallery, a touch of the cap, a slow turn each way, a nod. */
-  galleryWave: clip([
+  /**
+   * Bo, Steady: a small double take, a tip of the cap with the far hand to the gallery on the camera's
+   * side and a nod, then both palms down, patting the air twice with his knees as he turns across the
+   * crowd: easy, easy, it was nothing. Modest on purpose; no hand goes up.
+   */
+  easyNow: clip([
     at(0),
-    at(0.22, { chest: [2, -1, 0], look: [3, 0, 0], ...R({ p: [0.32, 1.5, -0.3], a: [0.05, 0.8, -0.6], n: [-0.6, 0, -0.8], e: [1, -0.7, 0.3], g: 'open', c: [4, 2] }), ...L(TO_BRIM) }),
-    at(0.4, { chest: [4, -2, 0], look: [6, -2, 0], ...R({ p: [0.33, 1.86, -0.16], a: [0.12, 1, -0.15], n: [-0.1, 0, -1], e: [1, -0.4, 0.3], g: 'open', c: [8, 0] }), ...L(mv(AT_BRIM, 0.02, -0.04, -0.03)) }),
-    at(0.6, turnUpper({ chest: [4, -2, 0], look: [6, -2, 0], ...R({ p: [0.33, 1.88, -0.16], a: [0.12, 1, -0.15], n: [-0.1, 0, -1], e: [1, -0.4, 0.3], g: 'open', c: [8, 0] }), ...L(AT_BRIM) }, 4)),
-    at(0.9, turnUpper({ chest: [6, -2, 0], look: [8, -2, 0], pelvis: [-0.01, -0.02, 0], ...R({ p: [0.33, 1.88, -0.17], a: [0.12, 1, -0.1], n: [-0.2, 0, -1], e: [1, -0.4, 0.3], g: 'open', c: [8, 0] }), ...L(AT_BRIM) }, 16)),
-    at(1.35, turnUpper({ chest: [-6, -2, 0], look: [-8, -2, 0], pelvis: [0.01, -0.02, 0], ...R({ p: [0.33, 1.87, -0.16], a: [0.12, 1, -0.2], n: [0.0, 0, -1], e: [1, -0.4, 0.3], g: 'open', c: [8, 0] }), ...L(AT_BRIM) }, -14)),
-    at(1.65, { chest: [0, 4, 0], look: [0, 16, 0], pelvis: [0, -0.02, 0], ...R({ p: [0.3, 1.55, -0.28], a: [0.2, 0.6, -0.8], n: [-0.6, 0, -0.8], e: [0.9, -0.8, 0.4], g: 'open', c: [4, 4] }), ...L(AT_BRIM) }),
-    at(1.85, { chest: [0, 2, 0], look: [0, 4, 0], ...R(mv(LOOSE, 0.02, 0.1, -0.06)), ...L(mv(OFF_BRIM, -0.02, -0.12, 0.04, { g: 'relax' })) }),
-    at(2.2, { look: [0, 4, 0], ...B(mv(LOOSE, 0.0, 0.03, -0.02)) }),
-    at(2.6),
+    at(0.2, { pelvis: [0, -0.008, 0.02], hips: [0, -3, 0], chest: [0, -5, 0], look: [0, -5, 0], ...B(mv(LOOSE, 0.03, 0.05, -0.04, { g: 'open' })) }),
+    at(0.42, turnUpper({ pelvis: [0, -0.015, 0.01], chest: [-5, 1, 0], look: [-4, 2, 0], ...L(TO_BRIM), ...R(mv(LOOSE, 0.01, 0.02, -0.02)) }, -10)),
+    at(0.58, turnUpper({ pelvis: [0, -0.018, 0.005], chest: [-6, 2, 0], look: [-6, 4, 0], ...L(AT_BRIM), ...R(mv(LOOSE, 0.01, 0.02, -0.02)) }, -14)),
+    k(0.8, { pelvis: [0, -0.035, 0.008], chest: [-6, 8, 0], look: [-20, 22, 0] }),
+    k(0.98, { pelvis: [0, -0.02, 0.004], chest: [-6, 3, 0], look: [-20, 5, 0] }),
+    at(1.18, turnUpper({ pelvis: [0, -0.02, 0], chest: [-3, 2, 0], look: [-3, 5, 0], ...L(OFF_BRIM), ...R(mv(PAT, 0, 0.05, 0.04)) }, -7)),
+    at(1.38, turnUpper({ pelvis: [0, -0.022, 0], chest: [0, 4, 0], look: [0, 8, 0], ...B(PAT) }, -4)),
+    at(1.56, turnUpper({ pelvis: [-0.005, -0.05, 0.004], hips: [0, 2, 0], chest: [0, 7, 0], look: [4, 15, 0], ...B(mv(PAT, 0.01, -0.09, 0)) }, 2)),
+    at(1.74, turnUpper({ pelvis: [0, -0.024, 0], chest: [0, 4, 0], look: [-3, 6, 0], ...B(mv(PAT, 0, 0.0, -0.01)) }, 6)),
+    at(1.94, turnUpper({ pelvis: [0.005, -0.055, 0.004], hips: [0, 2, 0], chest: [0, 7, 0], look: [6, 15, 0], ...B(mv(PAT, 0.01, -0.1, 0)) }, 10)),
+    at(2.18, turnUpper({ pelvis: [0, -0.022, 0], chest: [0, 3, 0], look: [3, 6, 0], ...B(mv(LOOSE, 0.02, 0.05, -0.05)) }, 5)),
+    at(2.65),
   ], [
-    { side: 'L', anchor: 'brim', ...BRIM_PINCH, w: [[0.38, 0], [0.6, 1], [1.68, 1], [1.88, 0]] },
+    { side: 'L', anchor: 'brim', ...BRIM_PINCH, w: [[0.4, 0], [0.58, 1], [1.02, 1], [1.16, 0]] },
   ]),
 
   /** Ingrid, The Sculptor: traces the flight across her body and up onto her toes, arms ending in an oval overhead. */
@@ -215,14 +236,14 @@ export const SIGNATURE: Record<string, ClipDef> = {
     at(0.72, { pelvis: [0, -0.11, 0.03], hips: [0, 12, 0], chest: [0, 12, 0], look: [0, 12, 0], ...B(mv(PUMPED, 0.01, -0.04, 0)) }),
     at(0.92, { pelvis: [0, -0.02, 0], hips: [0, 2, 0], chest: [0, -12, 0], look: [0, -26, 0], fr: [FR[0], FR[1], FR[2], 8, 0], fl: [FL[0], FL[1], FL[2], 8, 0], ...B(mv(PUMP_UP, 0.01, 0.02, 0)) }),
     k(1.1, { pelvis: [0, -0.07, 0.02], hips: [0, 6, 0], chest: [0, 8, 0], look: [3, 10, 2], fr: FR, fl: FL, ...R(PUMPED), ...L(mv(PUMPED, 0, 0.01, 0)) }),
-    at(1.42, { pelvis: [0, -0.02, 0], chest: [2, 2, 0], look: [-2, 4, 0], ...R(TO_BRIM), ...L(mv(LOOSE, 0, 0.04, -0.02, { g: { fist: 0.4, relax: 0.6 } })) }),
-    k(1.6, { look: [-2, 2, 0], ...R(AT_BRIM), ...L(mv(LOOSE, 0, 0.02, -0.01)) }),
-    k(1.78, { look: [-2, -2, -3] }),
-    k(1.96, { look: [-2, 9, 2], chest: [2, 4, 0] }),
-    at(2.18, { look: [-1, 4, 0], ...R(mv(OFF_BRIM, -0.02, -0.1, 0.04, { g: 'relax' })) }),
+    at(1.42, { pelvis: [0, -0.02, 0], chest: [-2, 2, 0], look: [2, 4, 0], ...L(TO_BRIM), ...R(mv(LOOSE, 0, 0.04, -0.02, { g: { fist: 0.4, relax: 0.6 } })) }),
+    k(1.6, { look: [2, 2, 0], ...L(AT_BRIM), ...R(mv(LOOSE, 0, 0.02, -0.01)) }),
+    k(1.78, { look: [2, -2, 3] }),
+    k(1.96, { look: [2, 9, -2], chest: [-2, 4, 0] }),
+    at(2.18, { look: [1, 4, 0], ...L(mv(OFF_BRIM, -0.02, -0.1, 0.04, { g: 'relax' })) }),
     at(2.55),
   ], [
-    { side: 'R', anchor: 'brim', ...BRIM_PINCH, offK: [[1.6, [0, 0, 0]], [1.78, [0.012, 0.008, 0]], [1.96, [0, -0.004, 0]]], w: [[1.36, 0], [1.6, 1], [2.0, 1], [2.18, 0]] },
+    { side: 'L', anchor: 'brim', ...BRIM_PINCH, offK: [[1.6, [0, 0, 0]], [1.78, [0.012, 0.008, 0]], [1.96, [0, -0.004, 0]]], w: [[1.36, 0], [1.6, 1], [2.0, 1], [2.18, 0]] },
   ]),
 
   /** Nathan: a smooth spin on the left foot into a hat tip, the other hand to the belly. */
@@ -234,16 +255,16 @@ export const SIGNATURE: Record<string, ClipDef> = {
       fl: [FL[0], FL[1], FL[2], 16, 0], fr: [-0.04, -0.04, -8, 28, 0.15],
       ...B({ p: [0.36, 1.24, -0.18], a: [0.45, -0.15, -0.9], n: [0, -1, 0.1], e: [1, -0.3, 0.5], g: 'open', c: [4, 4] }),
     }, 0.3, 1.02, -14),
-    at(1.18, { pelvis: [-0.01, -0.035, 0], chest: [0, 2, 0], look: [-2, 2, 0], ...R(TO_BRIM), ...L(TO_BELLY) }),
-    at(1.36, { pelvis: [0, -0.03, 0], chest: [2, 2, 0], look: [-3, 3, 0], ...R(AT_BRIM), ...L(ON_BELLY) }),
-    k(1.66, { pelvis: [0, -0.05, 0.01], hips: [0, 6, 0], chest: [2, 8, 0], look: [-3, 26, 0] }),
-    k(1.95, { pelvis: [0, -0.03, 0], hips: [0, 2, 0], chest: [1, 2, 0], look: [-3, 2, 0] }),
-    at(2.2, { look: [-2, 2, 0], ...R(OFF_BRIM), ...L(TO_BELLY) }),
-    at(2.5, { ...R(mv(LOOSE, 0.04, 0.06, -0.04)), ...L(mv(LOOSE, 0.02, 0.06, -0.05)) }),
+    at(1.18, { pelvis: [-0.01, -0.035, 0], chest: [0, 2, 0], look: [2, 2, 0], ...L(TO_BRIM), ...R(TO_BELLY) }),
+    at(1.36, { pelvis: [0, -0.03, 0], chest: [-2, 2, 0], look: [3, 3, 0], ...L(AT_BRIM), ...R(ON_BELLY) }),
+    k(1.66, { pelvis: [0, -0.05, 0.01], hips: [0, 6, 0], chest: [-2, 8, 0], look: [3, 26, 0] }),
+    k(1.95, { pelvis: [0, -0.03, 0], hips: [0, 2, 0], chest: [-1, 2, 0], look: [3, 2, 0] }),
+    at(2.2, { look: [2, 2, 0], ...L(OFF_BRIM), ...R(TO_BELLY) }),
+    at(2.5, { ...L(mv(LOOSE, 0.04, 0.06, -0.04)), ...R(mv(LOOSE, 0.02, 0.06, -0.05)) }),
     at(2.85),
   ], [
-    { side: 'R', anchor: 'brim', ...BRIM_PINCH, w: [[1.1, 0], [1.36, 1], [2.0, 1], [2.2, 0]] },
-    { side: 'L', anchor: 'belly', on: [0.42, 0.2, 0], w: [[1.1, 0], [1.36, 1], [2.0, 1], [2.2, 0]] },
+    { side: 'L', anchor: 'brim', ...BRIM_PINCH, w: [[1.1, 0], [1.36, 1], [2.0, 1], [2.2, 0]] },
+    { side: 'R', anchor: 'belly', on: [0.42, 0.2, 0], w: [[1.1, 0], [1.36, 1], [2.0, 1], [2.2, 0]] },
   ]),
 
   /** Caleb: a shoulder shimmy that sinks low and comes back up, then both hands point out at the crowd. */

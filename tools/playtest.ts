@@ -253,12 +253,28 @@ async function main(): Promise<void> {
   let next = 0;
   let done = 0;
   let lastPct = -1;
+  // A round that runs long is worth knowing about: name it while it runs.
+  const running = new Map<number, { job: Job; at: number; warned: boolean }>();
+  const watch = setInterval(() => {
+    for (const r of running.values()) {
+      const s = (performance.now() - r.at) / 1000;
+      if (s > 300 && !r.warned) {
+        r.warned = true;
+        console.error(`  slow round: ${cellKey(r.job.spec)} round ${r.job.round} seed ${r.job.seed}, ${s.toFixed(0)} s and counting`);
+      }
+    }
+  }, 5000);
   await new Promise<void>((resolve) => {
     if (jobs.length === 0) resolve();
     let alive = nWorkers;
     for (let w = 0; w < nWorkers; w++) {
       const worker = new Worker(new URL(import.meta.url), { workerData: { tune: args.tune } });
-      const feed = () => worker.postMessage(next < jobs.length ? jobs[next++] : null);
+      const feed = () => {
+        const job = next < jobs.length ? jobs[next++] : null;
+        if (job) running.set(w, { job, at: performance.now(), warned: false });
+        else running.delete(w);
+        worker.postMessage(job);
+      };
       worker.on('message', (m: Done) => {
         done++;
         if (m.error || !m.report) errors.push(m.error ?? 'no report');
@@ -279,6 +295,7 @@ async function main(): Promise<void> {
       feed();
     }
   });
+  clearInterval(watch);
   const wall = (performance.now() - t0) / 1000;
   if (errors.length) {
     console.error(`${errors.length} round(s) failed. First:\n${errors[0]}`);

@@ -96,7 +96,7 @@ export interface CaddieTuning {
   bot: {
     /** Sweet-spot forgiveness = 1 / lie.errorFactor ^ this. 1 on clean lies. */
     forgivenessPower: number;
-    /** Chance of a badly held press, and how much wider it is, per persona. */
+    /** Chance of a badly held power press, and how much wider its spread is, per persona (DESIGN §18). */
     tailChance: Record<BotPersona['id'], number>;
     tailScale: number;
     /** Aim slip on putts, as a fraction of the persona's slip, when the game does not aim the putt. */
@@ -122,9 +122,11 @@ export const caddieTuning: CaddieTuning = {
   trunkRiskReachM: 4,
   treeHitLoss: 0.15,
   jailedM: 35,
+  // Measured in bot rounds against a fairway lie at the same distance: off-fairway lies cost a
+  // casual player 0.2 to 0.8 strokes. Pricing them honestly keeps the caddie on the short grass.
   lieCost: {
     tee: 0, fairway: 0, green: 0, path: 0, water: 0,
-    rough: 0.05, deepRough: 0.14, forestFloor: 0.1, dirt: 0.02, sand: 0.12, rock: 0.07,
+    rough: 0.4, deepRough: 0.25, forestFloor: 0.7, dirt: 0.65, sand: 0.5, rock: 0.75,
   },
 
   trunkClearanceM: 1.1,
