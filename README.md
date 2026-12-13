@@ -1,6 +1,6 @@
 # Ace Run
 
-A disc golf simulator for the browser. Real flight physics, three 18-hole courses, eight golfers, and local play for one to four. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
+A disc golf simulator for the browser. Real flight physics, three 18-hole courses, twelve golfers (eight on the roster, four friends), and local play for one to four. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
 
 ## Run it
 
@@ -85,16 +85,35 @@ The rest: `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur
 | `npm test` | Unit tests, in Node |
 | `npm run shot -- --url "/?scene=hello" --out shots/hello.png` | Screenshot a page in headless Chrome |
 | `npm run assets` | Download CC0 assets |
+| `npm run music` | Fetch the soundtrack from `assets/manifests/music.json`, check each license page, measure loudness, and write the playlist and `public/assets/credits/music.md`. Needs macOS. `--offline` re-measures what is on disk |
 | `npm run validate` | Check every course |
 | `npm run playtest -- ...` | Bot rounds, with balance tables |
 | `npm run e2e` | Full-browser playthroughs, with screenshots |
 | `npm run portraits` | Render the roster's menu portraits into `public/golfers/<id>/portrait.png` |
+| `npm run faces` | Bake each friend's photo face into `public/golfers/<id>/face-bake.json` and `.png`, so the game never fits one while it loads. `--check` compares without writing |
 
 `/?scene=<name>` runs `src/debug/scenes/<name>.ts` and skips the app. Start with `hello`.
 
 The shot tool takes `--size 1280x720`, `--wait <ms>`, `--eval "<js>"`, `--script <file.mjs>`, `--base <url>`, and `--timeout <ms>`. It uses the dev server on 5199 when that server serves this checkout (it asks `/__ace-run-root`), and starts its own when it does not. It waits for `window.__READY__`, fails on `window.__ERROR__`, a page exception, or a non-OK page response, and exits non-zero when anything goes wrong. When a module fails to compile, the failure message carries Vite's own reason.
 
 The e2e tool runs each scenario in a fresh browser, saves `shots/e2e-<scenario>-<step>.png`, prints a JSON summary, and exits non-zero on a failure. It takes `--only <name,name>`, `--base <url>`, `--list`, and `--private`, which uses its own server so a busy shared one cannot reload the page mid-run.
+
+## Add a friend
+
+Friends are golfers made from a photo. They live in `FRIENDS` in `src/data/friends.ts`, and DESIGN §12 (Custom golfers) says why they work the way they do. The photo stays on this machine; only the crops the tool writes go into the repo. Use a first name only, and keep the id the same name in lower case. The nickname and hometown stay blank, and the bio invents nothing.
+
+1. **Cut the face.** On a Mac, run `swift tools/golfer-face.swift --input <photo> --out-dir public/golfers/<id> --overlay shots/<id>-overlay.png`. It finds the face with Apple's Vision framework and writes `face.jpg`, `face.json`, and `portrait.jpg`. Look at the overlay. If a dot is off, run it again with `--grid shots/<id>-grid.png`, read the right spot off the grid, and pass it back as an override such as `--chin x,y` (`--help` lists them).
+2. **Add the golfer.** Add `friend('<id>', '<Name>', appearance, reactions)` to `FRIENDS`. Copy `leftEye`, `rightEye`, `mouth`, `chin`, and `contour` from `face.json` into `appearance.face`, with `url: publicUrl('golfers/<id>/face.jpg')`. Set the rest of the appearance from the photo. `skinTone` colors the face, neck, and body alike; the photo's own colors are not used. `friend()` fills in even attributes that sum to 450, the all-round bag, a right-handed backhand, and the portrait. Change them when you know how your friend plays.
+3. **Give them a signature.** Every golfer has one celebration nobody else uses. Add it to `REACTIONS` in `src/render/character/reactions.ts` with `signature: '<id>'`, and add its keyframes to `SIGNATURE` in `src/render/character/reactions-lib-signature.ts`. Start from a copy of the closest one. Look at it with `npm run shot -- --url "/?scene=reactions-strip&golfer=<id>&clip=<name>" --out shots/<id>-signature.png`. In the golfer's reactions, the signature stands alone under `ace` and comes first under `great`. Then come two or three clips for `good`, one quiet one for `ok`, and two each for `bad` and `awful`, with no hands through a hood or a brim. `src/data/__tests__/reactions.test.ts` checks these rules.
+4. **Update the tests that pin the friends.** Add the id to the friend lists in `src/data/__tests__/data.test.ts` and `src/data/__tests__/friendPhotos.test.ts`. `data.test.ts` also pins what each photo shows and expects every friend to have the `masc` frame, and `src/render/character/__tests__/options.test.ts` expects every friend to wear a hat or glasses. Widen those two checks if your friend is different.
+5. **Bake the face.** Run `npm run faces`. It runs the game's face fit in headless Chrome and writes `face-bake.json` and `face-bake.png` beside the photo. Run it again whenever a friend's face, skin tone, or body changes.
+6. **Test.** Run `npm test`. `src/render/human/__tests__/face-bake.test.ts` stays red until step 5 is done.
+
+To check the result, `/?scene=character-friend&golfer=<id>` puts the golfer beside the photo, and `/?quick=1&golfers=<id>` starts a round with them. A build with `VITE_FRIEND_PHOTOS=0` leaves every friend's photo files out, and those golfers get painted faces.
+
+## Credits and licenses
+
+Asset credits are in `public/assets/credits/`. `public/assets/credits/third-party-licenses.txt` carries the MIT notices of the two runtime dependencies, three.js and `@dgreenheck/ez-tree`. It ships with every build, because minifying strips those notices from the scripts. If you add a runtime dependency, copy its license there. `src/core/__tests__/third-party-licenses.test.ts` fails until you do.
 
 ## Typecheck
 

@@ -5,8 +5,18 @@
  * else is never far away. It therefore never moves the game along: Next, skipping a scripted beat,
  * and fast-forward live on `skip` (B, Enter), which does nothing during aim. Any device may press it.
  */
-import type { DeviceState, SwingInput } from '../../core/types';
+import type { DeviceState, SwingInput, SwingMechanic, SwingState } from '../../core/types';
 import { TUNING } from '../../tuning';
+
+/**
+ * Whether a person's swing must be called off when the game resumes. An analog stick pulled back
+ * before the pause is read as the rest it came back to: that crosses the lock line, and with no flick
+ * through, the tempo timeout throws a weak shot nobody made. The 3-click meter waits on presses, not
+ * on the stick, so it carries on.
+ */
+export function voidSwingOnResume(mechanic: SwingMechanic, phase: SwingState['phase']): boolean {
+  return mechanic === 'analog' && (phase === 'backswing' || phase === 'forward');
+}
 
 /** Next after an outcome, or skip the flyover or a bot's aim. Swing and confirm never count. */
 export function pressedNext(dev: Pick<DeviceState, 'pressed'>): boolean {

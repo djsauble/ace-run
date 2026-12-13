@@ -10,7 +10,7 @@ import { throwTiming } from '../core/constants';
 import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAngle } from '../core/math';
 import { hashSeed } from '../core/rng';
 import type {
-  BotPersona, CameraShot, CaddieContext, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
+  BotPersona, CameraShot, CaddieContext, DeviceId, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
   DiscView, LieInfo, MeterTrack, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext,
   SwingInput, SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField,
 } from '../core/types';
@@ -25,7 +25,7 @@ import { meshHeightAt } from '../render/terrain/splat';
 import { pumpWildlifeSounds } from '../render/wildlife';
 import { clearCallouts, deviceName, setHudGolferSide, setPlayerStats, takeHudNext } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
-import { SwingGuard, heldNext, pressedNext, swingBusy } from './round/advance';
+import { SwingGuard, heldNext, pressedNext, swingBusy, voidSwingOnResume } from './round/advance';
 import { playBot, type BotTurn } from './round/bots';
 import {
   adviseShot, loadAi, puttAdvice, putterFor, sortedBag, swingContextFor, warmCaddieFor, type Advice,
@@ -33,7 +33,7 @@ import {
 import {
   distanceGain, lieAtDistance, panOf, positionAt, speedAt, throwDuration, throwLieFor, travelAt,
 } from './round/geometry';
-import { clearHoldHeading } from './round/holdView';
+import { clearHoldHeading, outcomeHoldHeading } from './round/holdView';
 import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
 import { PreviewClient } from './round/preview';
 import type { ThrowJob } from './round/previewProtocol';
@@ -84,6 +84,16 @@ const TURN_RUMBLE = { strength: 0.45, ms: 120 };
 const HOLD_CUT_RAD = degToRad(100);
 /** Strokes already taken by a player who starts from a distance (testing aid): the next throw is the second. */
 const START_STROKES = 1;
+/**
+ * Where a dropped pad pauses: a turn is under way and nothing but the HUD (or the held card) is up.
+ * Over the loading screen, the hole summary, or the results, the pause menu would replace a screen
+ * its Resume cannot bring back, so a drop there is only said.
+ */
+const PAUSE_ON_DROP: ReadonlySet<DirectorStage> = new Set(['intro', 'aim', 'swing', 'throw', 'flight', 'outcome']);
+/** While a turn waits for a controller that is gone, how often it says how to take over (s). Callouts last 2.6 s. */
+const ORPHAN_REPEAT_S = 6;
+/** Another player's lie marker this close to the thrower's lie sits under their feet (every tee); leave it out (m). */
+const LIE_MARKER_CLEAR_M = 3;
 
 const STYLES: ThrowStyle[] = ['backhand', 'forehand', 'tomahawk', 'thumber'];
 const SHOTS: ShotType[] = ['drive', 'approach', 'roller', 'putt'];
@@ -167,6 +177,8 @@ class RoundDirector implements Director {
   private readonly swingGuard = new SwingGuard();
   /** Set by resume(): the round reads no input in the frame the pause menu closed. */
   private resumeHold = false;
+  /** Seconds until a turn whose controller is gone says again how to take it over. */
+  private orphanS = 0;
   private armedShot: ShotType | null = null;
   private armedPower = -1;
 
@@ -312,7 +324,16 @@ class RoundDirector implements Director {
     // frame. Read by the round, it would lock a backswing's power, cancel a swing, skip the flyover,
     // or move on, so the round sits this frame out.
     this.resumeHold = true;
-    if (this.stage === 'aim') this.swingGuard.arm();
+    const seat = this.seat;
+    if (this.stage === 'swing' && seat && !seat.persona && voidSwingOnResume(seat.cfg.swing, seat.swing.state.phase)) {
+      seat.swing.cancel();
+      // tickSwing goes back to aim on the cancel; the stick may still be held back from before.
+      this.swingGuard.arm();
+    }
+    if (this.stage === 'aim') {
+      this.swingGuard.arm();
+      if (seat && this.orphaned(seat)) this.sayOrphaned(seat);
+    }
     if (this.stage === 'outcome') this.stageT = 0;
   }
 
@@ -447,7 +468,8 @@ class RoundDirector implements Director {
       ui.setLoading(1, 'On the tee.');
       // The caddie's first read is the slowest; let it run while the loading screen is still up.
       this.beginHole();
-      ui.show('none');
+      // A round paused while it loaded keeps its pause menu: without it nothing could resume it.
+      ui.show(this.isPaused ? 'pause' : 'none');
     } catch (err) {
       if (gen !== this.gen) return;
       this.fail(err);
@@ -556,6 +578,8 @@ class RoundDirector implements Director {
     // The round playlist takes over at the first hole's intro; later holes leave it playing.
     this.deps.audio.setMusic?.('round');
     e.startHole();
+    // The card's current hole moves on here.
+    this.pushCard();
     this.prepareTurn();
     const { ui, settings } = this.deps;
     ui.hud.setVisible(false);
@@ -759,16 +783,33 @@ class RoundDirector implements Director {
   private updateLieMarkers(): void {
     const e = this.engine!;
     const fx = this.scene!.fx;
+    const me = this.seat?.index ?? -1;
+    const at = e.state.players[me]?.lie?.position ?? null;
+    const throwAt = this.lie?.position ?? null;
+    const near = (a: Vec3 | null, b: Vec3) => !!a && dist2D(a.x, a.z, b.x, b.z) <= LIE_MARKER_CLEAR_M;
     const markers: { position: Vec3; color: string }[] = [];
-    const lies: { position: Vec3; color: string }[] = [];
     e.state.players.forEach((p, i) => {
-      if (!p.lie || p.holedOut || p.pickedUp) return;
-      const color = this.seats[i].cfg.color;
-      lies.push({ position: p.lie.position, color });
-      if (i !== this.seat?.index) markers.push({ position: p.lie.position, color });
+      if (i === me || !p.lie || p.holedOut || p.pickedUp) return;
+      // On a tee every lie is the same spot: the oval would sit under the thrower's feet all swing.
+      if (near(at, p.lie.position) || near(throwAt, p.lie.position)) return;
+      markers.push({ position: p.lie.position, color: this.seats[i].cfg.color });
     });
     fx.setLieMarkers(markers);
-    this.mapLies = lies;
+    this.mapLies = this.mapLiesNow();
+  }
+
+  /** Every lie still in play for the mini map, the current player's last so their dot is drawn on top (on a tee they all coincide). */
+  private mapLiesNow(): { position: Vec3; color: string }[] {
+    const me = this.seat?.index ?? -1;
+    const players = this.engine!.state.players;
+    const lies: { position: Vec3; color: string }[] = [];
+    const add = (i: number) => {
+      const p = players[i];
+      if (p?.lie && !p.holedOut && !p.pickedUp) lies.push({ position: p.lie.position, color: this.seats[i].cfg.color });
+    };
+    for (let i = 0; i < players.length; i++) if (i !== me) add(i);
+    if (me >= 0) add(me);
+    return lies;
   }
 
   private enterAim(): void {
@@ -787,6 +828,7 @@ class RoundDirector implements Director {
     }
     this.lastSeat = seat.index;
     this.swingAtMs = null;
+    if (this.orphaned(seat)) this.sayOrphaned(seat);
     if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
     if (this.prediction) this.applyPrediction(this.prediction);
     this.placeGolfer(true);
@@ -800,6 +842,10 @@ class RoundDirector implements Director {
       this.stageT += dt * this.timeScale;
       if (this.stageT >= PACE.botAimS || pressedNext(this.deps.input.any())) this.startBotSwing();
     } else {
+      if (this.orphaned(seat) && !this.takeOver(seat)) {
+        this.orphanS -= dt;
+        if (this.orphanS <= 0 && this.deps.ui.current() === 'none') this.sayOrphaned(seat);
+      }
       const dev = this.deps.input.device(seat.cfg.device);
       this.readAim(dev, seat, dt);
       if (this.stage !== 'aim') return;
@@ -1364,7 +1410,8 @@ class RoundDirector implements Director {
     this.lastOutcome = o;
     this.outcomeLie = o.newLie;
     this.refreshStandings();
-    const beat = outcomeBeat(o, settings.units);
+    // A bot's swing is its own (launch keeps it here too), so a bot's shank is named as well.
+    const beat = outcomeBeat(o, settings.units, this.swingResult);
     for (const line of beat.lines) ui.callout(line.text, line.tone);
     if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
     const g = scene.golfer(seat.golfer.id);
@@ -1404,12 +1451,17 @@ class RoundDirector implements Director {
       const far = dist2D(rest.x, rest.z, b.x, b.z) > 0.5;
       const cam = scene.threeCamera.position;
       const camH = dirToHeading(rest.x - cam.x, rest.z - cam.z);
-      let h = far ? dirToHeading(b.x - rest.x, b.z - rest.z) : camH;
-      if (!Number.isFinite(h)) h = this.thrownSetup!.heading;
       copyVec(rest, this.shotHold.target);
-      this.shotHold.distance = 5;
-      this.shotHold.height = 1.7;
-      this.shotHold.heading = clearHoldHeading(world, rest, h, Number.isFinite(camH) ? camH : h, this.shotHold.distance, this.shotHold.height);
+      const hold = this.shotHold;
+      hold.distance = 5;
+      hold.height = 1.7;
+      if (far) {
+        // A nearby basket stands off center, out from under the callouts.
+        hold.heading = outcomeHoldHeading(world, rest, b, camH, hold.distance, hold.height);
+      } else {
+        const h = Number.isFinite(camH) ? camH : this.thrownSetup!.heading;
+        hold.heading = clearHoldHeading(world, rest, h, h, hold.distance, hold.height);
+      }
       scene.camera.set(this.shotHold);
       // From the far side of the disc a blend sweeps right over it, looking straight down; cut instead.
       if (Number.isFinite(camH) && Math.abs(angleDiff(this.shotHold.heading, camH)) > HOLD_CUT_RAD) scene.camera.cut();
@@ -1425,12 +1477,7 @@ class RoundDirector implements Director {
   }
 
   private updateLieMarkersAfterThrow(): void {
-    const e = this.engine!;
-    const lies: { position: Vec3; color: string }[] = [];
-    e.state.players.forEach((p, i) => {
-      if (p.lie && !p.holedOut && !p.pickedUp) lies.push({ position: p.lie.position, color: this.seats[i].cfg.color });
-    });
-    this.mapLies = lies;
+    this.mapLies = this.mapLiesNow();
   }
 
   private tickOutcome(dt: number): void {
@@ -1465,11 +1512,14 @@ class RoundDirector implements Director {
     this.reactionClip = null;
     this.reactionAt = this.stageT;
     const scene = this.scene!;
+    // A waiting player's oval would sit under the celebration; the next turn puts them back.
+    scene.fx.setLieMarkers([]);
     const g = scene.golfer(seat.golfer.id);
     if (!g) return;
     const world = this.engine!.world();
     copyVec(g.object.position, this.tmpV);
-    reactionHold(world, this.tmpV, -g.object.rotation.y, seat.golfer.appearance.heightM, seat.golfer.handedness === 'left' ? -1 : 1, world.basket, this.shotHold);
+    const side = seat.golfer.handedness === 'left' ? -1 : 1;
+    reactionHold(world, this.tmpV, -g.object.rotation.y, seat.golfer.appearance.heightM, side, world.basket, this.shotHold, scene.gr.sunDirection());
     scene.camera.set(this.shotHold);
     scene.camera.cut();
     g.play(clip);
@@ -1481,6 +1531,8 @@ class RoundDirector implements Director {
     this.retries++;
     this.scene!.setResting(seat.index, null);
     this.refreshStandings();
+    // The erased throw's lines (an OB, its distances) would sit over the retried tee.
+    clearCallouts(this.deps.ui);
     this.prepareTurn();
     this.enterAim();
   }
@@ -1542,9 +1594,16 @@ class RoundDirector implements Director {
       this.prebuildPending = false;
       this.scene!.prebuild(buildHoleWorld(e.course, e.config.holes[e.state.holeIndex + 1]));
     }
-    if (!this.summaryDone && this.seats.every((s) => s.persona) && this.stageT >= PACE.summaryAutoS / this.timeScale) {
+    const people = this.seats.some((s) => !s.persona);
+    if (!this.summaryDone && !people && this.stageT >= PACE.summaryAutoS / this.timeScale) {
       if (ui.current() === 'holeSummary') ui.show('none');
       this.summaryDone = true;
+    }
+    if (!this.summaryDone && people && ui.current() === 'none') {
+      // Only its Continue moves on. Should anything have closed it (a menu's Resume shows 'none'),
+      // the round would sit here for good; bring it back.
+      ui.show('holeSummary');
+      holdOffPresses(this.deps.input);
     }
     if (!this.summaryDone || this.nextLoading) return;
     this.nextLoading = true;
@@ -1605,6 +1664,8 @@ class RoundDirector implements Director {
 
   private tickResults(): void {
     this.scene!.camera.set(this.shotOrbit);
+    // The results carry the only ways on (again, or the menu); nothing should leave the orbit bare.
+    if (this.deps.ui.current() === 'none') this.deps.ui.show('results');
   }
 
   private orbitBasket(): void {
@@ -1625,6 +1686,15 @@ class RoundDirector implements Director {
 
   private refreshStandings(): void {
     this.standings = this.engine ? this.engine.standings() : [];
+    this.pushCard();
+  }
+
+  /**
+   * The UI keeps the last card it was given, and the pause menu's Scorecard shows it: without this it
+   * would be the last round's card at a new round's start, or a hole behind mid-round.
+   */
+  private pushCard(): void {
+    if (this.engine) this.deps.ui.setScorecard(this.engine.scorecard(), this.standings);
   }
 
   private writeHud(phase: 'aim' | 'swing' | 'flight' | 'result'): void {
@@ -1714,17 +1784,60 @@ class RoundDirector implements Director {
 
   private onDevicesChanged(): void {
     if (!this.isActive) return;
-    const input = this.deps.input;
+    const { input, ui } = this.deps;
+    const dropped: DeviceId[] = [];
     for (const s of this.seats) {
       if (s.persona || s.cfg.device === 'kbm') continue;
       const now = input.device(s.cfg.device).connected;
-      if (s.connected && !now && !this.isPaused) {
-        this.pause();
-        this.deps.ui.callout(`${deviceName(s.cfg.device)} dropped. Paused.`, 'bad');
-        this.deps.ui.show('pause');
-      }
+      if (s.connected && !now && !dropped.includes(s.cfg.device)) dropped.push(s.cfg.device);
       s.connected = now;
     }
+    if (!dropped.length) return;
+    const names = listOf(dropped.map(deviceName));
+    const screen = ui.current();
+    if (!this.isPaused && PAUSE_ON_DROP.has(this.stage) && (screen === 'none' || screen === 'scorecard')) {
+      this.pause();
+      ui.callout(`${names} dropped. Paused.`, 'bad');
+      ui.show('pause');
+    } else {
+      // Already paused, or no turn under way (loading, the summary, the results): only say it. The
+      // seat's own turn then says how to take it over.
+      ui.callout(`${names} dropped.`, 'bad');
+    }
+  }
+
+  /** A person's seat whose controller is gone: nothing can play the turn until it comes back or another device takes it. */
+  private orphaned(seat: Seat): boolean {
+    return !seat.persona && seat.cfg.device !== 'kbm' && !this.deps.input.device(seat.cfg.device).connected;
+  }
+
+  private sayOrphaned(seat: Seat): void {
+    const { input, ui } = this.deps;
+    const pad = input.devices().find((d) => d.kind === 'gamepad' && d.connected);
+    const how = pad ? `Press ${input.glyph('confirm', pad.id) || 'A'} on any controller` : `Press ${input.glyph('confirm', 'kbm') || 'Enter'}`;
+    ui.callout(`${deviceName(seat.cfg.device)} is not connected. ${how} to play ${seat.cfg.name}.`, 'bad');
+    this.orphanS = ORPHAN_REPEAT_S;
+  }
+
+  /**
+   * While a seat's controller is gone, the first confirm from any device still here takes the seat
+   * over, as a spare controller reclaims a dropped slot in the lobby. That press must not also swing.
+   * A seat whose own device is connected never gets here, so hot-seat turns stay with their owners.
+   */
+  private takeOver(seat: Seat): boolean {
+    const { input, ui } = this.deps;
+    if (ui.current() !== 'none') return false;
+    const by = input.devices().find((d) => d.connected && d.id !== seat.cfg.device && d.pressed('confirm'));
+    if (!by) return false;
+    // A copy: the round's config (kept for Restart) still names the seat's own device.
+    seat.cfg = { ...seat.cfg, device: by.id };
+    seat.deviceLabel = deviceName(by.id);
+    seat.connected = true;
+    this.swingGuard.arm();
+    this.swingAtMs = null;
+    ui.callout(`${seat.deviceLabel} plays for ${seat.cfg.name}.`, 'neutral');
+    this.rumble(seat, TURN_RUMBLE.strength, TURN_RUMBLE.ms);
+    return true;
   }
 
   /** Feed the asset loader's progress into the loading bar while a hole builds. */
@@ -1765,6 +1878,11 @@ function aimSide(golfer: GolferDef, style: ThrowStyle, shot: ShotType): 1 | -1 {
   const right = golfer.handedness === 'right';
   const forehandLike = shot !== 'putt' && (style === 'forehand' || style === 'tomahawk');
   return right !== forehandLike ? 1 : -1;
+}
+
+/** "A", "A and B", "A, B and C". */
+function listOf(names: string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 function indexOfDisc(bag: DiscDef[], id: string): number {

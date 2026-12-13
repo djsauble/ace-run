@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { DifficultyDef, ShotType, Standing, SwingContext, SwingState } from '../../core/types';
 import { DIFFICULTIES } from '../../data/difficulty';
 import { createMeterSwingController, evalKeys, releaseRunS, timeToPower, timingWindowsMs, type TimedSwingInput } from '../../input';
 import { elevationText, holeScoreName, hyzerText, joinNames, toPar, windText, winnerLine } from '../format';
 import {
-  MARKER_LIMIT, TIMING_SCALE, TRACK_MAX, TRACK_MIN, markerScaleOf, markerToPower, needlePower, powerToX, sameFrame,
+  MARKER_LIMIT, TIMING_SCALE, TRACK_MAX, TRACK_MIN, caddieLabelAt, markerScaleOf, markerToPower, meterGeom, needleHeadTop, needlePower,
+  needleSvg, powerToX, sameFrame,
 } from '../meter';
 
 function sw(p: Partial<SwingState>): SwingState {
@@ -96,6 +99,35 @@ describe('swing meter geometry', () => {
     expect(needlePower(ctl.state)).toBe(ctl.state.power);
     expect(markerScaleOf(sw({}))).toBe(TIMING_SCALE);
     expect(needlePower(sw({ phase: 'forward', power: 0.8, lockedPower: 0.8, marker: -0.5 }))).toBeCloseTo(0.5 * TIMING_SCALE, 9);
+  });
+
+  it('keeps the caddie label out of the needle head\'s lane, for any target and any needle position', () => {
+    // The gauge's height comes from the stylesheet; the canvases and the needle take it from there.
+    const css = readFileSync(fileURLToPath(new URL('../../styles/ui.css', import.meta.url)), 'utf8');
+    const gaugeH = Number(/\.hud-meter__gauge \{[^}]*?height: (\d+)px/.exec(css)![1]);
+    // "Caddie" at 16 px is about 48 px wide; the serif's ascender stays under 0.8 em.
+    const labelW = 50;
+    const ascent = 13;
+    // The gauge widths at 1280x720 and at 1920x1080 (after the 1.4 zoom), and a narrow one.
+    for (const w of [434, 468, 300]) {
+      const g = meterGeom(w, gaugeH);
+      const n = needleSvg(g);
+      // The pointer's keyline starts 1 px into the needle's box.
+      expect(needleHeadTop(g)).toBe(n.top + 1);
+      for (const target of [0.15, 0.5, 0.85, 1.0]) {
+        const at = caddieLabelAt(g, powerToX(target, g.padX, g.tw), labelW);
+        // Above the head: the needle can sit anywhere on the track and never cover a letter.
+        expect(at.y).toBeLessThan(needleHeadTop(g));
+        // Inside the gauge, which clips.
+        expect(at.y - ascent).toBeGreaterThanOrEqual(0);
+        expect(at.x).toBeGreaterThanOrEqual(0);
+        expect(at.x + labelW).toBeLessThanOrEqual(w);
+        // Centered over its tick unless an end pushes it in.
+        if (target < 1) expect(at.x + labelW / 2).toBeCloseTo(powerToX(target, g.padX, g.tw), 6);
+      }
+      // The track keeps its height.
+      expect(g.th).toBeGreaterThanOrEqual(32);
+    }
   });
 
   it('compares still parts by value', () => {

@@ -3,13 +3,14 @@
  *   /?scene=ui-screen&screen=setup&mode=skins&course=copper-mesa&custom=1 seeds Setup.
  *   /?scene=ui-screen&screen=players&pads=3&lobby=kbm:kofi:ready,pad0:mara:open,pad1:bo seeds the lobby:
  *     one entry per slot in order, device:golfer then any of ready, open (options shown), row=N (cursor),
- *     name=Text, drop (its device dropped), or free (leave the slot open). &lit=pad0 holds pad0's stick
- *     a little (kbm holds Shift), so that slot shows lit. &pads=N plugs in N fake standard pads,
- *     driven through window.__pads.
+ *     name=Text, analog, am (tee), diff=tour, drop (its device dropped), or free (leave the slot
+ *     open). &lit=pad0 holds pad0's stick a little (kbm holds Shift), so that slot shows lit.
+ *     &pads=N plugs in N fake standard pads, driven through window.__pads.
  *   &friends=1 puts friends on the mock scorecard. &rumble=0 starts with Settings → Rumble off.
  * Exposes window.__ui for flows: { events, current(), setupState(), lobby(), input }.
  */
-import type { DebugScene, DeviceId, GameMode, PlayerStats, RoundConfig, ScreenId, UiEvents } from '../../core/types';
+import type { DebugScene, DeviceId, DifficultyId, GameMode, PlayerStats, RoundConfig, ScreenId, UiEvents } from '../../core/types';
+import { DIFFICULTIES } from '../../data/difficulty';
 import { createUI, debugLobby, debugSetupState, setPlayerStats } from '../../ui';
 import { debugInput, loadCourseModule, mockDeps, mockScorecard } from '../../ui/debugSupport';
 import { claim, slotRows, syncDevices, type LobbyState } from '../../ui/lobbyModel';
@@ -120,6 +121,9 @@ function seedLobby(s: LobbyState, spec: string): void {
       else if (f === 'open') slot.cursor = 1;
       else if (f.startsWith('row=')) slot.cursor = Math.min(slotRows(slot).length - 1, Number(f.slice(4)) || 0);
       else if (f.startsWith('name=')) slot.name = decodeURIComponent(f.slice(5)).slice(0, 16);
+      else if (f === 'analog') slot.swing = 'analog';
+      else if (f === 'am') slot.tee = 'am';
+      else if (f.startsWith('diff=') && f.slice(5) in DIFFICULTIES) slot.difficulty = f.slice(5) as DifficultyId;
       else if (f === 'drop') syncDevices(s, (id) => id !== slot.device);
     }
   });

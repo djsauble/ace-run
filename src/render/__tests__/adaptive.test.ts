@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ADAPTIVE, ResolutionGovernor } from '../adaptive';
+import { ADAPTIVE, PROBE, ProbePacer, ResolutionGovernor } from '../adaptive';
 import { adaptivePixelRatio, aoScale, bloomScale, QUALITY } from '../quality';
 
 const VSYNC = 1000 / 60;
@@ -13,8 +13,10 @@ interface Machine {
   callJitterMs?: number;
   /** The GPU's time for each frame is reported (EXT_disjoint_timer_query), times this factor (a timer that misreports). */
   gpuTimer?: number;
-  /** Frames are probed a few times a second: CPU issue (ms) plus the GPU work, timed to done. */
+  /** Frames are probed, paced as the renderer paces them: CPU issue (ms) plus the GPU work, timed to done. */
   probeIssueMs?: number;
+  /** A probe also waits this long (ms) for other work queued on a shared GPU. */
+  probeQueueMs?: number;
 }
 
 function interval(m: Machine, scale: number, jitter: number): number {
@@ -22,9 +24,17 @@ function interval(m: Machine, scale: number, jitter: number): number {
   return m.vsync ? Math.ceil(cost / VSYNC - 1e-9) * VSYNC : cost;
 }
 
+/** Each governor's probe pacer and clock, kept across runs as the renderer keeps them. */
+const sims = new WeakMap<ResolutionGovernor, { pacer: ProbePacer; clock: number }>();
+function sim(g: ResolutionGovernor) {
+  let s = sims.get(g);
+  if (!s) sims.set(g, (s = { pacer: new ProbePacer(), clock: 0 }));
+  return s;
+}
+
 /**
  * Runs the governor for `seconds` of frames, or until `until` says stop. `hold(t)` says when timing
- * matters. Returns scales over time and when it stopped.
+ * matters. Returns scales over time, when it stopped, and when probes ran (all from this run's start).
  */
 function run(
   g: ResolutionGovernor,
@@ -33,12 +43,18 @@ function run(
   hold: (tMs: number) => boolean = () => false,
   until: (g: ResolutionGovernor) => boolean = () => false,
 ) {
+  const s = sim(g);
+  const start = s.clock;
   let t = 0;
   let seed = 7;
   let late = 0;
-  let probeAt = 0;
   const trace: { t: number; scale: number }[] = [];
   const changesWhileHeld: number[] = [];
+  const probes: number[] = [];
+  const result = (stoppedAt: number) => {
+    s.clock = start + t;
+    return { trace, changesWhileHeld, probes, stoppedAt };
+  };
   while (t < seconds * 1000) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const u = seed / 2 ** 32;
@@ -50,18 +66,21 @@ function run(
     late = wander;
     const h = hold(t);
     const before = g.scale;
+    s.pacer.setHold(h, start + t);
     const fromHold = g.setHold(h);
     const next = g.frame(seen);
     if (m.gpuTimer) g.frameWork((m.fixedMs + m.pixelMs * g.scale * g.scale) * m.gpuTimer, g.epoch);
-    if (m.probeIssueMs !== undefined && g.wantsProbe && (probeAt += dt) >= 250) {
-      probeAt = 0;
-      g.frameProbe(m.probeIssueMs + m.fixedMs + m.pixelMs * g.scale * g.scale, g.epoch);
+    if (m.probeIssueMs !== undefined && g.wantsProbe && s.pacer.due(start + t)) {
+      const ms = m.probeIssueMs + (m.probeQueueMs ?? 0) + m.fixedMs + m.pixelMs * g.scale * g.scale;
+      g.frameProbe(ms, g.epoch);
+      s.pacer.probed(start + t, ms, seen);
+      probes.push(t);
     }
     if (h && next !== null && next !== before) changesWhileHeld.push(t);
     if (fromHold !== null || next !== null) trace.push({ t, scale: g.scale });
-    if (until(g)) return { trace, changesWhileHeld, stoppedAt: t };
+    if (until(g)) return result(t);
   }
-  return { trace, changesWhileHeld, stoppedAt: Infinity };
+  return result(Infinity);
 }
 
 /** Seconds of frames until the scale first reaches 1, or Infinity. */
@@ -252,6 +271,102 @@ describe('ResolutionGovernor', () => {
     for (let i = 0; i < 30; i++) expect(g.frame(2 * VSYNC)).toBeNull();
     expect(g.setHold(true)).toBe(settled);
     expect(g.scale).toBe(settled);
+  });
+});
+
+describe('ProbePacer', () => {
+  const OVER = 40;
+  const IN = 10;
+
+  it('backs off over-budget probes, doubling to a minute', () => {
+    const p = new ProbePacer();
+    const at: number[] = [];
+    for (let t = 0; t < 400000; t += VSYNC) {
+      if (!p.due(t)) continue;
+      at.push(t);
+      p.probed(t, OVER, VSYNC);
+    }
+    const gaps = at.slice(1).map((x, i) => Math.round((x - at[i]) / 1000));
+    expect(gaps.slice(0, 8)).toEqual([1, 2, 4, 8, 16, 32, 60, 60]);
+    // The old pacing stopped doubling at 4 s: about a hundred stalls in these 400 s.
+    expect(at.length).toBeLessThanOrEqual(12);
+  });
+
+  it('starts the backoff over only after several probes in budget in a row', () => {
+    const p = new ProbePacer();
+    let t = 0;
+    const probe = (ms: number) => {
+      expect(p.due(t)).toBe(true);
+      p.probed(t, ms, VSYNC);
+    };
+    for (let i = 0; i < 7; i++) {
+      probe(OVER);
+      t += p.backoff;
+    }
+    expect(p.backoff).toBe(PROBE.backoffMaxMs);
+    // One in budget between bursts of other work changes nothing: the next over budget waits a minute.
+    probe(IN);
+    t += PROBE.everyMs;
+    probe(OVER);
+    expect(p.due(t + PROBE.backoffMaxMs - 1)).toBe(false);
+    t += PROBE.backoffMaxMs;
+    for (let i = 0; i < PROBE.resetAfter; i++) {
+      probe(IN);
+      t += PROBE.everyMs;
+    }
+    probe(OVER);
+    expect(p.backoff).toBe(PROBE.backoffMs);
+    expect(p.due(t + PROBE.backoffMs)).toBe(true);
+    // New conditions (a resize, a new tier) start it over at once.
+    p.reset();
+    expect(p.due(t + PROBE.everyMs)).toBe(true);
+  });
+
+  it('keeps quiet for a while after a hold ends', () => {
+    const p = new ProbePacer();
+    expect(p.due(0)).toBe(true);
+    p.setHold(true, 1000);
+    expect(p.due(1500)).toBe(false);
+    p.setHold(false, 3500);
+    expect(p.due(3500 + PROBE.quietAfterHoldMs - 1)).toBe(false);
+    // The director says "not held" every frame; that does not stretch the quiet.
+    p.setHold(false, 5000);
+    expect(p.due(3500 + PROBE.quietAfterHoldMs)).toBe(true);
+  });
+
+  it('keeps probes out of the flight and rare on a busy shared GPU', () => {
+    // High at a large size, with other work queued on the GPU: a probe waits 25 ms on top of the frame.
+    const m = { fixedMs: 4.2, pixelMs: 21.7, vsync: true, callJitterMs: 3, probeIssueMs: 2, probeQueueMs: 25 };
+    // A throw every 25 s: aim, then held from the first press to half a second into a 7 s flight.
+    const CYCLE = 25000;
+    const PRESS = 15000;
+    const FLIGHT = 17000;
+    const RELEASE = FLIGHT + 500;
+    const LANDS = FLIGHT + 7000;
+    const g = new ResolutionGovernor();
+    const { probes } = run(g, m, 600, (t) => t % CYCLE >= PRESS && t % CYCLE < RELEASE);
+    expect(interval(m, g.scale, 0)).toBeLessThanOrEqual(VSYNC + 1e-6);
+    expect(probes.length).toBeGreaterThan(0);
+    for (const t of probes) {
+      const c = t % CYCLE;
+      expect(c >= FLIGHT && c < LANDS).toBe(false);
+      // Nor in the quiet after the release, which runs on into the next aim.
+      if (t < RELEASE) continue;
+      const sinceRelease = c >= RELEASE ? c - RELEASE : c + CYCLE - RELEASE;
+      expect(sinceRelease).toBeGreaterThanOrEqual(PROBE.quietAfterHoldMs);
+    }
+    // Ten minutes: the first few seconds of backoff, then about one a minute.
+    expect(probes.length).toBeLessThanOrEqual(16);
+  });
+
+  it('still returns to full scale when a busy GPU frees up, without probes to say so', () => {
+    const busy = { fixedMs: 4.2, pixelMs: 21.7, vsync: true, callJitterMs: 3, probeIssueMs: 2, probeQueueMs: 25 };
+    const g = new ResolutionGovernor();
+    run(g, busy, 120);
+    expect(g.scale).toBeLessThan(0.75);
+    expect(sim(g).pacer.backoff).toBe(PROBE.backoffMaxMs);
+    // Probes wait out the backoff; raises go by the governor's own blind probes meanwhile.
+    expect(secondsToFull(g, { ...LIGHT, vsync: true, callJitterMs: 3, probeIssueMs: 2 }, 60)).toBeLessThan(20);
   });
 });
 

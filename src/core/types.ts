@@ -826,7 +826,7 @@ export interface Scorecard {
   mode: GameMode;
   holeNumbers: number[];
   pars: number[];
-  /** Length per hole from the pro tee (m). */
+  /** Length per hole (m): from the am tee when every player plays it, otherwise from the pro tee. */
   lengths: number[];
   rows: ScorecardRow[];
   /** Index into holeNumbers of the hole in play. */

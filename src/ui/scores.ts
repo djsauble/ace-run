@@ -2,7 +2,7 @@
 import type { GameMode, PlayerStats, Scorecard, Standing } from '../core/types';
 import type { Screen, UiCtx } from './ctx';
 import { h, setText } from './dom';
-import { MODE_LABEL, dist, holeScoreName, percent, toPar, winnerLine } from './format';
+import { MODE_LABEL, dist, holeOfText, holeScoreName, percent, toPar, winnerLine } from './format';
 import { screenShell } from './menus';
 import { Nav } from './nav';
 import { button } from './widgets';
@@ -141,7 +141,7 @@ export function scorecardScreen(ctx: UiCtx): Screen {
         tableWrap.replaceChildren();
       } else {
         setText(title, card.courseName);
-        setText(sub, `${MODE_LABEL[card.mode]}. Hole ${card.holeNumbers[card.currentHole] ?? ''} of ${card.holeNumbers.length}.`);
+        setText(sub, `${MODE_LABEL[card.mode]}. ${holeOfText(card)}.`);
         tableWrap.replaceChildren(scorecardTable(card, ctx.settings.units, { highlight: true, lengths: true }));
       }
       nav.focus(close.item);
@@ -302,7 +302,7 @@ export function resultsScreen(ctx: UiCtx): Screen {
         statsWrap.replaceChildren();
       } else {
         setText(title, `Final. ${card.courseName}, ${MODE_LABEL[card.mode].toLowerCase()}.`);
-        setText(winner, winnerLine(card.mode, st));
+        setText(winner, winnerLine(card.mode, st, card.holeNumbers.length));
         cardWrap.replaceChildren(scorecardTable(card, ctx.settings.units, { highlight: false, lengths: false }));
         const stats = ctx.round.stats;
         statsWrap.replaceChildren(stats && stats.length === card.rows.length ? statsTable(card.mode, card, stats) : h('p', 'stats__none', 'No stats for this round.'));

@@ -18,8 +18,8 @@ import { SWING_LABEL, TEE_LABEL } from './format';
 import { deviceKind, glyphEl, glyphLabel, type GlyphKind } from './glyphs';
 import {
   DEVICE_IDS, LOBBY_KEY, NAME_MAX, SLOT_COUNT, activeSlot, adjustRow, applyPress, backTarget, canStart, claim, createLobby, deviceName,
-  displayNames, fullText, isFree, isShared, joinedSlots, leave, lobbyMemory, lobbyPlayers, lobbyStatus, openSlots, sanitizePrefs,
-  slotRows, syncDevices, unready, type LobbyEffect, type LobbyPress, type LobbySlot, type LobbyState, type SlotRow,
+  displayNames, fullText, isFree, isShared, joinedSlots, leave, lobbyMemory, lobbyPlayers, lobbyStatus, openSlots, optionNote,
+  sanitizePrefs, slotRows, syncDevices, unready, type LobbyEffect, type LobbyPress, type LobbySlot, type LobbyState, type SlotRow,
 } from './lobbyModel';
 import { screenShell } from './menus';
 import { Nav } from './nav';
@@ -102,6 +102,7 @@ interface SlotView {
   moreGlyph: HTMLElement;
   opts: HTMLElement;
   optRows: Map<SlotRow, OptRow>;
+  note: HTMLElement;
   nameInput: HTMLInputElement;
   readyBtn: HTMLElement;
   readyGlyph: HTMLElement;
@@ -248,12 +249,16 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
       opts.append(rowEl);
     }
 
+    // What the value under the cursor means; the options hide the attributes, so it has room.
+    const optNote = h('p', 'slot__note');
+    optNote.hidden = true;
+
     const readyGlyph = h('span', 'slot__readyglyph');
     const readyText = h('span', 'slot__readytext');
     const readyBtn = h('div', 'slot__ready', readyGlyph, readyText);
     readyBtn.dataset.act = 'ready';
     const hints = h('div', 'hints slot__hints');
-    const pick = h('div', 'slot__pick', card, gMeta, attrs, more, opts, h('div', 'slot__foot', readyBtn, hints));
+    const pick = h('div', 'slot__pick', card, gMeta, attrs, more, opts, optNote, h('div', 'slot__foot', readyBtn, hints));
 
     const slotEl = h('div', 'slot', h('div', 'slot__head', num, title, lit), device, free, dropped, pick);
     slotEl.dataset.slot = String(i);
@@ -276,7 +281,7 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
     return {
       el: slotEl, share, shareText, shareGlyphs, num, title, lit, device, deviceIcon, deviceText, free, freePrompt, freeGlyphs, dropped,
       droppedText, droppedSub, pick, card, img, mono, gName, gTag, gNick, gPos, gMeta, attrs, fills, nums, attrRows, more, moreText,
-      moreGlyph, opts, optRows, nameInput, readyBtn, readyGlyph, readyText, hints, shownGolfer: '', hintKey: '', wordsKey: '',
+      moreGlyph, opts, optRows, note: optNote, nameInput, readyBtn, readyGlyph, readyText, hints, shownGolfer: '', hintKey: '', wordsKey: '',
     };
   }
 
@@ -562,6 +567,9 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
     opt('difficulty', DIFFICULTIES[slot.difficulty].label);
     opt('tee', TEE_LABEL[slot.tee]);
     opt('name', name);
+    const about = driven && opened ? optionNote(slot, row) : '';
+    setText(v.note, about);
+    setShown(v.note, about !== '');
 
     setText(v.readyText, 'Ready');
     renderHints(v, slot, driven, row, names);

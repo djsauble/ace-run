@@ -31,6 +31,27 @@ export class AssetMissingError extends Error {
   }
 }
 
+/**
+ * Thrown when an asset is there but could not be had: the network failed (fetch's TypeError, a
+ * connection reset mid-download) or the bytes would not decode. Kept apart from a bug in our own
+ * code, which can also be a TypeError, so callers with a fallback catch only this.
+ */
+export class AssetLoadError extends Error {
+  constructor(readonly url: string, reason: string, options?: { cause?: unknown }) {
+    super(`Could not load ${url} (${reason})`, options);
+    this.name = 'AssetLoadError';
+  }
+}
+
+/** True for an asset that is missing or could not be fetched or decoded: what an optional asset's fallback covers. */
+export function isAssetUnavailable(err: unknown): err is AssetMissingError | AssetLoadError {
+  return err instanceof AssetMissingError || err instanceof AssetLoadError;
+}
+
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function assetUrl(path: string): string {
   if (/^(https?:|data:|blob:|\/)/.test(path)) return path;
   return `${import.meta.env.BASE_URL}assets/${path}`;
@@ -179,9 +200,17 @@ export class AssetLoader {
         const buf = await fetchBytes(url, report);
         const head = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(2, buf.byteLength)));
         if (head !== '#?') throw new AssetMissingError(url, 'not a Radiance HDR');
-        const loader = new HDRLoader().setDataType(FloatType);
-        const parsed = loader.parse(buf);
-        if (!parsed.width || !parsed.height || !(parsed.data instanceof Float32Array)) throw new Error(`Could not decode ${url}`);
+        let parsed: ReturnType<HDRLoader['parse']>;
+        try {
+          parsed = new HDRLoader().setDataType(FloatType).parse(buf);
+        } catch (err) {
+          // A truncated or damaged file: HDRLoader throws on bad headers and short scanlines.
+          throw new AssetLoadError(url, `could not decode: ${reasonOf(err)}`, { cause: err });
+        }
+        // A short file with flat scanlines parses without complaint into too few pixels.
+        if (!parsed.width || !parsed.height || !(parsed.data instanceof Float32Array) || parsed.data.length < parsed.width * parsed.height * 4) {
+          throw new AssetLoadError(url, 'could not decode: too short');
+        }
         return { url, width: parsed.width, height: parsed.height, data: parsed.data };
       });
       this.hdris.set(url, p);
@@ -286,6 +315,8 @@ export class AssetLoader {
       imageOrientation: 'flipY',
       colorSpaceConversion: 'none',
       premultiplyAlpha: 'none',
+    }).catch((err: unknown) => {
+      throw new AssetLoadError(url, `could not decode: ${reasonOf(err)}`, { cause: err });
     });
     if (this.disposed) {
       bitmap.close();
@@ -330,15 +361,18 @@ function disposeTexture(t: Texture): void {
   img?.close?.();
 }
 
-/** Fetch with byte progress. Treats a 404 or an HTML answer (the dev server's SPA fallback) as missing. */
+/**
+ * Fetch with byte progress. Treats a 404 or an HTML answer (the dev server's SPA fallback) as
+ * missing, and a network failure, before or during the body, as an AssetLoadError.
+ */
 async function fetchBytes(url: string, report: (part: number) => void): Promise<ArrayBuffer> {
-  const res = await fetch(url);
+  const res = await net(url, fetch(url));
   if (!res.ok) throw new AssetMissingError(url, `HTTP ${res.status}`);
   const type = res.headers.get('content-type') ?? '';
   if (type.includes('text/html')) throw new AssetMissingError(url, 'got HTML');
   const total = Number(res.headers.get('content-length') ?? 0);
   if (!res.body || !total) {
-    const buf = await res.arrayBuffer();
+    const buf = await net(url, res.arrayBuffer());
     report(1);
     return buf;
   }
@@ -346,13 +380,13 @@ async function fetchBytes(url: string, report: (part: number) => void): Promise<
   const out = new Uint8Array(total);
   let got = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await net(url, reader.read());
     if (done) break;
     if (got + value.length > out.length) {
       // Compressed transfer: the header counted encoded bytes. Fall back to growing.
       const bigger = new Uint8Array(Math.max(out.length * 2, got + value.length));
       bigger.set(out.subarray(0, got));
-      return finishGrowing(reader, bigger, got, value, report);
+      return finishGrowing(url, reader, bigger, got, value, report);
     }
     out.set(value, got);
     got += value.length;
@@ -362,7 +396,18 @@ async function fetchBytes(url: string, report: (part: number) => void): Promise<
   return out.buffer.slice(0, got) as ArrayBuffer;
 }
 
+/**
+ * Only the network steps are wrapped: fetch and body reads reject with a TypeError (or an
+ * AbortError), and a TypeError from anywhere else is a bug that should not pass for a lost download.
+ */
+function net<T>(url: string, step: Promise<T>): Promise<T> {
+  return step.catch((err: unknown) => {
+    throw new AssetLoadError(url, reasonOf(err), { cause: err });
+  });
+}
+
 async function finishGrowing(
+  url: string,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   buf: Uint8Array,
   got: number,
@@ -379,7 +424,7 @@ async function finishGrowing(
     }
     out.set(chunk, got);
     got += chunk.length;
-    const next = await reader.read();
+    const next = await net(url, reader.read());
     chunk = next.done ? undefined : next.value;
   }
   report(1);

@@ -55,6 +55,9 @@ This document is the source of truth for the build. `src/core/types.ts` holds th
 | `npm test` | `vitest run` |
 | `npm run shot -- --url "/?scene=x" --out shots/x.png` | Screenshot a page in headless Chrome |
 | `npm run assets` | Download CC0 assets listed in `assets/manifests/*.json` |
+| `npm run music` | Re-fetch the soundtrack from `assets/manifests/music.json`, check each license, and measure loudness |
+| `npm run portraits` | Render the roster golfers' menu portraits |
+| `npm run faces` | Bake each friend's photo face ahead of time |
 | `npm run validate` | Validate every course |
 | `npm run playtest -- ...` | Headless bot rounds; prints balance tables |
 | `npm run e2e` | Full-browser playthrough with screenshots |
@@ -183,7 +186,7 @@ startApp(root: HTMLElement): void
 - Never start a dev server that blocks your shell. Use the screenshot tool.
 - Never run git commands that change the repo (commit, checkout, reset, stash, clean). Never delete files you do not own.
 - Code comments say why, not what. Keep them short. No personal names in code or docs.
-- Downloads use a generic `User-Agent` and carry no personal details. Only CC0 assets. Record each one in `public/assets/CREDITS.md`.
+- Downloads use a generic `User-Agent` and carry no personal details. Assets are CC0 only, credited per owner in `public/assets/credits/`. The two runtime packages, three and @dgreenheck/ez-tree (whose leaf images the trees use), are MIT; their notices ship in `public/assets/credits/third-party-licenses.txt`.
 
 ## 4. Debug scenes and screenshots
 
@@ -507,6 +510,10 @@ To add one:
 1. Run `swift tools/golfer-face.swift --input <photo> --out-dir public/golfers/<id> --overlay shots/<id>-overlay.png`. It finds the face on this machine with Apple's Vision framework and writes `face.jpg`, `face.json` (landmarks and jaw contour), and `portrait.jpg`. Check the overlay. Use the override flags when a dot is off.
 2. Add a `GolferDef` to `FRIENDS`: appearance from the photo, `appearance.face` from `face.json`, and `portrait`.
 3. Set attributes that sum to 450, a bag of ten, and the handedness.
+4. Give them reactions: a block in `reactions`, with a signature move of their own.
+5. Run `npm run faces` to bake the photo face, add the new id to the tests that pin the friends list, and run `npm test`.
+
+`npx tsx tools/playtest.ts --golfer <id>` plays bot rounds as any golfer, friends included, to check a new set of attributes.
 
 The photo's colors are not trusted. `appearance.skinTone` is the truth, and the renderer tints the face to match. Photos of people stay on the machine: crops only, no uploads. Use first names, an empty nickname and hometown, and a bio that invents nothing.
 
@@ -540,8 +547,8 @@ The camera director blends between `CameraShot`s, stays above the ground and out
 - **Players.** The lobby. Nobody picks a device from a list, because a person holding a controller cannot see its number. A device joins by pressing (A or Space) and takes the next of four slots; that controller buzzes, and a slot lights while its device has anything held. Each slot answers only to its own device, and everyone picks at once: golfer (friends first), then swing mechanic, difficulty, tee, and a name if wanted. Confirm readies a slot; when every joined slot is ready, the next confirm starts the round. One device can add more players for pass-and-play. Modes set limits: practice one, match play two, skins two to four, stroke play one to four. The lobby remembers each slot's last picks but never joins anyone by itself.
 - **Loading.** A bar and a line of text.
 - **HUD.** Top left: hole, par, length; the player's name, score to par, throw number, and what the throw is for. Top right: wind arrow and speed; the mini map. Bottom left: the disc card with name, class, and flight numbers. Bottom center: lie, distance to the pin, elevation; the swing meter while swinging; the putt make chance. Bottom right: style, shot, hyzer, launch, and nose readouts, then control hints for the active device. During flight: distance, height, and speed. A standings strip for multiplayer.
-- **Hole card, callouts, hole summary, scorecard, pause, results.** Results show the final table, a winner line, and each player's stats.
-- **Settings.** Units, graphics quality, resolution scale, volumes, rumble, camera shake, flight trail, fast play.
+- **Hole card, callouts, hole summary, scorecard, pause, results.** Results show the final table, a winner line, and each player's stats. The hole summary and the scorecard opened from it close only on confirm or a click, never on Back. While pause, the scorecard, or the summary is up, the HUD's bottom panels hide. Outcome lines lead with the score name when a hole ends, and name the miss after a poor or shanked swing ("Late. Shanked."). The scorecard measures from the am tee when every player plays it, otherwise from the pro tee.
+- **Settings.** Units, graphics quality, resolution scale, adaptive resolution, volumes (master, effects, ambience, music), rumble, camera shake, flight trail, fast play, and the performance overlay (also F3, or `?perf=1`).
 - **Controls.** The binding table for keyboard and for gamepad.
 
 ## 15. Input
@@ -570,7 +577,7 @@ One action layer over keyboard, mouse, and up to four gamepads (standard mapping
 | Pause | Esc | Menu |
 | Menus | Arrows or WASD, Enter, Esc | D-pad or left stick, A, B |
 
-Dead zone 0.15. Rumble on chains, trunk hits, and a perfect swing when `settings.rumble` is on. Handle connect and disconnect at any time; if a player's pad drops, pause and say so.
+Dead zone 0.15. Rumble on chains, trunk hits, and a perfect swing when `settings.rumble` is on. Handle connect and disconnect at any time. If a player's pad drops during a turn, pause and say so. During loading, the hole summary, or the results, only say so. A turn whose pad is still gone names the missing controller, and the first confirm on any other connected device takes over that seat for the rest of the round.
 
 ## 16. Audio
 

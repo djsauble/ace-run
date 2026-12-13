@@ -35,7 +35,7 @@ import {
 } from 'three';
 import type { SunLight } from 'three/addons/lights/SunLight.js';
 import type { GameRenderer, GraphicsQuality, Settings, ThemeId, TimeOfDayId, Vec3 } from '../core/types';
-import { ADAPTIVE, ResolutionGovernor, type WindowStats } from './adaptive';
+import { ADAPTIVE, ProbePacer, ResolutionGovernor, type WindowStats } from './adaptive';
 import { AssetLoader } from './assets';
 import { EnvironmentController, installShaderPatches, MAX_CASCADES, type EnvironmentInfo } from './environment';
 import { PostChain, TONE_MAPPINGS, type ToneMapId } from './post';
@@ -400,18 +400,12 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
   };
   /*
    * Where there is no believable GPU timer, adaptive resolution measures the room with a timed
-   * probe: a few times a second, while below full scale and not held, a frame reads one pixel back
-   * from the canvas, which waits for that frame's work, and reports its render start to done. The
-   * frame loses its overlap of CPU and GPU; that only costs a refresh when there is no room, and
-   * then the probe reads as no room. A probe that runs past the budget (no room) stops probing for
-   * a while, doubling. One that waits for several frames while frames come quickly (queued ahead of
-   * the GPU, as headless Chrome does with the frame-rate limit off) stops it for a minute.
+   * probe: while below full scale and not held, a frame reads one pixel back from the canvas, which
+   * waits for that frame's work, and reports its render start to done. The frame loses its overlap
+   * of CPU and GPU, and on a busy GPU the main thread waits for every frame queued ahead of it, so
+   * ProbePacer (adaptive.ts) keeps probes rare and out of the flight.
    */
-  const PROBE_EVERY_MS = 333;
-  const PROBE_HOLD_MAX_MS = 4000;
-  const PROBE_QUEUED_HOLD_MS = 60000;
-  let probeAt = -Infinity;
-  let probeHoldMs = 0;
+  const pacer = new ProbePacer();
   const probePx = new Uint8Array(4);
   const probe = (t0: number, now: number, epoch: number) => {
     const gl = gl2();
@@ -421,14 +415,7 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prev);
     const ms = performance.now() - t0;
     governor.frameProbe(ms, epoch);
-    if (ms > 3 * ADAPTIVE.budgetMs && recentMedian() < 0.5 * ADAPTIVE.budgetMs) {
-      probeAt = now + PROBE_QUEUED_HOLD_MS - PROBE_EVERY_MS;
-    } else if (ms > ADAPTIVE.budgetMs) {
-      probeHoldMs = Math.min(PROBE_HOLD_MAX_MS, Math.max(1000, probeHoldMs * 2));
-      probeAt = now + probeHoldMs - PROBE_EVERY_MS;
-    } else {
-      probeHoldMs = 0;
-    }
+    pacer.probed(now, ms, recentMedian());
   };
   let gpuName: string | null = null;
   const gpuString = (): string => {
@@ -574,7 +561,10 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     const w = Math.max(1, canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, canvas.clientHeight || window.innerHeight);
     // A new canvas size (full screen, a resized window) is a new load: measure afresh.
-    if (w !== cssW || h !== cssH) governor.restart();
+    if (w !== cssW || h !== cssH) {
+      governor.restart();
+      pacer.reset();
+    }
     cssW = w;
     cssH = h;
     const ratio = effectivePixelRatio(window.devicePixelRatio, quality.id, resolutionScale);
@@ -617,7 +607,10 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
 
     setQuality(q: GraphicsQuality, scale: number) {
       // Called at every round start; the learned scale survives unless the settings it was learned under changed.
-      if (q !== quality.id || scale !== resolutionScale) governor.reset();
+      if (q !== quality.id || scale !== resolutionScale) {
+        governor.reset();
+        pacer.reset();
+      }
       quality = qualitySettings(q);
       resolutionScale = scale;
       applyShadowQuality();
@@ -688,8 +681,7 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
       post.render(exposure, env.whiteBalance(wb));
       endTimer();
       cpuMs = performance.now() - t0;
-      if (adaptive && pinnedScale === null && !halfRate && (!timerExt || timerDoubtS > 0) && governor.wantsProbe && now - probeAt >= PROBE_EVERY_MS) {
-        probeAt = now;
+      if (adaptive && pinnedScale === null && !halfRate && (!timerExt || timerDoubtS > 0) && governor.wantsProbe && pacer.due(now)) {
         probe(t0, now, epoch);
       }
     },
@@ -771,10 +763,12 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
       adaptive = on;
       if (on) post.warm(env.exposure());
       governor.reset();
+      pacer.reset();
       rescale();
     },
 
     holdResolution(on: boolean) {
+      pacer.setHold(on, frameTime());
       if (governor.setHold(on) !== null && adaptive) rescale();
     },
 

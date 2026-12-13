@@ -37,4 +37,16 @@ describe.skipIf(photoGolfers.length === 0)('baked photo faces', () => {
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([bake.photo.width, bake.photo.height]);
     });
   }
+
+  // The bake tool keys in Chrome and this test keys in Node, whose Math.log, sin, and cos can differ
+  // in the last bit; a key that saw that would leave a new friend red however often it was baked.
+  it('keys ignore a last-bit difference in any number', () => {
+    const def = photoGolfers[0];
+    const app = def.appearance;
+    const face = app.face!;
+    const bump = (v: number) => v * (1 + Number.EPSILON);
+    const nudged = { ...def, appearance: { ...app, heightM: bump(app.heightM), face: { ...face, mouth: [bump(face.mouth[0]), face.mouth[1]] as [number, number] } } };
+    expect(nudged.appearance.heightM).not.toBe(app.heightM);
+    expect(faceBakeKey(nudged, assetCounts())).toBe(faceBakeKey(def, assetCounts()));
+  });
 });

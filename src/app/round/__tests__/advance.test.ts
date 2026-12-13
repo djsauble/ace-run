@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { DeviceState, InputAction, SwingInput } from '../../../core/types';
-import { ACTIONS, KBM_BINDINGS, PAD, PAD_BINDINGS } from '../../../input';
+import type { DeviceState, InputAction, SwingContext, SwingInput } from '../../../core/types';
+import { DIFFICULTIES } from '../../../data';
+import { ACTIONS, KBM_BINDINGS, PAD, PAD_BINDINGS, createMeterSwingController } from '../../../input';
 import { TUNING } from '../../../tuning';
-import { SWING_GUARD_S, SwingGuard, heldNext, pressedNext, swingBusy } from '../advance';
+import { SWING_GUARD_S, SwingGuard, heldNext, pressedNext, swingBusy, voidSwingOnResume } from '../advance';
 import { HINTS } from '../voice';
 
 /** A device with one raw control down, read through the real bindings. */
@@ -133,5 +134,58 @@ describe('the turn-start swing guard', () => {
     expect(swingBusy({ ...idle, stickY: start + 0.1 }, true)).toBe(false);
     // The 3-click swing does not care where the stick rests.
     expect(swingBusy({ ...idle, stickY: -1 }, false)).toBe(false);
+  });
+});
+
+describe('resuming in the middle of an analog swing', () => {
+  const ctx: SwingContext = { difficulty: DIFFICULTIES.amateur, shot: 'drive', powerTarget: 0.8, forgiveness: 1 };
+
+  /** The stick held back for 0.4 s, as when the game paused. */
+  function pulledBack() {
+    const ctl = createMeterSwingController('analog');
+    ctl.start(ctx);
+    for (let i = 0; i < 24; i++) ctl.update(FRAME, { ...idle, stickY: -1 });
+    expect(ctl.state.phase).toBe('backswing');
+    return ctl;
+  }
+
+  /** Frames after the resume with the stick let go during the pause; the director's first step is 0. */
+  function playOn(ctl: ReturnType<typeof pulledBack>) {
+    ctl.update(0, idle);
+    for (let i = 0; i < 60 && ctl.state.phase !== 'done'; i++) ctl.update(FRAME, idle);
+  }
+
+  it('left alone, the stick at rest after the pause throws a weak shot nobody made', () => {
+    const ctl = pulledBack();
+    playOn(ctl);
+    expect(ctl.state.phase).toBe('done');
+    expect(ctl.state.result?.quality).toBe('poor');
+    expect(ctl.state.result?.tempo).toBe(-1);
+  });
+
+  it('is called off, so nothing throws, and a fresh pull and flick then throws', () => {
+    const ctl = pulledBack();
+    expect(voidSwingOnResume('analog', ctl.state.phase)).toBe(true);
+    ctl.cancel();
+    playOn(ctl);
+    expect(ctl.state.phase).toBe('cancelled');
+    expect(ctl.state.result).toBeNull();
+
+    // Back in aim the director arms the controller again; the player pulls and flicks for real.
+    ctl.start(ctx);
+    for (let i = 0; i < 24; i++) ctl.update(FRAME, { ...idle, stickY: -1 });
+    for (let i = 1; i <= 12 && ctl.state.phase !== 'done'; i++) ctl.update(FRAME, { ...idle, stickY: -1 + (2 * i) / 12 });
+    expect(ctl.state.phase).toBe('done');
+    expect(ctl.state.result?.quality).not.toBe('poor');
+    expect(ctl.state.result?.power).toBeGreaterThan(0.3);
+  });
+
+  it('is called off mid-flick too, but not before the pull or after the release', () => {
+    expect(voidSwingOnResume('analog', 'forward')).toBe(true);
+    for (const phase of ['ready', 'done', 'cancelled'] as const) expect(voidSwingOnResume('analog', phase)).toBe(false);
+  });
+
+  it('leaves the 3-click meter running: it waits on presses, not on the stick', () => {
+    for (const phase of ['ready', 'backswing', 'forward', 'done'] as const) expect(voidSwingOnResume('threeClick', phase)).toBe(false);
   });
 });

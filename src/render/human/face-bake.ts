@@ -77,6 +77,13 @@ function hash53(s: string): string {
 }
 
 /**
+ * Fractions to 1e-9 before hashing. shapeParams draws Gaussians through Math.log, sin, and cos,
+ * whose last bit can differ between Node's V8 and Chrome's, so unrounded, the unit test and the bake
+ * tool disagree on some golfers' keys and npm run faces never turns the test green for them.
+ */
+const settle = (_key: string, v: unknown): unknown => (typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 1e9) / 1e9 : v);
+
+/**
  * What a bake must match: the face definition (its photo by file name, not by the site's base
  * path), the skin tone, and the rest of what the fit and the warp read.
  */
@@ -92,7 +99,7 @@ export function faceBakeKey(def: GolferDef, asset: HumanAsset): string {
     // The head the fit starts from, and what the warp paints around.
     app.heightM, shapeParams(app, def.id), app.eyewear.style === 'glasses', app.facialHair.style,
     asset.counts.body, asset.targets.size,
-  ]));
+  ], settle));
 }
 
 async function fetchBake(url: string): Promise<FaceBake | null> {

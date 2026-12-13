@@ -8,7 +8,7 @@
 import { angleDiff, dirToHeading, headingToDir } from '../../core/math';
 import type { CameraShot, HoleWorld, Vec3 } from '../../core/types';
 import { CAM } from '../../render/camera/config';
-import { clearHoldHeading, holdCost } from './holdView';
+import { THIRD_DEG, clearHoldHeading, holdCost } from './holdView';
 
 /** Seconds of game time; bots divide by the round's time scale. */
 export const REACTION_PACE = {
@@ -28,12 +28,30 @@ const SIDES_DEG = [38, 50, 26, 64];
 const dir = { x: 0, y: 0, z: 0 };
 
 /**
+ * A low sun ahead of the camera leaves the golfer a silhouette against the sky. Only a sun within
+ * about 45° of straight ahead counts, and it counts less the higher it stands (its ground component):
+ * with light from further round, the key still wraps onto their front. At most about 0.3, under the
+ * basket in front and a tree in the way (1 each), so it only settles which clean side to take.
+ * Without the dead band, any weight that turned a backlit left-hander round also moved right-handers
+ * off their side when the sun was merely to one side of them.
+ */
+const SUN = { weight: 1, freeCos: Math.cos(45 * DEG) };
+
+function sunCost(h: number, sun: Vec3 | null | undefined): number {
+  if (!sun) return 0;
+  headingToDir(h, dir);
+  const ground = Math.hypot(sun.x, sun.z);
+  return SUN.weight * Math.max(0, dir.x * sun.x + dir.z * sun.z - SUN.freeCos * ground);
+}
+
+/**
  * A hold on a golfer standing at `feet` (ground point), facing `facing` (heading), `heightM` tall.
- * `throwSide` is 1 for a right-hander, -1 for a left-hander. Writes into `out` and returns it.
+ * `throwSide` is 1 for a right-hander, -1 for a left-hander. `sun` is the unit vector toward the sun
+ * (GameRenderer.sunDirection), or null to ignore the light. Writes into `out` and returns it.
  */
 export function reactionHold(
   world: HoleWorld | null, feet: Vec3, facing: number, heightM: number, throwSide: 1 | -1, basket: Vec3,
-  out: Extract<CameraShot, { kind: 'hold' }>,
+  out: Extract<CameraShot, { kind: 'hold' }>, sun: Vec3 | null = null,
 ): Extract<CameraShot, { kind: 'hold' }> {
   // Head to toe with raised arms (about 1.35 heights) fits the hold's vertical field with a margin.
   const half = (CAM.hold.fov * DEG) / 2;
@@ -55,6 +73,7 @@ export function reactionHold(
       let cost = i * 0.05 + (s === throwSide ? 0 : 0.12);
       cost += basketCost(feet, aim, h, out.distance, basket, half);
       if (world) cost += holdCost(world, aim, h, out.distance, out.height);
+      cost += sunCost(h, sun);
       if (cost < bestCost - 1e-9) {
         bestCost = cost;
         best = h;
@@ -112,9 +131,6 @@ function frame(x: number, y: number, z: number, h: number, facing: number, dista
   out.z = z + rz * off;
   return out;
 }
-
-/** How far off center the golfer stands in the reaction shot (deg): about a third of the way to the frame's edge. */
-const THIRD_DEG = 12;
 
 /**
  * 1 when the basket stands in front of the golfer from this camera, a little when it is merely in

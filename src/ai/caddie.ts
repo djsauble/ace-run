@@ -267,7 +267,8 @@ function chooseTargets(s: Search, reach: number): Target[] {
     let reason: LayupReason;
     const short = troubleAhead(ctx, c.p);
     if (short) reason = short;
-    else if (basketReach) reason = trouble === 'water' ? 'water' : trouble === 'ob' ? 'ob' : basketBlock >= t.canopyClear ? 'trees' : null;
+    // The water that made the basket risky may lie short of this spot, carried on the way there.
+    else if (basketReach) reason = trouble === 'water' && wetBetween(w, c.p, B) ? 'water' : trouble === 'ob' ? 'ob' : basketBlock >= t.canopyClear ? 'trees' : null;
     else reason = isCorner(w, info, c.along) ? 'corner' : 'reach';
     const kind: TargetKind = c.along < pi.along + 15 && !onShort ? 'punch' : 'layup';
     out.push({ point: { ...c.p }, kind, reason: kind === 'punch' ? 'trees' : reason });
@@ -290,6 +291,17 @@ function troubleAhead(ctx: CaddieContext, p: Vec3): 'water' | 'ob' | null {
     }
   }
   return found;
+}
+
+/** Water anywhere on the ground between `p` and `q`. Steps of 2 m so a narrow creek still shows. */
+function wetBetween(w: HoleWorld, p: Vec3, q: Vec3): boolean {
+  const D = dist2D(p.x, p.z, q.x, q.z);
+  for (let d = 2; d < D; d += 2) {
+    const x = p.x + ((q.x - p.x) * d) / D;
+    const z = p.z + ((q.z - p.z) * d) / D;
+    if (w.obAt(x, z) === 1 && w.waterLevelAt(x, z) > -Infinity) return true;
+  }
+  return false;
 }
 
 /** Water or OB near the basket or across the line to it. */

@@ -52,7 +52,7 @@ import { SunLightShadow } from 'three/addons/lights/SunLightShadow.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import type { ThemeId, TimeOfDayId, Vec3 } from '../core/types';
-import { AssetMissingError, type AssetLoader } from './assets';
+import { AssetLoadError, AssetMissingError, isAssetUnavailable, type AssetLoader } from './assets';
 
 /* ───────────────────────────── Presets ───────────────────────────── */
 
@@ -990,6 +990,27 @@ interface Built {
 
 const _tmp = new Vector3();
 
+/**
+ * The sky HDRI is optional: the Sky shader stands in when the file is missing, when the network
+ * fails on it, or when it will not decode, so a dropped connection on a multi-MB file does not stop
+ * the round. Any other error is a bug and is thrown.
+ */
+export async function optionalSky<T>(id: string, load: () => Promise<T>): Promise<T | null> {
+  try {
+    return await load();
+  } catch (err) {
+    if (err instanceof AssetMissingError) {
+      console.warn(`Sky "${id}" is missing (${err.url}). Using the Sky shader. Run npm run assets.`);
+      return null;
+    }
+    if (err instanceof AssetLoadError) {
+      console.warn(`Sky "${id}" did not load: ${err.message}. Using the Sky shader.`);
+      return null;
+    }
+    throw err;
+  }
+}
+
 export class EnvironmentController {
   readonly sun: SunLight;
   readonly shadow: CascadedSunShadow;
@@ -1040,15 +1061,7 @@ export class EnvironmentController {
     const token = ++this.token;
     const preset = ENVIRONMENTS[theme]?.[time] ?? ENVIRONMENTS.links.midday;
     const def = SKIES[preset.sky];
-    let built: Built | null = null;
-    if (!opts.forceFallback) {
-      try {
-        built = await this.buildFromHdri(def, preset);
-      } catch (err) {
-        if (!(err instanceof AssetMissingError)) throw err;
-        console.warn(`Sky "${def.id}" is missing (${err.url}). Using the Sky shader. Run npm run assets.`);
-      }
-    }
+    let built = opts.forceFallback ? null : await optionalSky(def.id, () => this.buildFromHdri(def, preset));
     if (token !== this.token) {
       if (built && built.detail && built.detail !== this.current?.detail) this.releaseDetail(built);
       return;
@@ -1164,9 +1177,9 @@ export class EnvironmentController {
   private async buildFromHdri(def: SkyDef, preset: EnvPreset): Promise<Built> {
     const [hdri, detail] = await Promise.all([
       this.assets.hdri(def.hdr),
-      this.assets.texture(def.jpg, { color: true, wrap: ['repeat', 'clamp'], anisotropy: 4 }).catch((err) => {
+      this.assets.texture(def.jpg, { color: true, wrap: ['repeat', 'clamp'], anisotropy: 4 }).catch((err: unknown) => {
         // The sky still works without the detail layer.
-        if (err instanceof AssetMissingError) return null;
+        if (isAssetUnavailable(err)) return null;
         throw err;
       }),
     ]);

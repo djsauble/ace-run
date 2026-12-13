@@ -7,7 +7,7 @@
  * --holes <spec>             1-18, 1-9, 10-18, or a list like 2,5,7-9 (default all)
  * --difficulty <id|all>      rookie, amateur, pro, tour (default amateur)
  * --persona <id|all>         novice, casual, skilled, expert (default casual)
- * --golfer <id|all>          a roster golfer, or all eight (default bo)
+ * --golfer <id|all>          any golfer, friends included, or all eight roster golfers (default bo)
  * --mechanic <m>             threeClick, analog, or both (default threeClick)
  * --wind <preset|default>    calm, breezy, windy, gusty, or the course's own (default)
  * --rounds N                 rounds per cell (default 20)
@@ -32,7 +32,7 @@ import { hashSeed } from '../src/core/rng';
 import type { BotPersona, DifficultyId, RoundConfig, SwingMechanic, WindPresetId } from '../src/core/types';
 import { COURSES, courseById } from '../src/courses';
 import { DIFFICULTIES } from '../src/data/difficulty';
-import { ROSTER } from '../src/data/golfers';
+import { GOLFERS, ROSTER } from '../src/data/golfers';
 import { TUNING } from '../src/tuning';
 
 // Above main(): main runs at module load, so a later const would still be in its dead zone.
@@ -222,7 +222,8 @@ function cellsFor(a: Args): CellSpec[] {
   const courses = pick(a.course, COURSES.map((c) => c.id), 'course');
   const diffs = pick<DifficultyId>(a.difficulty, ['rookie', 'amateur', 'pro', 'tour'], 'difficulty');
   const personas = pick<BotPersona['id']>(a.persona, ['novice', 'casual', 'skilled', 'expert'], 'persona');
-  const golfers = pick(a.golfer, ROSTER.map((g) => g.id), 'golfer');
+  // 'all' stays the eight the §19 golfer targets compare; friends are tuned one at a time by id.
+  const golfers = a.golfer === 'all' ? ROSTER.map((g) => g.id) : pick(a.golfer, GOLFERS.map((g) => g.id), 'golfer');
   const mechs: SwingMechanic[] = a.mechanic === 'both' ? ['threeClick', 'analog'] : pick<SwingMechanic>(a.mechanic, ['threeClick', 'analog'], 'mechanic');
   const winds = pick<WindPresetId | 'default'>(a.wind, ['default', 'calm', 'breezy', 'windy', 'gusty'], 'wind');
   const out: CellSpec[] = [];

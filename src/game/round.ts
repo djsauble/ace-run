@@ -3,10 +3,11 @@ import { clamp, degToRad, dist2D, wrapAngle } from '../core/math';
 import { createRng, hashSeed } from '../core/rng';
 import type {
   Callout, CourseDef, GolferDef, HoleDef, HoleWorld, LieInfo, PlayerRoundState, RoundConfig, RoundEngine, RoundPhase,
-  RoundState, Scorecard, ShotSetup, Standing, SwingResult, ThrowOutcome, ThrowResult, TurnInfo, Vec3, WindField,
+  RoundState, Scorecard, ShotSetup, Standing, SwingResult, TeeId, ThrowOutcome, ThrowResult, TurnInfo, Vec3, WindField,
   WindPresetId, WindState,
 } from '../core/types';
 import { buildHoleWorld } from '../course';
+import { DEFAULT_AM_TEE_AT } from '../course/world';
 import { COURSES } from '../courses';
 import { GOLFERS } from '../data/golfers';
 import { WIND_PRESETS } from '../data/wind';
@@ -81,6 +82,11 @@ class Round implements RoundEngine {
   private readonly dayWind: WindState;
   private holeWind: WindState;
   private readonly exactLengths = new Map<number, number>();
+  /**
+   * The tee the scorecard measures from. With everyone on the am tee the pro length would disagree with
+   * the HUD, which shows each player's own tee; a mixed group keeps the pro length as the common yardstick.
+   */
+  private readonly cardTee: TeeId;
   private track: HoleTrack[] = [];
   private undo: Undo | null = null;
 
@@ -104,6 +110,7 @@ class Round implements RoundEngine {
     });
     this.dayWind = deps.rollWind(config.wind, hashSeed(config.seed, 'wind'));
     this.holeWind = this.dayWind;
+    this.cardTee = config.players.every((p) => p.tee === 'am') ? 'am' : 'pro';
 
     const n = config.holes.length;
     this.st = {
@@ -136,7 +143,7 @@ class Round implements RoundEngine {
     if (!this.curWorld) {
       const n = this.config.holes[this.st.holeIndex];
       this.curWorld = this.deps.buildHoleWorld(this.course, n);
-      this.exactLengths.set(n, this.curWorld.lengthM.pro);
+      this.exactLengths.set(n, this.curWorld.lengthM[this.cardTee]);
     }
     return this.curWorld;
   }
@@ -398,7 +405,7 @@ class Round implements RoundEngine {
       mode: this.config.mode,
       holeNumbers: this.config.holes.slice(),
       pars,
-      lengths: this.holeDefs.map((d) => this.exactLengths.get(d.number) ?? polylineLength(d)),
+      lengths: this.holeDefs.map((d) => this.exactLengths.get(d.number) ?? pathLength(d, this.cardTee)),
       rows: this.st.players.map((p, i) => {
         const t = this.totals(p);
         return {
@@ -574,10 +581,12 @@ function uniqueMin(values: number[]): number {
 }
 
 /** Tee-to-basket length along the authored path, until the real world has been built. */
-function polylineLength(d: HoleDef): number {
+function pathLength(d: HoleDef, tee: TeeId): number {
   let len = 0;
   for (let i = 1; i < d.path.length; i++) {
     len += Math.hypot(d.path[i].x - d.path[i - 1].x, d.path[i].z - d.path[i - 1].z);
   }
-  return len;
+  if (tee === 'pro') return len;
+  // The same placement the world builder uses, so the number barely moves when the hole is built.
+  return len * (1 - clamp(d.amTeeAt ?? DEFAULT_AM_TEE_AT, 0, 0.5));
 }

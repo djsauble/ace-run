@@ -11,14 +11,14 @@ The leaf cards of eight tree species come from the `@dgreenheck/ez-tree` npm pac
 | alder, cottonwood | `aspen_color.png` |
 | shrub | `ash_color.png` |
 
-The images are not copied into `public/assets`. The game reads them from the installed package at runtime, through the package's own module, when a hole with these species loads. It then recolors each one for its species. The MIT copyright notice is in the package's `LICENSE` file and must ship with any build that includes the package.
+The images are not copied into `public/assets`. The game reads them from the installed package at runtime, through the package's own module, when a hole with these species loads. It then recolors each one for its species. The MIT copyright notice is in the package's `LICENSE` file and must ship with any build that includes the package. It ships in `third-party-licenses.txt`, beside this file, with the notice for three.js.
 
 The leaf cards for cedar, juniper, and sage, and the fern fronds, are painted in code (`src/render/props/foliage.ts`) and use no image.
 
 ## Poly Haven textures (CC0)
 
 Every asset in this table is CC0 (public domain) from Poly Haven. No attribution is required; we credit the source anyway.
-The table is written by tools/fetch-assets.mjs from assets/manifests/render-props.json. That tool rewrites this whole file, so running it for render-props drops the section above. Restore that section afterward.
+The table came from tools/fetch-assets.mjs and assets/manifests/render-props.json. The tool only rewrites a credits file that carries its stamp, and this one, edited by hand, does not, so it is left alone. Update the table by hand when the manifest changes.
 
 | Asset | Source | License | Files |
 | --- | --- | --- | --- |

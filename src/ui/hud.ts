@@ -266,7 +266,7 @@ export function createHud(input: InputManager): Hud {
   el.classList.add('golfer-left');
 
   // The meter follows its box. Layout is read on resize and once when the meter is shown, never per frame.
-  let geom: MeterGeom = meterGeom(520, 88);
+  let geom: MeterGeom = meterGeom(520, 92);
   const meterIn: MeterFrame = { locked: null, scale: null, perfect: 0, good: 0, target: null };
   let meterDrawn: MeterFrame | null = null;
   const fillMover = new Mover(meterFill, (v) => `scaleX(${Math.max(0, Math.min(1, v / TRACK_MAX))})`);

@@ -44,6 +44,46 @@ describe('reaction shot', () => {
     expect(Math.abs(off)).toBeLessThan((16 * Math.PI) / 180);
   });
 
+  describe('the sun', () => {
+    // Facing -Z: the camera stands at -Z and looks back toward +Z. A sun low over +Z backlights any front shot.
+    const sunToward = (heading: number, elevDeg: number) => {
+      const d = headingToDir(heading);
+      const c = Math.cos((elevDeg * Math.PI) / 180);
+      return { x: d.x * c, y: Math.sin((elevDeg * Math.PI) / 180), z: d.z * c };
+    };
+    const feet = { x: 0, y: 0, z: 0 };
+    const far = { x: 0, y: 0, z: 40 };
+
+    it('turns a backlit left-hander round to the lit side', () => {
+      // Saltgrass 2 at midday, as measured: the sun 48° up, ahead of the left-hander's own camera.
+      const leftOwn = Math.PI - (38 * Math.PI) / 180;
+      const sun = sunToward(leftOwn - 0.2, 48);
+      const plain = camAt(reactionHold(null, feet, 0, 1.88, -1, far, shot()));
+      const lit = camAt(reactionHold(null, feet, 0, 1.88, -1, far, shot(), sun));
+      expect(plain.x).toBeLessThan(0);
+      expect(lit.x).toBeGreaterThan(0);
+    });
+
+    it('leaves the pick alone when the sun is off to one side or behind the camera', () => {
+      for (const side of [1, -1] as const) {
+        const plain = reactionHold(null, feet, 0, 1.8, side, far, shot()).heading;
+        // 49° off the right-hander's look (as on Saltgrass 2), and straight behind the camera.
+        for (const sun of [sunToward(Math.PI + (side * 38 - side * 49) * (Math.PI / 180), 48), sunToward(0, 20)]) {
+          expect(reactionHold(null, feet, 0, 1.8, side, far, shot(), sun).heading).toBeCloseTo(plain, 9);
+        }
+      }
+    });
+
+    it('never puts the basket in front of the golfer to get out of the sun', () => {
+      // A tap-in with the basket a metre ahead and a low sun straight ahead of every front shot.
+      const r = reactionHold(null, feet, 0, 1.8, 1, { x: 0, y: 0, z: -1 }, shot(), sunToward(Math.PI, 5));
+      const c = camAt(r);
+      const toGolfer = Math.atan2(-c.x, c.z);
+      const toBasket = Math.atan2(0 - c.x, -(-1 - c.z));
+      expect(Math.abs(toGolfer - toBasket)).toBeGreaterThan((12 * Math.PI) / 180);
+    });
+  });
+
   it('turns wider rather than put the basket in front of the golfer', () => {
     // A tap-in: the basket a metre ahead.
     const r = reactionHold(null, { x: 0, y: 0, z: 0 }, 0, 1.8, 1, { x: 0, y: 0, z: -1 }, shot());

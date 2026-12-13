@@ -7,7 +7,7 @@ import { saveJSON, loadJSON } from '../core/storage';
 import type { CourseDef, GameMode } from '../core/types';
 import type { HintSpec, Screen, UiCtx } from './ctx';
 import { fitCanvas, h, setText } from './dom';
-import { MODE_LABEL, TIME_LABEL, WIND_LABEL, dist } from './format';
+import { MODE_LABEL, TIME_LABEL, WIND_LABEL, dist, gimmeLabel } from './format';
 import { playersText } from './lobbyModel';
 import { screenShell } from './menus';
 import { drawCourseCardMap } from './minimap';
@@ -123,7 +123,7 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
   });
   const gimmeRow = choice(nav, {
     label: 'Gimme',
-    value: () => (s.gimmeM === 0 ? 'Off' : gimmeText(s.gimmeM, ctx.settings.units)),
+    value: () => gimmeLabel(s.gimmeM, ctx.settings.units),
     note: () => (s.gimmeM === 0 ? 'Every putt counts.' : 'Putts this close are given.'),
     adjust: (d) => change(() => (s.gimmeM = GIMMES[Math.min(GIMMES.length - 1, Math.max(0, GIMMES.indexOf(s.gimmeM) + d))])),
   });
@@ -220,8 +220,4 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
     },
     state: () => s,
   };
-}
-
-function gimmeText(m: number, units: 'ft' | 'm'): string {
-  return units === 'ft' ? `${Math.round(m * 3.28084)} ft` : `${m} m`;
 }

@@ -187,10 +187,11 @@ function fakeGamepad() {
 
 /**
  * Four standard-mapping pads behind window.__pads. Every rumble is logged with its pad, so a test
- * can tell which controller buzzed.
+ * can tell which controller buzzed. drop(i) and restore(i) unplug and replug pad i.
  */
 function fakeGamepads() {
   const rumbles = [];
+  const gone = [false, false, false, false];
   const pads = [0, 1, 2, 3].map((i) => ({
     id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)',
     index: i,
@@ -207,9 +208,15 @@ function fakeGamepads() {
     },
     hapticActuators: [],
   }));
-  Object.defineProperty(Navigator.prototype, 'getGamepads', { configurable: true, value: () => pads });
+  Object.defineProperty(Navigator.prototype, 'getGamepads', { configurable: true, value: () => pads.map((p, i) => (gone[i] ? null : p)) });
   window.__pads = {
     rumbles,
+    drop(i) {
+      gone[i] = true;
+    },
+    restore(i) {
+      gone[i] = false;
+    },
     button(p, b, down) {
       pads[p].buttons[b] = { pressed: down, touched: down, value: down ? 1 : 0 };
       pads[p].timestamp = performance.now();
@@ -254,6 +261,13 @@ function makeHelpers(page, name, base, shots, fake, navs) {
         console.error(`e2e ${name}: page reloaded during load; retry ${attempt + 1}.`);
       }
     }
+  }
+
+  /** Open a page without waiting for it to be ready, to act while a round is still loading. */
+  async function goto(path, timeout = 120000) {
+    navs.expected++;
+    const res = await page.goto(base + path, { waitUntil: 'load', timeout });
+    if (res && !res.ok()) throw new Error(`${base + path} answered HTTP ${res.status()}`);
   }
 
   async function shot(step) {
@@ -364,7 +378,7 @@ function makeHelpers(page, name, base, shots, fake, navs) {
     }
   }
 
-  return { sleep, snap, load, shot, waitStage, resume, screen, focused, focusText, waitScreen, tap, threeClick, stageLog, pageError, lobbyKeyboard };
+  return { sleep, snap, load, goto, shot, waitStage, resume, screen, focused, focusText, waitScreen, tap, threeClick, stageLog, pageError, lobbyKeyboard };
 }
 
 /**
@@ -815,6 +829,81 @@ const SCENARIOS = {
     c.ok(chip2 === 'Controller 1', 'the chip follows the turn to pad0', chip2);
   },
 
+  /**
+   * The only player's pad drops while the round loads, and again while the hole summary is up. A drop
+   * there is said, not paused on: the pause menu's Resume could not bring either screen back, and the
+   * round would freeze (loading) or never reach hole 2 (summary).
+   */
+  async 'pad-drop'({ h, c, page }) {
+    const A = 0;
+    const B = 1;
+    const MENU = 9;
+    const press = async (b) => {
+      await page.evaluate((b) => window.__pads.button(0, b, true), b);
+      await h.sleep(70);
+      await page.evaluate((b) => window.__pads.button(0, b, false), b);
+      await h.sleep(50);
+    };
+    const state = async () => ({ ...(await h.snap()), screen: await h.screen() });
+    const callouts = () => page.evaluate(() => [...document.querySelectorAll('.callouts .callout__text')].map((n) => n.textContent));
+
+    await h.goto('/?quick=1&device=pad0&course=saltgrass-links&holes=1-2&startDistanceM=2&gimme=5&seed=3');
+    // The seats exist once the renderer is up; the hole is still building behind the bar.
+    await page.waitForFunction(() => (window.__game?.director?.seats?.length ?? 0) > 0 && window.__game.snapshot().stage === 'loading', null, { timeout: 120000, polling: 'raf' });
+    await page.evaluate(() => window.__pads.drop(0));
+    await h.sleep(300);
+    let s = await state();
+    c.ok(!s.paused && s.screen === 'loading', 'a drop while loading leaves the loading screen up and the round unpaused', { paused: s.paused, screen: s.screen, stage: s.stage });
+    s = await h.waitStage(['intro', 'aim'], { timeout: 180000, holdMs: 300 });
+    s = await state();
+    c.ok(!s.paused && s.screen === 'none', 'the round starts live after loading', { paused: s.paused, screen: s.screen, stage: s.stage });
+    await h.tap('Escape');
+    await h.waitScreen('pause');
+    c.ok((await h.snap()).paused, 'Esc pauses as usual');
+    await h.tap('Escape');
+    await h.waitScreen('none');
+    await page.evaluate(() => window.__pads.restore(0));
+    await h.sleep(300);
+    await press(MENU);
+    await h.waitScreen('pause');
+    c.ok((await h.snap()).paused, 'the pad\'s Menu pauses as usual once it is back');
+    await h.tap('Escape');
+    await h.waitScreen('none');
+    await h.shot('1-live');
+
+    // Hole 1 from 2 m: a putt with A, A, A, and Next with B, until the summary is up.
+    for (let n = 0; n < 6 && (await h.snap()).stage !== 'holeSummary'; n++) {
+      s = await h.waitStage(['intro', 'aim', 'outcome', 'holeSummary'], { timeout: 60000, holdMs: 500 });
+      if (s.stage === 'intro' || s.stage === 'outcome') {
+        await press(B);
+        continue;
+      }
+      if (s.stage !== 'aim') continue;
+      const power = await page.evaluate(() => window.__game.director.debug.aim().powerTarget);
+      await press(A);
+      await page.waitForFunction((p) => (window.__game.snapshot()?.swing?.power ?? 0) >= p, Math.min(0.95, power), { timeout: 8000, polling: 'raf' });
+      await press(A);
+      await page.waitForFunction(() => { const sw = window.__game.snapshot()?.swing; return !sw || sw.phase !== 'forward' || (typeof sw.marker === 'number' && sw.marker >= -0.35); }, null, { timeout: 8000, polling: 'raf' });
+      await press(A);
+      await h.waitStage('outcome', { timeout: 60000, holdMs: 400 });
+    }
+    await h.waitScreen('holeSummary', 30000);
+    await h.sleep(400);
+    await page.evaluate(() => window.__pads.drop(0));
+    await h.sleep(400);
+    s = await state();
+    const said = await callouts();
+    c.ok(s.stage === 'holeSummary' && s.screen === 'holeSummary' && !s.paused, 'a drop on the hole summary leaves the summary up', { stage: s.stage, screen: s.screen, paused: s.paused });
+    c.ok(said.includes('Controller 1 dropped.'), 'and says which controller dropped', said);
+    await h.shot('2-summary-drop');
+    await page.evaluate(() => window.__pads.restore(0));
+    await h.sleep(300);
+    await h.focusText(/^Continue/, 'ArrowRight');
+    await h.tap('Enter');
+    s = await h.waitStage(['intro', 'aim'], { timeout: 60000, holdMs: 200 });
+    c.ok(s.holeIndex === 1 && !s.paused, 'Continue starts hole 2', { holeIndex: s.holeIndex, stage: s.stage, paused: s.paused });
+  },
+
   /** Menus to a running round and back to the menu, twice, without leaking a loop or listeners. */
   async 'round-trip'({ h, c }) {
     await h.load('/');
@@ -896,7 +985,7 @@ async function runOnce(browser, base, name, fn, fake) {
   const context = await browser.newContext({ viewport: VIEWPORT });
   await context.addInitScript(instrument);
   if (name === 'gamepad-analog') await context.addInitScript(fakeGamepad);
-  if (name === 'lobby') await context.addInitScript(fakeGamepads);
+  if (name === 'lobby' || name === 'pad-drop') await context.addInitScript(fakeGamepads);
   const page = await context.newPage();
   const shots = [];
   const c = new Check();

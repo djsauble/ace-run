@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { HoleWorld, MandoGate, RoundConfig } from '../../core/types';
+import type { HoleWorld, MandoGate, RoundConfig, TeeId } from '../../core/types';
+import { DEFAULT_AM_TEE_AT } from '../../course/world';
 import { createRoundWith } from '../round';
 import {
   DAY_WIND, PUTT, SETUP, SWING, fakeThrow, holeIt, playHole, player, roundConfig, short, testCourse, testDeps, throwTo,
@@ -200,6 +201,56 @@ describe('order of play', () => {
     expect(end.rows[0].total).toBe(9);
     expect(end.rows[0].toPar).toBe(1);
     expect(end.rows[0].thru).toBe(2);
+  });
+});
+
+describe('scorecard lengths', () => {
+  // Straight holes of 100, 200, 300 and 200 m. Built worlds put the am tee 20 m up the path; unbuilt
+  // holes place it from amTeeAt: 0.25 on hole 2, the default on hole 3, and 0.9 (clamped to 0.5) on hole 4.
+  function teeRound(tees: TeeId[]) {
+    const course = testCourse([3, 4, 5, 4]);
+    course.holes[1].amTeeAt = 0.25;
+    course.holes[3].amTeeAt = 0.9;
+    const deps = testDeps(course, { patch: (w) => ({ ...w, lengthM: { pro: w.lengthM.pro, am: w.lengthM.pro - 20 } }) });
+    const engine = createRoundWith(roundConfig(course, { players: tees.map((tee, i) => player(i, { tee })) }), deps);
+    return engine;
+  }
+  function playOn(engine: ReturnType<typeof teeRound>, n: number): void {
+    const strokes = engine.state.players.map(() => 3);
+    for (let k = 0; k < n; k++) {
+      playHole(engine, strokes);
+      engine.advance();
+    }
+  }
+
+  it('measures from the am tee when everyone plays it, matching the HUD', () => {
+    const engine = teeRound(['am', 'am']);
+    const card = engine.scorecard().lengths;
+    expect(card[0]).toBe(engine.world().lengthM.am);
+    expect(card[0]).toBe(80);
+    expect(card[1]).toBeCloseTo(150, 9);
+    expect(card[2]).toBeCloseTo(300 * (1 - DEFAULT_AM_TEE_AT), 9);
+    expect(card[3]).toBeCloseTo(100, 9);
+    // Once a hole is built its own am length replaces the estimate.
+    playOn(engine, 1);
+    expect(engine.state.holeIndex).toBe(1);
+    expect(engine.scorecard().lengths[1]).toBe(engine.world().lengthM.am);
+    expect(engine.scorecard().lengths.slice(0, 2)).toEqual([80, 180]);
+  });
+
+  it('measures from the pro tee when everyone plays it', () => {
+    const engine = teeRound(['pro', 'pro']);
+    expect(engine.scorecard().lengths).toEqual([100, 200, 300, 200]);
+    playOn(engine, 1);
+    expect(engine.scorecard().lengths).toEqual([100, 200, 300, 200]);
+  });
+
+  it('keeps the pro length when the tees are mixed', () => {
+    const engine = teeRound(['am', 'pro', 'am']);
+    expect(engine.scorecard().lengths).toEqual([100, 200, 300, 200]);
+    playOn(engine, 2);
+    expect(engine.state.holeIndex).toBe(2);
+    expect(engine.scorecard().lengths).toEqual([100, 200, 300, 200]);
   });
 });
 

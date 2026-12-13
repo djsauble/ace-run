@@ -9,6 +9,7 @@
  */
 import { PLAYER_COLORS } from '../core/constants';
 import type { DeviceId, DifficultyId, GameMode, GolferDef, PlayerConfig, SwingMechanic, TeeId } from '../core/types';
+import { DIFFICULTIES } from '../data/difficulty';
 import { DIFFS, SWINGS, TEES, cycle, golferOrder } from './setupModel';
 
 export const SLOT_COUNT = 4;
@@ -102,6 +103,22 @@ const KBM_ROWS: readonly SlotRow[] = ['golfer', 'swing', 'difficulty', 'tee', 'n
 
 export function slotRows(slot: LobbySlot): readonly SlotRow[] {
   return slot.device === 'kbm' ? KBM_ROWS : PAD_ROWS;
+}
+
+/**
+ * What the value under the cursor means, shown under the open options: the labels alone ("Tour",
+ * "Analog", "Am tee") tell a first-timer nothing, and Tour leaves every disc and shape to the
+ * player. Empty for rows that need no note.
+ */
+export function optionNote(slot: LobbySlot, row: SlotRow): string {
+  if (row === 'swing') {
+    if (slot.swing === 'threeClick') return 'Press to start, press to set power, press on the line.';
+    // The keyboard's analog swing is the mouse's drag (DESIGN §15).
+    return slot.device === 'kbm' ? 'Drag the mouse down, then flick it up.' : 'Pull the right stick back, then flick it up.';
+  }
+  if (row === 'difficulty') return DIFFICULTIES[slot.difficulty].blurb;
+  if (row === 'tee') return slot.tee === 'pro' ? 'Full length.' : 'Shorter holes, from a tee up the fairway.';
+  return '';
 }
 
 /* ───────────── Memory ───────────── */

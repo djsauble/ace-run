@@ -354,6 +354,15 @@
   font-size: 18px;
 }
 
+/* What the value under the cursor means. It wraps rather than cut a sentence off in a narrow slot. */
+.slot__note {
+  padding: 0 4px;
+  font-size: 16px;
+  font-style: italic;
+  line-height: 1.3;
+  color: var(--paper-dim);
+}
+
 /* Each player's own cursor: the house focus ring, one per slot. */
 .slot .is-cursor {
   outline: var(--focus) solid var(--lime);
@@ -547,6 +556,11 @@
   .slot__attrs .attr__track {
     height: 11px;
   }
+
+  /* The open options carry a note under them; tighter rows keep a keyboard slot's hints inside it. */
+  .slot__opt {
+    min-height: 34px;
+  }
 }
 
 @media (max-height: 680px) {
@@ -579,7 +593,7 @@
   }
 
   .slot__opt {
-    min-height: 34px;
+    min-height: 30px;
   }
 
   .slot__ready {

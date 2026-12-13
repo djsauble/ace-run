@@ -1,6 +1,6 @@
 /** What the round says and plays: outcome lines, reactions, announcements, and control hints. */
 import { formatDistance } from '../../core/units';
-import type { Callout, CharacterClip, InputAction, SfxId, SwingMechanic, ThrowOutcome } from '../../core/types';
+import type { Callout, CharacterClip, InputAction, SfxId, SwingMechanic, SwingResult, ThrowOutcome } from '../../core/types';
 import { reliefOf, type ReliefObstacle } from '../../game';
 import { CALLOUT_TEXT } from '../../ui';
 
@@ -12,20 +12,36 @@ export interface OutcomeBeat {
   reaction: CharacterClip | null;
 }
 
-const MAX_HOLED_LINES = 2;
 const EPIC: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'throwIn']);
 const GOOD: ReadonlySet<Callout> = new Set(['birdie', 'parked', 'longPutt', 'bigDrive']);
 const BAD: ReadonlySet<Callout> = new Set(['ob', 'water', 'mando', 'spitOut', 'doubleBogey', 'worse']);
+/** The hole's result. The engine puts a gimme's after the throw's own callouts, so it is looked up, not taken first. */
+const SCORE: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'birdie', 'par', 'bogey', 'doubleBogey', 'worse']);
 
-export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm'): OutcomeBeat {
+/**
+ * `swing` is the swing that threw it, when known: a poor or shanked one that did not end the hole
+ * leads with what went wrong, since the meter's grade is gone a moment after the release.
+ */
+export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm', swing?: SwingResult | null): OutcomeBeat {
   // Callouts outlive the beat and stack over the next turn, so say little: the headline, then
-  // the distances while the hole goes on, or a second line when it ends.
+  // the distances while the hole goes on; or the result, how it was given, and one more line when it ends.
   const lines: OutcomeBeat['lines'] = [];
-  const named = o.holed || o.pickedUp ? MAX_HOLED_LINES : 1;
-  for (const c of o.callouts) {
-    if (lines.length >= named) break;
-    const t = CALLOUT_TEXT[c];
+  const say = (c: Callout | undefined): void => {
+    const t = c ? CALLOUT_TEXT[c] : undefined;
     if (t) lines.push({ text: t.text, tone: t.tone });
+  };
+  if (o.holed || o.pickedUp) {
+    const result = o.callouts.includes('ace') ? 'ace' : o.callouts.find((c) => SCORE.has(c)) ?? (o.pickedUp ? 'pickup' : undefined);
+    say(result);
+    if (o.gimme) say('gimme');
+    else if (o.pickedUp && result !== 'pickup') say('pickup');
+    say(o.callouts.find((c) => !SCORE.has(c) && c !== 'gimme' && c !== 'pickup'));
+  } else {
+    const miss = swing ? missLine(swing) : null;
+    if (miss) lines.push({ text: miss, tone: 'bad' });
+    const head = o.callouts.find((c) => CALLOUT_TEXT[c]);
+    // A bad swing that still found the fairway is no good news; the miss says what happened.
+    if (head && !(miss && CALLOUT_TEXT[head].tone === 'good')) say(head);
   }
   const relief = reliefOf(o);
   if (relief) lines.push({ text: RELIEF_TEXT[relief.obstacle], tone: 'neutral' });
@@ -58,6 +74,23 @@ export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm'): OutcomeBeat {
     reaction = 'shrug';
   }
   return { lines, sfx, reaction };
+}
+
+/**
+ * What went wrong with a poor or shanked swing, or null for a fair one. The 3-click release was
+ * early or late (positive timing is late); the analog flick was rushed, lazy, or pushed off its line,
+ * whichever missed by more.
+ */
+export function missLine(s: SwingResult): string | null {
+  if (s.quality !== 'poor' && s.quality !== 'shank') return null;
+  let why: string;
+  if (s.mechanic === 'analog') {
+    if (Math.abs(s.path) > Math.abs(s.tempo)) why = 'Off line.';
+    else why = s.tempo > 0 ? 'Rushed.' : 'Lazy.';
+  } else {
+    why = s.timing > 0 ? 'Late.' : 'Early.';
+  }
+  return s.quality === 'shank' ? `${why} Shanked.` : why;
 }
 
 /** Free relief from an obstacle, said once: where it lay, and that the drop costs nothing. */

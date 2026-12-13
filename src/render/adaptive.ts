@@ -27,6 +27,7 @@
  * - Every raise is a probe judged on the next window. One that holds lets the next follow at once;
  *   one that fails goes back, and the next waits twice as long, so a machine on the edge does not
  *   see-saw, until a measure shows the frame has got much cheaper (another job let go of the GPU).
+ * - A timed probe stalls the main thread, so ProbePacer keeps probes rare and out of the flight.
  *
  * Pure logic on frame intervals and GPU times, so it can be tested without a GPU.
  */
@@ -485,6 +486,86 @@ export class ResolutionGovernor {
       work,
       probe,
     };
+  }
+}
+
+/**
+ * A timed probe (the renderer reads a pixel back) blocks the main thread until the frame's GPU work
+ * is done. With the GPU to itself that is about one frame. On a GPU shared with other work, frames
+ * queue and a probe waits 30-125 ms, a hitch anyone sees. So:
+ * - None for a while after a hold ends. The hold ends half a second into the flight, and the flight
+ *   is what everyone is watching.
+ * - A probe over budget says there is no room now, and one probe later rarely says more. Each
+ *   over-budget probe doubles the wait, up to a minute. Only a run of in-budget probes, or new
+ *   conditions (a resize, a new tier: reset()), start the backoff over. A scale change does not: a
+ *   busy GPU changes scale several times a minute, and a step down means the frame was over budget.
+ */
+export const PROBE = {
+  /** Least time between two probes. */
+  everyMs: 333,
+  /**
+   * No probe for this long after a hold ends. In bot rounds most flights take 5-11 s; the longest
+   * seen took 15 s, and at 12 s its tail still drew probes. A longer flight (a long roll) can still
+   * draw one in its tail, where the backoff keeps it rare.
+   */
+  quietAfterHoldMs: 16000,
+  /** The wait after the first over-budget probe, doubled by each one after, up to the max. */
+  backoffMs: 1000,
+  backoffMaxMs: 60000,
+  /** In-budget probes in a row that start the backoff over. One alone can fall between bursts of other work. */
+  resetAfter: 3,
+  /**
+   * A probe that waits for several frames while frames come quickly measures a queue of frames run
+   * ahead of the GPU (headless Chrome with the frame-rate limit off), not the frame: none for this long.
+   */
+  queuedHoldMs: 60000,
+};
+
+export class ProbePacer {
+  private lastAt = -Infinity;
+  private quietUntil = -Infinity;
+  private backoffUntil = -Infinity;
+  private backoffMs = 0;
+  private inBudget = 0;
+  private held = false;
+
+  /** The wait the next over-budget probe will double from (0 when in budget). */
+  get backoff(): number {
+    return this.backoffMs;
+  }
+
+  /** New conditions (a resize, a new tier or setting): probe afresh. */
+  reset(): void {
+    this.backoffUntil = -Infinity;
+    this.backoffMs = 0;
+    this.inBudget = 0;
+  }
+
+  /** The governor's hold changed (or not) at `now`. The end of a hold starts the quiet. */
+  setHold(on: boolean, now: number): void {
+    if (this.held && !on) this.quietUntil = Math.max(this.quietUntil, now + PROBE.quietAfterHoldMs);
+    this.held = on;
+  }
+
+  /** True when a probe may run at `now`, as far as pacing goes. The governor's wantsProbe must agree too. */
+  due(now: number): boolean {
+    return !this.held && now - this.lastAt >= PROBE.everyMs && now >= this.quietUntil && now >= this.backoffUntil;
+  }
+
+  /** A probe ran at `now` and took `ms`; `recentMs` is the median of recent frame intervals. */
+  probed(now: number, ms: number, recentMs: number): void {
+    this.lastAt = now;
+    const B = ADAPTIVE.budgetMs;
+    if (ms > 3 * B && recentMs < 0.5 * B) {
+      this.inBudget = 0;
+      this.backoffUntil = Math.max(this.backoffUntil, now + PROBE.queuedHoldMs);
+    } else if (ms > B) {
+      this.inBudget = 0;
+      this.backoffMs = Math.min(PROBE.backoffMaxMs, Math.max(PROBE.backoffMs, this.backoffMs * 2));
+      this.backoffUntil = now + this.backoffMs;
+    } else if (++this.inBudget >= PROBE.resetAfter) {
+      this.backoffMs = 0;
+    }
   }
 }
 

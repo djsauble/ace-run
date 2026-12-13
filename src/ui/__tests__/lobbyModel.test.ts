@@ -3,11 +3,12 @@ import { PLAYER_COLORS } from '../../core/constants';
 import { COURSES } from '../../courses';
 import { GOLFERS } from '../../data';
 import type { DeviceId, GameMode } from '../../core/types';
+import { DIFFICULTIES } from '../../data/difficulty';
 import {
   activeSlot, applyPress, backTarget, canStart, claim, createLobby, defaultPrefs, deviceName, displayNames, isShared, joinedSlots, lobbyMemory,
-  lobbyPlayers, lobbyStatus, openSlots, playersText, sanitizePrefs, slotRows, syncDevices, type LobbyPress, type LobbyState,
+  lobbyPlayers, lobbyStatus, openSlots, optionNote, playersText, sanitizePrefs, slotRows, syncDevices, type LobbyPress, type LobbyState,
 } from '../lobbyModel';
-import { defaultSetup, golferOrder, toRoundConfig, validateRoundConfig } from '../setupModel';
+import { DIFFS, SWINGS, TEES, defaultSetup, golferOrder, toRoundConfig, validateRoundConfig } from '../setupModel';
 
 const ORDER = golferOrder(GOLFERS).map((g) => g.id);
 
@@ -483,5 +484,38 @@ describe('device names', () => {
     expect(deviceName('kbm')).toBe('Keyboard');
     expect(deviceName('pad0')).toBe('Controller 1');
     expect(deviceName('pad3')).toBe('Controller 4');
+  });
+});
+
+describe('lobby: option notes', () => {
+  it('explains every swing, difficulty, and tee value, in the device’s own terms', () => {
+    const s = lobby();
+    press(s, 'kbm', 'join');
+    press(s, 'pad0', 'join');
+    for (const slot of [s.slots[0], s.slots[1]]) {
+      const seen = new Set<string>();
+      for (const swing of SWINGS) {
+        slot.swing = swing;
+        seen.add(optionNote(slot, 'swing'));
+      }
+      for (const d of DIFFS) {
+        slot.difficulty = d;
+        expect(optionNote(slot, 'difficulty')).toBe(DIFFICULTIES[d].blurb);
+        seen.add(optionNote(slot, 'difficulty'));
+      }
+      for (const t of TEES) {
+        slot.tee = t;
+        seen.add(optionNote(slot, 'tee'));
+      }
+      // Every value has its own note, and none is blank.
+      expect(seen.size).toBe(SWINGS.length + DIFFS.length + TEES.length);
+      expect([...seen].every((n) => n.length > 0 && n.endsWith('.'))).toBe(true);
+      expect(optionNote(slot, 'golfer')).toBe('');
+      expect(optionNote(slot, 'name')).toBe('');
+    }
+    s.slots[0].swing = 'analog';
+    s.slots[1].swing = 'analog';
+    expect(optionNote(s.slots[0], 'swing')).toContain('mouse');
+    expect(optionNote(s.slots[1], 'swing')).toContain('stick');
   });
 });

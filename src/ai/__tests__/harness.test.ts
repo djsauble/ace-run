@@ -48,14 +48,18 @@ describe('simulateRound', () => {
   it('stops a hole that will not end at the throw cap', () => {
     const c = { ...config('cedar-hollow', [11]), maxOverPar: 0, gimmeM: 0 };
     const awful: BotPersona = { id: 'novice', label: 'Awful', timingSdMs: 400, powerSd: 0.6, pathSd: 1, tempoSd: 1, aimSlipChance: 1, aimSlipDeg: 70 };
-    const r = simulateRoundWith(c, [awful], 3);
-    const p = r.players[0];
-    expect(p.throws.length).toBeLessThanOrEqual(THROW_CAP);
-    if (p.capped.length) {
-      expect(p.capped).toEqual([11]);
-      expect(p.scores[0]).toBe(THROW_CAP + 1);
+    // Two days, so a capped hole with OB strokes on it is likely in the mix (seed 2 has them today).
+    for (const seed of [2, 3]) {
+      const p = simulateRoundWith(c, [awful], seed).players[0];
+      expect(p.throws.length).toBeLessThanOrEqual(THROW_CAP);
+      expect(p.scores[0]).toBeGreaterThan(0);
+      if (p.capped.length) {
+        expect(p.capped).toEqual([11]);
+        // The cap holes it out on the next turn; strokes already added for OB, water, or a mando stand.
+        const penalties = p.throws.reduce((a, t) => a + t.penalty, 0);
+        expect(p.scores[0]).toBe(THROW_CAP + 1 + penalties);
+      }
     }
-    expect(r.players[0].scores[0]).toBeGreaterThan(0);
   }, 120_000);
 
   it('lets the caddie read the steady wind only, as the live game does', () => {

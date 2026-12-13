@@ -128,6 +128,36 @@ describe('caddie', () => {
     expect(b.note).toBe(a.note);
   });
 
+  it('does not say to lay up short of water the layup carries (Cedar Hollow 8 and 16)', () => {
+    const cedar = COURSES.find((c) => c.id === 'cedar-hollow')!;
+    // Where water first shows on the ground from a toward b (m), or null.
+    const wetAt = (w: HoleWorld, a: { x: number; z: number }, b: { x: number; z: number }) => {
+      const D = dist2D(a.x, a.z, b.x, b.z);
+      for (let d = 1; d < D; d += 1) {
+        const x = a.x + ((b.x - a.x) * d) / D;
+        const z = a.z + ((b.z - a.z) * d) / D;
+        if (w.obAt(x, z) === 1 && w.waterLevelAt(x, z) > -Infinity) return d;
+      }
+      return null;
+    };
+    let carried = 0;
+    for (const n of [8, 16]) {
+      const world = buildHoleWorld(cedar, n);
+      const p = planShot(ctxFor(world));
+      const tee = world.tees.pro;
+      const rest = p.prediction.rest;
+      const over = wetAt(world, tee, rest) !== null;
+      const ahead = wetAt(world, rest, world.basket) !== null;
+      if (over && !ahead) {
+        carried++;
+        expect(p.note, `hole ${n}`).not.toMatch(/short of the water/);
+      }
+      if (/short of the water/.test(p.note)) expect(ahead, `hole ${n}: ${p.note}`).toBe(true);
+    }
+    // Both tees fly over their creek or pond today; at least one must, or this test checks nothing.
+    expect(carried).toBeGreaterThan(0);
+  });
+
   it('prefers a slower disc at fuller power for an approach', () => {
     const world = makeTestWorld({ basket: { x: 0, z: -55 } });
     const s = suggestShot(ctxFor(world, 0, 0, false));

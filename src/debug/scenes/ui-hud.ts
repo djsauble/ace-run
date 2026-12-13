@@ -4,6 +4,7 @@
  * Extras: &callouts=1 stacks callouts, &card=1 shows the hole card, &live=1 runs a looping swing,
  * &label=0 drops the player chip's device line, &side=right puts the golfer on the right (the meter
  * then takes the left corner), and &perf=1 shows the performance overlay, as in the game.
+ * &target=0.85 moves the caddie tick and &power=0.8 the needle (&lock=1 the lock notch when forward).
  * window.__hud.mutationsOnRepeat() feeds the same model again and counts DOM mutations (should be 0).
  */
 import type { DebugScene, DeviceId, HudViewModel, SwingState } from '../../core/types';
@@ -29,6 +30,16 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   if (params.get('side') === 'right') setHudGolferSide(ui, 'right');
   const vm = mockHud(phase, players, device, putt, swingStage);
   vm.player.deviceLabel = params.get('label') === '0' ? '' : deviceName(device);
+  // &target puts the caddie tick anywhere, and &power the needle, to check the two never collide.
+  const target = params.get('target');
+  if (target !== null) vm.powerTarget = Number(target);
+  const needle = params.get('power');
+  if (needle !== null && vm.swing) {
+    const p = Number(needle);
+    vm.swing = vm.swing.phase === 'forward'
+      ? { ...vm.swing, power: p, lockedPower: Number(params.get('lock') ?? 1), marker: null }
+      : { ...vm.swing, phase: 'backswing', power: p, lockedPower: null, marker: null, result: null };
+  }
   ui.hud.update(vm);
 
   const world = makeTestWorld({

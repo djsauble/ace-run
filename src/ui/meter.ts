@@ -89,11 +89,34 @@ export interface MeterGeom {
   fillH: number;
 }
 
+/**
+ * Room above the track: the caddie label's lane on top, then the lane the needle head runs in.
+ * The gauge's CSS height (ui.css, .hud-meter__gauge) is this plus the track and the labels below.
+ */
+const TRACK_TOP = 34;
+/** How far the needle's box rises above the track; its pointer is the top 14 px of that. */
+const NEEDLE_RISE = 18;
+
 export function meterGeom(w: number, h: number): MeterGeom {
   const padX = 14;
-  const top = 30;
+  const top = TRACK_TOP;
   const th = Math.max(26, h - top - 26);
   return { w, h, padX, tw: w - padX * 2, top, th, fillH: Math.round(th * 0.62) };
+}
+
+/** Top of the needle's pointer, keyline included, in the meter's coordinates. */
+export function needleHeadTop(g: MeterGeom): number {
+  return g.top - NEEDLE_RISE + 1;
+}
+
+/**
+ * Where the caddie label's baseline starts: centered over its tick, in a lane of its own above the
+ * needle head's. The needle crosses the tick on most drives and on its way to any target, so a
+ * label beside the tick, at the head's height, was drawn over ("Ca▼die").
+ */
+export function caddieLabelAt(g: MeterGeom, tickX: number, width: number): { x: number; y: number } {
+  const x = Math.max(2, Math.min(g.w - 2 - width, tickX - width / 2));
+  return { x, y: needleHeadTop(g) - 3 };
 }
 
 /** Under the fill: the track, the overswing hatch, the timing zones, and the ticks. */
@@ -191,10 +214,8 @@ export function drawMeterOver(ctx: CanvasRenderingContext2D, g: MeterGeom, m: Me
     ctx.stroke();
     ctx.setLineDash([]);
     const label = 'Caddie';
-    const lw = ctx.measureText(label).width;
-    // Right of the tick, or left of it when the tick is near the end, never over it.
-    const lx = cx + 12 + lw <= w - 2 ? cx + 12 : Math.max(2, cx - 12 - lw);
-    ctx.fillText(label, lx, top - 6);
+    const at = caddieLabelAt(g, cx, ctx.measureText(label).width);
+    ctx.fillText(label, at.x, at.y);
   }
 
   ctx.fillStyle = COLORS.paper;
@@ -218,6 +239,6 @@ export function needleSvg(g: MeterGeom): { svg: string; left: number; top: numbe
     `<rect x="8" y="14" width="4" height="${bar}" fill="${COLORS.paper}"/>` +
     `<path d="M2 2 L18 2 L10 14 Z" fill="${COLORS.paper}" stroke="${COLORS.ink}" stroke-width="2"/>` +
     '</svg>';
-  return { svg, left: -10, top: g.top - 18, width: 20, height };
+  return { svg, left: -10, top: g.top - NEEDLE_RISE, width: 20, height };
 }
 
