@@ -55,7 +55,9 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
     return pts[best];
   };
 
-  const nPhi = 56, nDome = 14, nCurt = 14;
+  // Dense enough that the face opening, cut across this grid, follows its curve rather than the
+  // triangles: at 56 x 14 its top over a beanie came out as a peak and a kinked, jagged line.
+  const nPhi = 96, nDome = 26, nCurt = 14;
   const rows = nDome + nCurt;
   const out = emptySurf(K);
   const headB = ctx.head.index;
@@ -138,7 +140,8 @@ export function buildHoodUp(ctx: PartContext, b: ClothBody, shell: Surf, neckLoo
   for (let v = 0; v < n; v++) {
     const x = out.pos[v * 3], y = out.pos[v * 3 + 1], z = out.pos[v * 3 + 2];
     let w = wNeck + (wFace - wNeck) * smooth(b.neck[1], yChin + 0.03 * s, y);
-    if (y > eye[1]) w *= Math.sqrt(Math.max(0, 1 - ((y - eye[1]) / (yTop - eye[1])) ** 2));
+    // A drawn hood's edge runs nearly level across the brow and rounds into the sides, not to a point.
+    if (y > eye[1]) w *= Math.pow(Math.max(0, 1 - Math.abs((y - eye[1]) / (yTop - eye[1])) ** 3.5), 1 / 3.5);
     keep[v] = Math.max(Math.abs(x) - w, z - zOpen);
   }
   const cut = clip(out, keep);

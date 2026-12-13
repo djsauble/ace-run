@@ -24,7 +24,47 @@ export interface TimedSwingInput extends SwingInput {
   pressAtMs?: number;
   /** When this input was sampled, on the performance.now() clock (ms): the end of its update. */
   atMs?: number;
+  /**
+   * The mouse drag since the last update, one entry per pointer event with its own time on the
+   * performance.now() clock (ms), in the same axes as dragX and dragY, which they sum to. A flick is
+   * then timed by its events, not spread over whatever frame delivered them. Needs `atMs`.
+   */
+  drags?: readonly DragSample[];
+  /**
+   * The swing stick since the last update, oldest first: each reading at the moment its data
+   * describes on the performance.now() clock (ms), in the same axes as stickX and stickY. A pad
+   * sampled between frames then places each reading at its own time, however late the frame that
+   * delivers it. Needs `atMs`.
+   */
+  sticks?: readonly StickSample[];
 }
+
+/** One reading of the swing stick. */
+export interface StickSample {
+  atMs: number;
+  x: number;
+  y: number;
+  /**
+   * The same reading before the dead zone, if the device knows it. Inside the dead zone x and y
+   * read 0 wherever the stick is; these still say where it was, which places a crossing that falls
+   * in a gap between readings.
+   */
+  rx?: number;
+  ry?: number;
+}
+
+/** One pointer event's share of a mouse drag. */
+export interface DragSample {
+  atMs: number;
+  dx: number;
+  dy: number;
+}
+
+/**
+ * A pointer that sits still sends no events, so the first one after a rest moved over one report
+ * interval, not the whole rest. Mice report every 1 to 8 ms and trackpads about every 16.
+ */
+const DRAG_EVENT_SPAN_S = 1 / 60;
 
 /**
  * SwingState plus the scale the meter draws it at. SwingState's contract has no field for it, so it
@@ -93,6 +133,24 @@ const T = () => TUNING.swing;
 /** A stick reading this far out is against the rim. */
 const RIM = 0.98;
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+
+/** The raw y at which a stick at raw x = `rx` reads y = Y after the radial dead zone. */
+function rawLine(Y: number, rx: number): number {
+  const dz = Math.min(0.9, Math.max(0, T().deadZone));
+  const game = (ry: number) => {
+    const m = Math.hypot(rx, ry);
+    return m <= dz ? 0 : (ry * Math.min(1, (m - dz) / (1 - dz))) / m;
+  };
+  // Monotonic in ry on each side of the center, so a bisection on Y's side finds it.
+  let lo = Y < 0 ? -1 : 0;
+  let hi = Y < 0 ? 0 : 1;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (game(mid) < Y) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
 
 /** sweetSpot × forgiveness, kept away from zero. */
 export function windowScale(ctx: SwingContext): number {
@@ -432,6 +490,16 @@ class AnalogController implements MeterSwingController {
   private driftX = 0;
   /** The flick finished inside the lock frame; wait one frame to learn its speed. */
   private pendingFinish = false;
+  /** Clock time up to which the mouse's motion has been accounted for. */
+  private dragT = 0;
+  /** Clock time of the last stick reading placed: the stick is known up to here. */
+  private stickT = 0;
+  /** The stick lines in the units stickSegment is fed: game units, or the pad's own. */
+  private readonly lines = { start: 0, lock: 0, finish: 0, rim: RIM };
+  private prevRx = 0;
+  /** The last reading carried its raw values. The swing starts with the stick at rest, which is known. */
+  private prevKnown = true;
+  private prevRy = 0;
 
   start(ctx: SwingContext): void {
     this.ctx = ctx;
@@ -446,6 +514,11 @@ class AnalogController implements MeterSwingController {
     this.mx = this.my = this.yLow = this.yLock = 0;
     this.postTravel = this.postTime = this.driftX = 0;
     this.pendingFinish = false;
+    this.dragT = 0;
+    this.stickT = 0;
+    this.prevRx = this.prevRy = 0;
+    this.prevKnown = true;
+    this.gameLines();
     this.powerTL = powerKeys(ctx);
     this.markerTL = [];
     this.markerFor = NaN;
@@ -475,14 +548,27 @@ class AnalogController implements MeterSwingController {
     const t1 = t0 + step;
     this.clock = t1;
 
-    const x1 = clamp(input.stickX, -1, 1);
-    const y1 = clamp(input.stickY, -1, 1);
-    if (this.mode !== 'mouse') this.stickFrame(t0, this.prevX, this.prevY, t1, x1, y1);
-    this.prevX = x1;
-    this.prevY = y1;
+    const { sticks, atMs } = input as TimedSwingInput;
+    if (sticks && typeof atMs === 'number' && atMs > 0) {
+      this.stickEvents(t1, atMs, sticks);
+    } else {
+      const x1 = clamp(input.stickX, -1, 1);
+      const y1 = clamp(input.stickY, -1, 1);
+      if (this.mode !== 'mouse') this.stickFrame(this.stickT, this.prevX, this.prevY, t1, x1, y1);
+      this.prevX = x1;
+      this.prevY = y1;
+      this.prevKnown = false;
+      this.stickT = t1;
+    }
 
     if (this.mode !== 'stick' && this.live()) {
-      this.mouseFrame(t0, t1, input.held, input.dragX, input.dragY);
+      const { drags } = input as TimedSwingInput;
+      if (drags && typeof atMs === 'number' && atMs > 0) {
+        this.mouseEvents(t1, atMs, input.held, drags);
+      } else {
+        this.mouseFrame(t0, t1, input.held, input.dragX, input.dragY);
+        this.dragT = t1;
+      }
     }
 
     if (s.phase === 'backswing') {
@@ -527,6 +613,77 @@ class AnalogController implements MeterSwingController {
     s.phase = 'forward';
   }
 
+  /**
+   * Stick, by reading: each reading is placed at its own time and joined to the one before by a
+   * straight segment, so a frame that arrives late changes nothing. `t1` is the clock at `atMs`.
+   * The stick is known only up to the last reading, so the rest of the update stays open for
+   * readings that arrive late; only the clock's own limits apply to it now.
+   *
+   * Readings are joined in the pad's own units, before the dead zone. A hand moves the stick through
+   * the dead zone at its own speed, so across a gap between readings (a stall) it is a straight line
+   * there, where the dead zone's flat would bend it in game units. The lines are moved to match.
+   */
+  private stickEvents(t1: number, atMs: number, sticks: readonly StickSample[]): void {
+    for (const k of sticks) {
+      const x = clamp(k.x, -1, 1);
+      const y = clamp(k.y, -1, 1);
+      const known = typeof k.rx === 'number' && typeof k.ry === 'number' && Number.isFinite(k.rx) && Number.isFinite(k.ry);
+      const rx = known ? clamp(k.rx!, -1, 1) : x;
+      const ry = known ? clamp(k.ry!, -1, 1) : y;
+      // Without the raw reading at both ends, a reading inside the dead zone says nothing about where
+      // the stick was: join them in game units, as frames are.
+      const raw = known && this.prevKnown;
+      if (this.mode !== 'mouse' && this.live()) {
+        const at = Math.min(t1, t1 - (atMs - k.atMs) / 1000);
+        if (raw) this.rawLines(0.5 * (this.prevRx + rx));
+        else this.gameLines();
+        const y0 = raw ? this.prevRy : this.prevY;
+        const y1 = raw ? ry : y;
+        if (at > this.stickT) {
+          this.stickFrame(this.stickT, this.prevX, y0, at, x, y1);
+          this.stickT = at;
+        } else {
+          // Dated at or before what is already placed: it moved there at once.
+          this.stickSegment(this.stickT, this.prevX, y0, this.stickT, x, y1);
+        }
+      }
+      this.prevX = x;
+      this.prevY = y;
+      this.prevRx = rx;
+      this.prevRy = ry;
+      this.prevKnown = known;
+    }
+    this.gameLines();
+    if (this.mode === 'mouse' || !this.live()) return;
+    const s = this.state;
+    if (s.phase === 'backswing' && this.expired(t1)) this.cancel();
+    else if (s.phase === 'forward' && (t1 - this.tLock) * 1000 > T().tempoTimeoutMs) {
+      // Held where it was last read since then.
+      const dur = t1 - this.tLock;
+      this.weak(clamp((this.sumX + this.prevX * Math.max(0, t1 - this.stickT)) / dur / T().pathScale, -1, 1));
+    }
+  }
+
+  /** The start, lock, and finish lines and the rim, in game units. */
+  private gameLines(): void {
+    const t = T();
+    const L = this.lines;
+    L.start = t.analogStartY;
+    L.lock = t.analogLockY;
+    L.finish = t.analogFinishY;
+    L.rim = RIM;
+  }
+
+  /** The same lines in the pad's own units, for a stick at raw x = `rx`. */
+  private rawLines(rx: number): void {
+    const t = T();
+    const L = this.lines;
+    L.start = rawLine(t.analogStartY, rx);
+    L.lock = rawLine(t.analogLockY, rx);
+    L.finish = rawLine(t.analogFinishY, rx);
+    L.rim = rawLine(RIM, rx);
+  }
+
   /*
    * Stick: one straight segment per frame between the last sample and this one. A stick that
    * hits the rim inside a frame bends that line, so crossings next to the rim use the push
@@ -539,7 +696,7 @@ class AnalogController implements MeterSwingController {
     if (lr && this.state.phase === 'forward') {
       this.lockRefine = null;
       const v = Math.max(vel, lr.vLin);
-      const yl = T().analogLockY;
+      const yl = this.lines.lock;
       const tl = clamp(lr.t1 - (lr.y1 - yl) / v, lr.t0, lr.t1);
       if (!this.expired(tl)) {
         const xl = lr.x0 + ((tl - lr.t0) / Math.max(1e-9, lr.t1 - lr.t0)) * (lr.x1 - lr.x0);
@@ -552,26 +709,28 @@ class AnalogController implements MeterSwingController {
     this.lastVel = vel;
   }
 
+  /** One straight stretch of stick. y is in the units of `lines`; x is always in game units. */
   private stickSegment(t0: number, x0: number, y0: number, t1: number, x1: number, y1: number): void {
     const t = T();
+    const L = this.lines;
     const s = this.state;
     if (s.phase === 'ready') {
-      if (y0 >= t.analogStartY && y1 < t.analogStartY) {
-        const f = (t.analogStartY - y0) / (y1 - y0);
+      if (y0 >= L.start && y1 < L.start) {
+        const f = (L.start - y0) / (y1 - y0);
         const tc = t0 + f * (t1 - t0);
         this.begin('stick', tc);
-        this.stickSegment(tc, x0 + f * (x1 - x0), t.analogStartY, t1, x1, y1);
+        this.stickSegment(tc, x0 + f * (x1 - x0), L.start, t1, x1, y1);
       }
       return;
     }
     if (s.phase === 'backswing') {
-      if (y0 < t.analogLockY && y1 >= t.analogLockY) {
-        const f = (t.analogLockY - y0) / (y1 - y0);
+      if (y0 < L.lock && y1 >= L.lock) {
+        const f = (L.lock - y0) / (y1 - y0);
         const tc = t0 + f * (t1 - t0);
         if (!this.expired(tc)) {
           this.lock(tc);
-          if (y0 <= -RIM) this.lockRefine = { t0, t1, y1, x0, x1, vLin: (y1 - y0) / Math.max(1e-9, t1 - t0) };
-          this.stickSegment(tc, x0 + f * (x1 - x0), t.analogLockY, t1, x1, y1);
+          if (y0 <= -L.rim) this.lockRefine = { t0, t1, y1, x0, x1, vLin: (y1 - y0) / Math.max(1e-9, t1 - t0) };
+          this.stickSegment(tc, x0 + f * (x1 - x0), L.lock, t1, x1, y1);
           return;
         }
       }
@@ -579,11 +738,11 @@ class AnalogController implements MeterSwingController {
       return;
     }
     if (s.phase === 'forward') {
-      if (y0 < t.analogFinishY && y1 >= t.analogFinishY) {
-        let f = (t.analogFinishY - y0) / (y1 - y0);
+      if (y0 < L.finish && y1 >= L.finish) {
+        let f = (L.finish - y0) / (y1 - y0);
         const segV = (y1 - y0) / Math.max(1e-9, t1 - t0);
         // Hit the rim inside this frame: it got to the line at the push speed, not the averaged one.
-        if (y1 >= RIM && this.rampV > segV) f = clamp((t.analogFinishY - y0) / this.rampV / Math.max(1e-9, t1 - t0), 0, f);
+        if (y1 >= L.rim && this.rampV > segV) f = clamp((L.finish - y0) / this.rampV / Math.max(1e-9, t1 - t0), 0, f);
         const tc = t0 + f * (t1 - t0);
         const xc = x0 + f * (x1 - x0);
         this.sumX += 0.5 * (x0 + xc) * (tc - t0);
@@ -599,6 +758,52 @@ class AnalogController implements MeterSwingController {
         this.weak(clamp(this.sumX / dur / t.pathScale, -1, 1));
       }
     }
+  }
+
+  /**
+   * Mouse, by pointer event: each event's motion is placed at its own time, and the time between
+   * events with no motion is still. A stall that delivers a whole flick in one late frame then reads
+   * at the flick's real speed, not spread over the frame. `t1` is the clock at `atMs`.
+   */
+  private mouseEvents(t1: number, atMs: number, held: boolean, drags: readonly DragSample[]): void {
+    let from = this.dragT;
+    let carryX = 0;
+    let carryY = 0;
+    for (const d of drags) {
+      if (!this.live()) return;
+      const at = Math.min(t1, t1 - (atMs - d.atMs) / 1000);
+      // Dated at or before what is already accounted for: it moves with the next event.
+      if (!(at > from)) {
+        carryX += d.dx;
+        carryY += d.dy;
+        continue;
+      }
+      const moveFrom = Math.max(from, at - DRAG_EVENT_SPAN_S);
+      if (moveFrom > from) this.mouseFrame(from, moveFrom, true, 0, 0);
+      if (!this.live()) return;
+      this.mouseFrame(moveFrom, at, true, d.dx + carryX, d.dy + carryY);
+      carryX = carryY = 0;
+      from = at;
+    }
+    this.dragT = from;
+    if (!this.live()) return;
+    // Let go, a flick wholly inside one event, or motion with nowhere to go: the rest of the update
+    // is one still stretch, as on the frame clock.
+    if (!held || this.pendingFinish || carryX !== 0 || carryY !== 0) {
+      this.mouseFrame(from, Math.max(from, t1), held, carryX, carryY);
+      this.dragT = Math.max(from, t1);
+      return;
+    }
+    // Held and still since the last event. Events delivered late may yet arrive dated inside this
+    // update, so its time stays open for them; only the clock's own limits apply now.
+    this.mouseClock(t1);
+  }
+
+  /** While the mouse is held still: the meter running out, or no follow-through in time. */
+  private mouseClock(t: number): void {
+    const s = this.state;
+    if (s.phase === 'backswing' && this.expired(t)) this.cancel();
+    else if (s.phase === 'forward' && (t - this.tLock) * 1000 > T().tempoTimeoutMs) this.weak(clamp(this.driftX / T().mousePathPx, -1, 1));
   }
 
   /* Mouse: cumulative drag, so a fast flick between two frames still counts. */

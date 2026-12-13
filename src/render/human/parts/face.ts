@@ -12,15 +12,18 @@
  *      fitted, posed head, cut to the jaw, tinted to appearance.skinTone, cleared of photographed
  *      glasses when 3D ones are worn, and feathered into the skin by one skin layer (stage 'face').
  *      `ready` resolves when it is on.
+ * Both steps are baked per friend by tools/bake-faces.mjs (face-bake.ts); a bake that matches the
+ * golfer replaces them (a replayed fit, a decoded texture), and anything else computes them here.
  *
  * Photos are of private people: load them only from the golfer's own url, keep them on this machine.
  */
 import * as THREE from 'three';
 import { loadImage } from '../../character/face';
+import { bakedPhoto, faceBakeFor } from '../face-bake';
 import { cachedUvPhoto } from '../game-face';
 import { headShape, refreshHeadShape } from './face-measure';
-import { photoToUv } from './face-photo';
-import { fitFaceShape, refitHeadProxies, refreshBodyGeometry, type FaceFit } from './face-shape';
+import { photoToUv, type UvPhoto } from './face-photo';
+import { applyFaceFit, fitFaceShape, refitHeadProxies, refreshBodyGeometry, type FaceFit } from './face-shape';
 import type { SkinLayer } from './layers';
 import type { PartContext, PartResult } from './types';
 
@@ -57,8 +60,12 @@ export interface FaceReport {
   coverage: number;
   grain: number;
   ms: number;
-  /** The photo in UV space, once loaded (debug). */
+  /** The photo in UV space, once computed here (debug; absent when baked). */
   canvas?: HTMLCanvasElement;
+  /** The warped photo's pixels and size, once computed here (for the bake tool). */
+  uv?: UvPhoto;
+  /** True when the fit and the photo came from a bake. */
+  baked: boolean;
 }
 
 const REPORTS = new WeakMap<PartContext, FaceReport>();
@@ -81,14 +88,35 @@ function setBrowCards(ctx: PartContext, visible: boolean): number {
   return n;
 }
 
+/**
+ * The warped photo as a texture, from its own pixels: a canvas premultiplies, which loses the skin
+ * color of transparent texels that the feathered edge filters toward. Rows flip to texture order.
+ */
+function uvTexture(uvp: UvPhoto): THREE.Texture {
+  const { width: w, height: h, rgba } = uvp;
+  const rows = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) rows.set(rgba.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  const t = new THREE.DataTexture(rows, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  return t;
+}
+
 export function buildFace(ctx: PartContext): PartResult {
   const face = ctx.app.face;
   if (!face) return { dispose() {} };
   const t0 = performance.now();
   let fit: FaceFit | null = null;
+  const bake = faceBakeFor(ctx.def, ctx.asset);
   try {
-    // The golfer-face tool writes square crops; the photo itself is checked when it loads.
-    fit = fitFaceShape(ctx, face, 1);
+    if (bake) {
+      applyFaceFit(ctx, bake.fit);
+      fit = bake.fit;
+    } else {
+      // The golfer-face tool writes square crops; the photo itself is checked when it loads.
+      fit = fitFaceShape(ctx, face, 1);
+    }
     refreshBodyGeometry(ctx);
   } catch (err) {
     console.warn(`face fit failed for ${ctx.def.id}`, err);
@@ -100,7 +128,7 @@ export function buildFace(ctx: PartContext): PartResult {
   ctx.marks.eye.copy(h.eye);
   ctx.head.frame.eyeL.copy(h.eyeL);
   ctx.head.frame.eyeR.copy(h.eyeR);
-  const report: FaceReport = { fit, coverage: 0, grain: 0, ms: performance.now() - t0 };
+  const report: FaceReport = { fit, coverage: 0, grain: 0, ms: performance.now() - t0, baked: false };
   REPORTS.set(ctx, report);
 
   const uniforms = {
@@ -116,6 +144,31 @@ export function buildFace(ctx: PartContext): PartResult {
     await Promise.resolve();
     if (fit) refitHeadProxies(ctx);
     if (!fit || typeof document === 'undefined') return;
+    const show = (t: THREE.Texture, box: [number, number, number, number]) => {
+      tex = t;
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      t.needsUpdate = true;
+      const [u0, v0, u1, v1] = box;
+      uniforms.facePhotoMap.value = t;
+      uniforms.facePhotoBox.value.set(u0, v0, u1 - u0, v1 - v0);
+      uniforms.facePhotoOn.value = 1;
+    };
+    if (bake) {
+      try {
+        const bmp = await bakedPhoto(face, bake);
+        if (disposed) return;
+        const t = new THREE.Texture(bmp);
+        t.flipY = false;
+        show(t, bake.photo.box);
+        report.coverage = bake.photo.coverage;
+        report.grain = bake.photo.grain;
+        report.baked = true;
+        return;
+      } catch (err) {
+        console.warn(err);
+      }
+    }
     try {
       const img = await loadImage(face.url);
       if (disposed) return;
@@ -130,15 +183,9 @@ export function buildFace(ctx: PartContext): PartResult {
       report.coverage = uvp.coverage;
       report.grain = uvp.grain;
       report.canvas = uvp.canvas;
+      report.uv = uvp;
       report.ms += performance.now() - t1;
-      tex = new THREE.CanvasTexture(uvp.canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
-      tex.needsUpdate = true;
-      const [u0, v0, u1, v1] = uvp.box;
-      uniforms.facePhotoMap.value = tex;
-      uniforms.facePhotoBox.value.set(u0, v0, u1 - u0, v1 - v0);
-      uniforms.facePhotoOn.value = 1;
+      show(uvTexture(uvp), uvp.box);
       // The brow cards stay: sharper than any photo, and 3D at every angle. The photo leaves the
       // brow band to them (face-photo.ts), so there is one pair of brows, not two.
       if (HIDE_BROWS) hidden = setBrowCards(ctx, false);

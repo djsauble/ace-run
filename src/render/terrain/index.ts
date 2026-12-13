@@ -14,6 +14,7 @@ import { createGrass } from './grass';
 import { createLines } from './lines';
 import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
 import { THEME_GROUND } from './layers';
+import { createReeds } from './reeds';
 import { buildSplat } from './splat';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
 import { createWater, seaOutline } from './water';
@@ -69,6 +70,10 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
       : null;
     if (water?.mesh) root.add(water.mesh);
     if (water) disposers.push(() => water.dispose());
+
+    const reeds = createReeds(world, ground.uniforms);
+    if (reeds.mesh) root.add(reeds.mesh);
+    disposers.push(() => reeds.dispose());
 
     const lines = createLines(world);
     root.add(lines.object);

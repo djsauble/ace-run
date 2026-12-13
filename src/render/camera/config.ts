@@ -57,6 +57,15 @@ export const CAM = {
      * above: the last ones sit under the crowns.
      */
     under: [[14, 12], [9, 10], [5.5, 8], [3.5, 7], [2.4, 6]] as readonly (readonly [number, number])[],
+    /** Turns round the landing (deg) tried for the lower views, so the landing zone can show past the trees. */
+    turns: [0, -30, 30, -60, 60] as readonly number[],
+    /** Scoring the spots: per fraction of the frame in leaves, for leaves or a trunk on the landing, per step down the list, per 60° turned. */
+    coverWeight: 2.5,
+    hiddenWeight: 2,
+    lowerCost: 0.08,
+    turnCost: 0.25,
+    /** The high view stays when it scores this or less. */
+    clearEnough: 0.3,
   },
   map: { fov: 40, margin: 14, frame: 1.12 },
   hold: {
@@ -128,6 +137,58 @@ export const CAM = {
     toFlight: 0.45,
     toHold: 1.0,
     jump: 0.7,
+  },
+  /**
+   * Shrubs and rocks (clutter.ts, dodge.ts). Costs are in the same units: a lens inside a shrub
+   * costs lensWeight and up; a frame full of leaves coverWeight; every subject point hidden, hiddenWeight.
+   */
+  clutter: {
+    /** Leaf cards reach this far past a shrub's physics volume (m). */
+    shrubPad: 0.15,
+    /** The lens keeps this much air from a shrub or rock (m). */
+    lensMargin: 0.6,
+    lensWeight: 3,
+    coverWeight: 3,
+    hiddenWeight: 2,
+    /** A move may not take the lens nearer a crown than this (m), unless it started there. */
+    crownMargin: 1.5,
+    /** Per fraction of the golfer pushed out of the frame or behind the meter. */
+    frameWeight: 20,
+    /**
+     * The aim view's safe area in normalized screen units: the golfer stays inside `edge`, and out of
+     * the swing meter's corner (beyond meterX on the meter's side, below meterY), and the far end of the
+     * line no higher than farY. The meter fills 37%
+     * of the width in the bottom corner away from the golfer (styles/ui.css, .hud.is-swing).
+     */
+    frame: { edge: 0.94, meterX: 0.26, meterY: -0.3, farY: 0.4 },
+    /** Per unit of screen height the far end of the aim line rises past frame.farY. */
+    farWeight: 6,
+    /** Ray grid across the frame. */
+    raysX: 8,
+    raysY: 5,
+    /** Clutter counts out to this fraction of the distance to the subject, at most reachMax (m). */
+    reachFrac: 0.75,
+    reachMax: 8,
+    /** What a move costs per 10° turned, per 10° lifted, per 10% moved in. */
+    yawCost: 0.12,
+    elevCost: 0.1,
+    scaleCost: 0.15,
+    /** A move under way is kept unless another beats it by this much. */
+    keep: 0.12,
+    /** A moving shot looks for a better move this often (s); a still one once. */
+    recheckS: 0.1,
+    /** Easing into a move and back out of it (s). */
+    inTau: 0.25,
+    outTau: 0.7,
+    /** The blended camera never comes nearer a shrub or rock than this (m). */
+    hardMargin: 0.2,
+    /** Moves to try, per shot. Aim stays square to the line where it can: lifting keeps the line straight up the screen. */
+    aim: { yaw: [0, -5, 5, -10, 10, -15, 15, -20, 20], elev: [0, 4, 8, 12, 16, 20], scale: [1] },
+    target: { yaw: [0, -10, 10, -20, 20, -30, 30], elev: [0, 6, 12, 20], scale: [1, 0.85, 0.7] },
+    flight: { yaw: [0, -8, 8, -16, 16, -24, 24, -32, 32], elev: [0, 6, 12, 18], scale: [1, 0.85, 0.7] },
+    hold: { yaw: [0, -10, 10, -20, 20, -30, 30, -40, 40], elev: [0, 6, 12, 18], scale: [1, 0.85, 0.7] },
+    /** An orbit already turns; turning it more would fight it, so it only lifts or comes in. */
+    orbit: { yaw: [0], elev: [0, 6, 12, 18, 24], scale: [1, 0.85, 0.7, 0.55] },
   },
   /** Moving in past a trunk that hides the subject: time constants in and back out (s). */
   sight: { inTau: 0.2, outTau: 0.8 },

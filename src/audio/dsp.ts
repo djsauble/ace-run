@@ -147,44 +147,103 @@ export function seamlessLoop(raw: Float32Array, length: number): Float32Array {
 
 export type NoiseColor = 'white' | 'pink' | 'brown';
 
+/**
+ * Seeded noise of a color written into `out`, looping without a seam, RMS near 0.25, a slice at a
+ * time: seconds of stereo noise take tens of milliseconds, too long to hold the main thread in one go.
+ */
+export class NoiseFill {
+  private readonly raw: Float32Array;
+  private readonly fade: number;
+  private i = 0;
+  private writing = false;
+  private sum = 0;
+  private sumSq = 0;
+  private mean = 0;
+  private k = 1;
+  private b0 = 0;
+  private b1 = 0;
+  private b2 = 0;
+
+  constructor(
+    private readonly color: NoiseColor,
+    private readonly out: Float32Array,
+    private readonly rng: Rng,
+  ) {
+    this.fade = Math.min(Math.floor(out.length / 4), 4096);
+    this.raw = new Float32Array(out.length + this.fade);
+  }
+
+  get done(): boolean {
+    return this.writing && this.i >= this.out.length;
+  }
+
+  /** Does up to `samples` more samples of work. True once `out` is complete. */
+  step(samples: number): boolean {
+    if (!this.writing) {
+      const raw = this.raw;
+      const end = Math.min(raw.length, this.i + samples);
+      const rng = this.rng;
+      let { b0, b1, b2, sum, sumSq } = this;
+      for (let i = this.i; i < end; i++) {
+        const w = rng.next() * 2 - 1;
+        let x: number;
+        if (this.color === 'white') {
+          x = w;
+        } else if (this.color === 'pink') {
+          // Voss-McCartney-free pinking filter (Kellet, economy form): flat to within a dB or so.
+          b0 = 0.99765 * b0 + w * 0.099046;
+          b1 = 0.963 * b1 + w * 0.2965164;
+          b2 = 0.57 * b2 + w * 1.0526913;
+          x = b0 + b1 + b2 + w * 0.1848;
+        } else {
+          // Leaky so the walk never drifts off into DC.
+          b0 = 0.996 * b0 + 0.06 * w;
+          x = b0;
+        }
+        raw[i] = x;
+        sum += raw[i];
+        sumSq += raw[i] * raw[i];
+      }
+      this.b0 = b0;
+      this.b1 = b1;
+      this.b2 = b2;
+      this.sum = sum;
+      this.sumSq = sumSq;
+      this.i = end;
+      if (end < raw.length) return false;
+      // Remove any DC, then set the level.
+      const n = raw.length;
+      this.mean = sum / n;
+      const rms = Math.sqrt(Math.max(0, sumSq / n - this.mean * this.mean)) || 1;
+      this.k = 0.25 / rms;
+      this.writing = true;
+      this.i = 0;
+      return false;
+    }
+    // Cross-fade the run's last `fade` samples into its first ones, so sample N-1 flows into sample 0
+    // exactly as raw[N-1] flowed into raw[N].
+    const { raw, out, fade, mean, k } = this;
+    const L = out.length;
+    const end = Math.min(L, this.i + samples);
+    for (let i = this.i; i < end; i++) {
+      if (i < fade) {
+        const x = i / fade;
+        out[i] = ((raw[i] - mean) * Math.sin(x * Math.PI * 0.5) + (raw[L + i] - mean) * Math.cos(x * Math.PI * 0.5)) * k;
+      } else {
+        out[i] = (raw[i] - mean) * k;
+      }
+    }
+    this.i = end;
+    return end >= L;
+  }
+}
+
 /** Seeded noise of a color, `length` samples, looping without a seam, RMS near 0.25. */
 export function makeNoise(color: NoiseColor, length: number, rng: Rng): Float32Array {
-  const fade = Math.min(Math.floor(length / 4), 4096);
-  const raw = new Float32Array(length + fade);
-  if (color === 'white') {
-    for (let i = 0; i < raw.length; i++) raw[i] = rng.next() * 2 - 1;
-  } else if (color === 'pink') {
-    // Voss-McCartney-free pinking filter (Kellet, economy form): flat to within a dB or so.
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < raw.length; i++) {
-      const w = rng.next() * 2 - 1;
-      b0 = 0.99765 * b0 + w * 0.099046;
-      b1 = 0.963 * b1 + w * 0.2965164;
-      b2 = 0.57 * b2 + w * 1.0526913;
-      raw[i] = b0 + b1 + b2 + w * 0.1848;
-    }
-  } else {
-    let b = 0;
-    for (let i = 0; i < raw.length; i++) {
-      const w = rng.next() * 2 - 1;
-      // Leaky so the walk never drifts off into DC.
-      b = 0.996 * b + 0.06 * w;
-      raw[i] = b;
-    }
-  }
-  // Remove any DC, then set the level.
-  let mean = 0;
-  for (let i = 0; i < raw.length; i++) mean += raw[i];
-  mean /= raw.length;
-  let ss = 0;
-  for (let i = 0; i < raw.length; i++) {
-    raw[i] -= mean;
-    ss += raw[i] * raw[i];
-  }
-  const rms = Math.sqrt(ss / raw.length) || 1;
-  const k = 0.25 / rms;
-  for (let i = 0; i < raw.length; i++) raw[i] *= k;
-  return seamlessLoop(raw, length);
+  const out = new Float32Array(length);
+  const fill = new NoiseFill(color, out, rng);
+  while (!fill.step(Infinity));
+  return out;
 }
 
 /**
@@ -221,36 +280,104 @@ export function link(src: AudioNode, dest: AudioNode | AudioParam): void {
   else src.connect(dest);
 }
 
-/** Shared noise sources, built once when the context opens. */
+/** Shared noise sources, built once per context. */
 export interface NoiseBank {
+  /** Effects and the flight whir. */
   white: AudioBuffer;
-  pink: AudioBuffer;
-  brown: AudioBuffer;
   /** Stereo beds for ambience: independent channels give natural width. */
   pinkWide: AudioBuffer;
   brownWide: AudioBuffer;
 }
 
-export function makeNoiseBank(ctx: BaseAudioContext, rng: Rng): NoiseBank {
+/**
+ * The bank's buffers, allocated at once and filled by `fills` in order: white first, since effects
+ * need it, then the ambience beds. A buffer must not be played before its fills are done.
+ */
+export function noiseBankJobs(ctx: BaseAudioContext, rng: Rng): { bank: NoiseBank; white: NoiseFill[]; wide: NoiseFill[] } {
   const sr = ctx.sampleRate;
-  const mono = (color: NoiseColor, s: number, label: string) => {
-    const b = ctx.createBuffer(1, Math.round(sr * s), sr);
-    b.copyToChannel(makeNoise(color, b.length, rng.fork(label)) as Float32Array<ArrayBuffer>, 0);
-    return b;
-  };
-  const wide = (color: NoiseColor, s: number, label: string) => {
-    const b = ctx.createBuffer(2, Math.round(sr * s), sr);
-    b.copyToChannel(makeNoise(color, b.length, rng.fork(label + 'L')) as Float32Array<ArrayBuffer>, 0);
-    b.copyToChannel(makeNoise(color, b.length, rng.fork(label + 'R')) as Float32Array<ArrayBuffer>, 1);
-    return b;
+  const fills = (b: AudioBuffer, color: NoiseColor, label: string) =>
+    Array.from({ length: b.numberOfChannels }, (_, ch) => new NoiseFill(color, b.getChannelData(ch), rng.fork(b.numberOfChannels > 1 ? label + 'LR'[ch] : label)));
+  const bank: NoiseBank = {
+    white: ctx.createBuffer(1, Math.round(sr * 2), sr),
+    pinkWide: ctx.createBuffer(2, Math.round(sr * 5), sr),
+    brownWide: ctx.createBuffer(2, Math.round(sr * 5), sr),
   };
   return {
-    white: mono('white', 2, 'white'),
-    pink: mono('pink', 2, 'pink'),
-    brown: mono('brown', 2, 'brown'),
-    pinkWide: wide('pink', 5, 'pinkWide'),
-    brownWide: wide('brown', 5, 'brownWide'),
+    bank,
+    white: fills(bank.white, 'white', 'white'),
+    wide: [...fills(bank.pinkWide, 'pink', 'pinkWide'), ...fills(bank.brownWide, 'brown', 'brownWide')],
   };
+}
+
+/** The whole bank at once, for offline renders that need it before they start. */
+export function makeNoiseBank(ctx: BaseAudioContext, rng: Rng): NoiseBank {
+  const { bank, white, wide } = noiseBankJobs(ctx, rng);
+  for (const f of [...white, ...wide]) while (!f.step(Infinity));
+  return bank;
+}
+
+/* ─────────────────────────── Cached one-shots ───────────────────────── */
+
+/** A short sound rendered once per variant, ahead of time, instead of on every play. */
+export interface ShotDef {
+  variants: number;
+  /** One variant's samples, edge-faded and normalized to a peak of 1, unless `absolute`. */
+  render(sr: number, rng: Rng): Float32Array;
+  /** The render sets its own level, and a play's gain scales it. */
+  absolute?: boolean;
+}
+
+/**
+ * Pre-rendered one-shots. Sounds that land on timing-critical frames (the meter, the release, menu
+ * ticks) play a cached buffer, so a press costs a few nodes, not a render and megabytes of garbage.
+ */
+export class ShotCache {
+  private readonly made = new Map<string, AudioBuffer[]>();
+  private readonly todo: string[];
+
+  constructor(
+    readonly ctx: BaseAudioContext,
+    private readonly rng: Rng,
+    private readonly defs: Readonly<Record<string, ShotDef>>,
+  ) {
+    this.todo = Object.keys(defs);
+  }
+
+  get done(): boolean {
+    return this.todo.length === 0;
+  }
+
+  /** Renders one more variant. True once everything is rendered. */
+  step(): boolean {
+    const id = this.todo[0];
+    if (id === undefined) return true;
+    const list = this.made.get(id) ?? [];
+    this.made.set(id, list);
+    list.push(this.renderOne(id, list.length));
+    if (list.length >= this.defs[id].variants) this.todo.shift();
+    return this.todo.length === 0;
+  }
+
+  /** Every variant of `id`, rendering any still missing (only if asked before the warm-up got there). */
+  get(id: string): AudioBuffer[] {
+    const def = this.defs[id];
+    if (!def) throw new Error(`no one-shot "${id}"`);
+    const list = this.made.get(id) ?? [];
+    this.made.set(id, list);
+    while (list.length < def.variants) list.push(this.renderOne(id, list.length));
+    const i = this.todo.indexOf(id);
+    if (i >= 0) this.todo.splice(i, 1);
+    return list;
+  }
+
+  private renderOne(id: string, k: number): AudioBuffer {
+    const sr = this.ctx.sampleRate;
+    // Forked by name and index, so the variants do not depend on the order they were made in.
+    const data = this.defs[id].render(sr, this.rng.fork(`${id}:${k}`));
+    const buf = this.ctx.createBuffer(1, Math.max(1, data.length), sr);
+    buf.copyToChannel(data as Float32Array<ArrayBuffer>, 0);
+    return buf;
+  }
 }
 
 /**
@@ -270,8 +397,27 @@ export class Voice {
     readonly noise: NoiseBank,
     readonly rng: Rng,
     readonly t0: number,
+    readonly shots: ShotCache | null = null,
   ) {
     this.out = this.gain(1);
+  }
+
+  /**
+   * Plays a cached one-shot: a random variant at `gain` (its peak), pitched by `rate`, which also
+   * scales its length.
+   */
+  shot(id: string, start: number, gain: number, rate = 1, dest: AudioNode = this.out): AudioBufferSourceNode {
+    if (!this.shots) throw new Error('this voice has no one-shot cache');
+    const list = this.shots.get(id);
+    const buf = list[this.rng.int(list.length)];
+    const s = this.track(this.ctx.createBufferSource());
+    s.buffer = buf;
+    s.playbackRate.value = rate;
+    s.connect(this.gain(gain, dest));
+    s.start(start);
+    this.end = Math.max(this.end, start + buf.duration / rate);
+    this.sources.push(s);
+    return s;
   }
 
   private track<T extends AudioNode>(n: T): T {

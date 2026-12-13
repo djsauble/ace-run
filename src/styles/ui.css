@@ -1745,6 +1745,11 @@
   line-height: 1.15;
 }
 
+/* A lone hint ("Hold to hurry") has the panel's width, not half of it. */
+.hud-hints .hint:only-child {
+  grid-column: 1 / -1;
+}
+
 /* Next is also a button, for a player with only a mouse. The HUD lets clicks through; this one stops them. */
 .hint--button {
   pointer-events: auto;
@@ -1808,6 +1813,10 @@
   margin-top: 10px;
 }
 
+.holecard__hint {
+  margin-top: 14px;
+}
+
 .callouts {
   position: absolute;
   left: 50%;
@@ -1869,6 +1878,68 @@
 .callout--epic .callout__mark {
   height: 44px;
   background: var(--ink);
+}
+
+/* ───────────── Performance overlay ───────────── */
+
+/*
+ * Over everything, on the left between the hole panel and the disc card, where the HUD is empty.
+ * Clicks pass through all but Copy. Its text changes four times a second; containment keeps
+ * that from reaching the layout of anything else.
+ */
+.perf {
+  position: absolute;
+  left: 16px;
+  top: 196px;
+  width: 326px;
+  padding: 8px 12px 10px;
+  background: var(--ink);
+  color: var(--paper);
+  border: var(--rule) solid var(--paper);
+  font-size: 16px;
+  line-height: 1.25;
+  pointer-events: none;
+  contain: layout paint style;
+}
+
+.perf__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+.perf__title {
+  color: var(--lime);
+}
+
+.perf__copy {
+  pointer-events: auto;
+  cursor: pointer;
+  min-width: 82px;
+  padding: 2px 12px;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 0;
+  border-radius: 2px;
+}
+
+.perf__copy:focus-visible {
+  outline: var(--focus) solid var(--lime);
+}
+
+/*
+ * One line each, so the panel stays above the swing meter when it takes the left corner; the
+ * copy has anything cut here.
+ */
+.perf__line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ───────────── Window sizes ───────────── */
@@ -2060,10 +2131,6 @@
 
   .course {
     grid-template-columns: 120px minmax(0, 1fr);
-  }
-
-  .setup .row__note {
-    display: none;
   }
 
   .course__mapwrap {

@@ -20,6 +20,38 @@ interface Capsule {
   ta: number;
   tb: number;
   r: number;
+  /**
+   * Instead of a and b: fixed bind-space ends carried by a blend of two bones (the skin there is
+   * weighted the same way), for a shape no bone runs along, such as a shoulder blade.
+   */
+  fixed?: { pa: THREE.Vector3; pb: THREE.Vector3; bones: [string, string]; w: number };
+}
+
+/**
+ * A shoulder blade as a capsule just under the back's skin, plus room for a shirt: from the top of
+ * the blade to its lower angle, a little in from the shoulder joint.
+ */
+function shoulderBlade(ctx: PartContext, S: 'R' | 'L'): Capsule {
+  const { pos, nBody } = ctx.body;
+  const sh = new THREE.Vector3(...ctx.rig.bind[ctx.boneIndex(`upperarm_${S}`)]);
+  const k = ctx.rig.H / 1.8;
+  const r = 0.035 * k;
+  const cloth = 0.004;
+  const backAt = (x: number, y: number) => {
+    let z = -Infinity;
+    for (let v = 0; v < nBody; v++) {
+      if (Math.abs(pos[v * 3] - x) < 0.02 * k && Math.abs(pos[v * 3 + 1] - y) < 0.02 * k) z = Math.max(z, pos[v * 3 + 2]);
+    }
+    return z;
+  };
+  const end = (dy: number, fx: number) => {
+    const x = sh.x * fx, y = sh.y + dy * k;
+    return new THREE.Vector3(x, y, backAt(x, y) - r + cloth);
+  };
+  return {
+    a: '', b: '', ta: 0, tb: 0, r,
+    fixed: { pa: end(-0.015, 0.62), pb: end(-0.12, 0.55), bones: [`clavicle_${S}`, 'spine3'], w: 0.6 },
+  };
 }
 
 /** Distance from p to segment ab. */
@@ -86,11 +118,14 @@ export function createHairRig(ctx: PartContext, mesh: THREE.Mesh, u: HairUniform
     // The lower back, which long hair reaches.
     const sp1 = bind('spine1');
     caps.push({ a: 'spine1', b: 'spine2', ta: -0.3, tb: 0.2, r: measure(ctx, ['spine1', 'pelvis'], sp1, sp2, 0.45, (_x, _y, z) => z > sp1.z) });
-    for (const S of ['R', 'L']) {
+    for (const S of ['R', 'L'] as const) {
       const sh = bind(`upperarm_${S}`), el = bind(`forearm_${S}`);
       // Trapezius and shoulder blade to the point of the shoulder, then the upper arm.
       caps.push({ a: 'neck', b: `upperarm_${S}`, ta: -0.25, tb: 0.1, r: measure(ctx, [`clavicle_${S}`, `shoulderHelper_${S}`], neck, sh, 0.72) });
       caps.push({ a: `upperarm_${S}`, b: `forearm_${S}`, ta: 0, tb: 0, r: measure(ctx, [`upperarm_${S}`, `upperarmTwist1_${S}`, `upperarmTwist2_${S}`], sh, el, 0.6) });
+      // The blade rides out with the arm in a throw, past the torso's ellipsoid: hair over it showed
+      // the shirt through it in mid-swing.
+      caps.push(shoulderBlade(ctx, S));
     }
   }
   u.hairCapCount.value = Math.min(MAX_CAPSULES, caps.length);
@@ -105,6 +140,21 @@ export function createHairRig(ctx: PartContext, mesh: THREE.Mesh, u: HairUniform
   const pa = new THREE.Vector3(), pb = new THREE.Vector3(), tmp = new THREE.Vector3();
   const qRoot = new THREE.Quaternion(), qHead = new THREE.Quaternion(), qHang = new THREE.Quaternion();
   const down = new THREE.Vector3();
+  // Bone indices and bind offsets resolved once: update runs before every pass of every frame.
+  const capIdx = caps.map((c) => c.fixed
+    ? { a: ctx.boneIndex(c.fixed.bones[0]), b: ctx.boneIndex(c.fixed.bones[1]) }
+    : { a: ctx.boneIndex(c.a), b: ctx.boneIndex(c.b) });
+  const capLocal = caps.map((c, i) => c.fixed ? {
+    pa: [c.fixed.pa.clone().sub(bind(c.fixed.bones[0])), c.fixed.pa.clone().sub(bind(c.fixed.bones[1]))],
+    pb: [c.fixed.pb.clone().sub(bind(c.fixed.bones[0])), c.fixed.pb.clone().sub(bind(c.fixed.bones[1]))],
+    w: c.fixed.w, ia: capIdx[i].a, ib: capIdx[i].b,
+  } : null);
+  const q1 = new THREE.Vector3(), q2 = new THREE.Vector3();
+  const carried = (local: THREE.Vector3[], w: number, ia: number, ib: number, out: THREE.Vector3) => {
+    q1.copy(local[0]).applyMatrix4(bones[ia].matrixWorld);
+    q2.copy(local[1]).applyMatrix4(bones[ib].matrixWorld);
+    return out.copy(q1).lerp(q2, 1 - w).applyMatrix4(inv);
+  };
   const update = () => {
     inv.copy(mesh.matrixWorld).invert();
     mesh.getWorldQuaternion(qRoot);
@@ -115,17 +165,23 @@ export function createHairRig(ctx: PartContext, mesh: THREE.Mesh, u: HairUniform
     down.set(0, -1, 0).applyQuaternion(qRoot);
     qHang.setFromUnitVectors(down, DOWN);
     u.hairHangQ.value.set(qHang.x, qHang.y, qHang.z, qHang.w);
-    caps.forEach((c, i) => {
-      if (i >= MAX_CAPSULES) return;
-      pa.setFromMatrixPosition(bones[ctx.boneIndex(c.a)].matrixWorld).applyMatrix4(inv);
-      pb.setFromMatrixPosition(bones[ctx.boneIndex(c.b)].matrixWorld).applyMatrix4(inv);
-      // Ends move along the bone by ta (from a) and tb (past b), in bone lengths.
-      tmp.subVectors(pb, pa);
-      pa.addScaledVector(tmp, c.ta);
-      pb.addScaledVector(tmp, c.tb);
+    const n = Math.min(MAX_CAPSULES, caps.length);
+    for (let i = 0; i < n; i++) {
+      const c = caps[i], fx = capLocal[i];
+      if (fx) {
+        carried(fx.pa, fx.w, fx.ia, fx.ib, pa);
+        carried(fx.pb, fx.w, fx.ia, fx.ib, pb);
+      } else {
+        pa.setFromMatrixPosition(bones[capIdx[i].a].matrixWorld).applyMatrix4(inv);
+        pb.setFromMatrixPosition(bones[capIdx[i].b].matrixWorld).applyMatrix4(inv);
+        // Ends move along the bone by ta (from a) and tb (past b), in bone lengths.
+        tmp.subVectors(pb, pa);
+        pa.addScaledVector(tmp, c.ta);
+        pb.addScaledVector(tmp, c.tb);
+      }
       u.hairCaps.value[i * 2].set(pa.x, pa.y, pa.z, c.r);
       u.hairCaps.value[i * 2 + 1].set(pb.x, pb.y, pb.z, 0);
-    });
+    }
     if (torso) {
       // Mesh space <- spine2 (posed) <- ellipsoid frame (centered and scaled in bind space).
       tLocal.makeScale(torso.r.x, torso.r.y, torso.r.z).setPosition(torso.c.x - sp2Bind.x, torso.c.y - sp2Bind.y, torso.c.z - sp2Bind.z);

@@ -77,25 +77,30 @@ export const throwTuning: ThrowTuning = {
   overswingErrorGain: 4,
   spinRatio: { backhand: 0.5, forehand: 0.42, overhand: 0.4 },
   spinSpread: 0.05,
-  timingExponent: 1.6,
+  // Balance pass 2: a flatter curve. A badly mistimed press costs less than the steep 1.6 curve
+  // charged, so a first-timer's worst throws stay playable; an ordinary 45 ms miss costs the same.
+  timingExponent: 1.3,
   attrBase: 1.9,
   attrSlope: 0.012,
-  // Balance pass: a forehand of 95 now throws straighter than an ordinary backhand (0.93), so a
-  // forehand specialist's points buy something. At 1.6 the roster's forehand golfer trailed by 1.7.
-  forehandErrBase: 1.5,
+  // Balance pass: a forehand of 95 throws straighter than an ordinary backhand (0.83), so a
+  // forehand specialist's points buy something. At 1.6 the roster's forehand golfer trailed by 1.7,
+  // and at 1.5 by 1.5 once the forest holes were opened for left-fading backhands.
+  forehandErrBase: 1.4,
   forehandErrSpan: 0.6,
   headingTimingDeg: 7,
   headingPathDeg: 7,
-  // Balance pass. The golfer's own spread was 8 m at 100 m on Amateur, mostly from hyzer, and a
-  // 45 ms miss moved a drive half a meter: the late heading and the late hyzer cancelled. Now the
-  // spread is 5 m and the same miss puts it 4 m offline, so the swing decides the shot.
-  headingNoiseDeg: 1.1,
+  // Balance pass. The late heading and the late hyzer used to cancel, so a 45 ms miss moved a
+  // drive half a meter; hyzerTimingDeg 1 keeps it visible (4 to 5 m offline at 100 m on Amateur).
+  // Pass 2 sets the golfer's own spread a little above the first pass. It costs a casual player
+  // about three times what it costs a first-timer, whose misses are mostly the press, so it lifts
+  // the casual score off its floor without burying the novice. More of it costs forest fairways.
+  headingNoiseDeg: 1.4,
   hyzerTimingDeg: 1.0,
-  hyzerNoiseDeg: 1.1,
-  launchNoiseDeg: 0.55,
+  hyzerNoiseDeg: 1.4,
+  launchNoiseDeg: 0.7,
   noseTempoDeg: 2.0,
-  noseNoiseDeg: 0.55,
-  speedNoise: 0.013,
+  noseNoiseDeg: 0.7,
+  speedNoise: 0.0165,
   tempoSpeedLoss: 0.06,
   // Design gives no magnitude for wobble; these are starting guesses for the physics owner.
   wobblePerTiming: 4,

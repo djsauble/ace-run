@@ -17,7 +17,7 @@ import type {
 import { buildHoleWorld } from '../course';
 import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
 import { createRound } from '../game';
-import { createMeterSwingController, type MeterKey, type MeterSwingController, type MeterTimeline, type TimedSwingInput } from '../input';
+import { createMeterSwingController, holdOffPresses, type MeterKey, type MeterSwingController, type MeterTimeline, type TimedSwingInput } from '../input';
 import { createWindField, defaultSetup, predictFlight } from '../physics';
 import { ReactionChooser, reactionMood } from '../render/character/reactions';
 import { asAceRenderer, isAceRenderer, type AceRenderer } from '../render/renderer';
@@ -535,6 +535,8 @@ class RoundDirector implements Director {
     // Resizing render targets is a hitch of its own: none from the first press to just after the release.
     const st = this.stage;
     this.ace?.holdResolution(st === 'swing' || st === 'throw' || (st === 'flight' && this.flightT < HOLD_RESOLUTION_FLIGHT_S));
+    // A person timing the needle comes before the scene when the GPU cannot give both every frame.
+    this.ace?.meterFirst(st === 'swing' && !!this.seat && !this.seat.persona);
     scene.frame(dt, e ? e.windState() : CALM);
     // Wildlife calls and wingbeats; dropped while the golfer swings.
     pumpWildlifeSounds(scene.hole, this.deps.audio, scene.threeCamera, st === 'swing' || st === 'throw');
@@ -1519,6 +1521,8 @@ class RoundDirector implements Director {
     ui.hud.setVisible(false);
     clearCallouts(ui);
     ui.show('holeSummary');
+    // Players still mashing Next from the last outcome must not close it unread (B is Back there).
+    holdOffPresses(this.deps.input);
     this.stage = 'holeSummary';
     this.stageT = 0;
     this.summaryDone = false;
@@ -1580,6 +1584,8 @@ class RoundDirector implements Director {
     ui.hud.setVisible(false);
     clearCallouts(ui);
     ui.show('results');
+    // The same for the results, where A would start the round again.
+    holdOffPresses(this.deps.input);
     this.stage = 'results';
     this.turnInfo = null;
     this.orbitBasket();

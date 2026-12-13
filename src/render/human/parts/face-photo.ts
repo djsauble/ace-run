@@ -18,6 +18,7 @@
 import type { FaceTextureDef } from '../../../core/types';
 import { skinBlend } from '../material';
 import type { HeadShape } from './face-measure';
+import { faceCoords } from './facialHair-masks';
 import { fitProxyPositions } from './fit';
 import { projectPoint, viewDepth, viewFacing, type FacePose } from './face-shape';
 import type { PartContext } from './types';
@@ -25,8 +26,15 @@ import type { PartContext } from './types';
 /** The first renderer's canonical face, which its zones and lighting constants are drawn in. */
 const CANON = { eyeX: 0.031, mouthY: -0.0665, chinY: -0.117 };
 
+/** Where MakeHuman's closed lips meet, in face-UV centimeters down the face (facialHair-masks.ts). */
+const LIPS_MEET = 6.3;
+
 export interface UvPhoto {
   canvas: HTMLCanvasElement;
+  /** The canvas's pixels before the canvas premultiplied them (rows from v1 down), RGBA. */
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
   /** UV box the canvas covers: u0, v0, u1, v1 (MakeHuman UV, v up). */
   box: [number, number, number, number];
   /** Share of face texels the photo saw (0..1). */
@@ -137,7 +145,10 @@ function removeFrames(lin: Float32Array, W: number, H: number, eyeA: P2, eyeB: P
       const px = x0 + i, py = y0 + j;
       const eye = Math.min(Math.hypot((px - eyeA[0]) / (ex * 0.46), (py - eyeA[1]) / ey), Math.hypot((px - eyeB[0]) / (ex * 0.46), (py - eyeB[1]) / ey));
       const d = closed[j * gw + i] / (L[j * gw + i] + 1e-4);
-      frameW[j * gw + i] = smooth(1.12, 1.45, d) * smooth(1.0, 1.3, eye);
+      // Nothing changes at the box's own edges: the closing only sees inside the box, and a frame
+      // found along its border left a rectangle of different light on the cheek.
+      const border = Math.min(i, gw - 1 - i, j, gh - 1 - j);
+      frameW[j * gw + i] = smooth(1.12, 1.45, d) * smooth(1.0, 1.3, eye) * smooth(R, 4 * R, border);
     }
   }
   rankFilter(frameW, gw, gh, 1, true);
@@ -408,7 +419,7 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
 
   // The skin the photo blends into, as the body material draws it here, blurred to its broad color:
   // the photo's detail rides on it, so photo and skin texture meet without a seam.
-  const base = skinBase(ctx, [u0, v0, u1, v1], TW, TH, opts.skin, has, 0.012 / texelM0(ctx, faceTris, tx, ty));
+  const { color: base, lips: lipsTex } = skinBase(ctx, [u0, v0, u1, v1], TW, TH, opts.skin, has, 0.012 / texelM0(ctx, faceTris, tx, ty));
 
   // Sample the photo.
   const col = new Float32Array(N * 3), colS = new Float32Array(N * 3), alpha = new Float32Array(N);
@@ -521,6 +532,21 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
     return m * smooth(mcr0 - 0.015, mcr0 - 0.045, cr) * smooth(0.52, 0.47, cr) * smooth(1.12, 1.4, l / medL) * smooth(1.2, 1.5, l / (lipL + 1e-6));
   };
 
+  // Face-UV centimeters of a texel (facialHair-masks.ts; the same for every morph).
+  const uvAt = (i: number, j: number): [number, number] => faceCoords(u0 + ((i + 0.5) / TW) * (u1 - u0), v1 - ((j + 0.5) / TH) * (v1 - v0));
+  // On the MakeHuman lips, what the photo shows that is not lips becomes lips: a grin's teeth (as
+  // bright as the skin and far less red than the photo's own lips, even in warm light that defeats
+  // teethOf), the dark inside of an open mouth, and skin a turned head's fit lands there.
+  const lipCr = lip ? chromaticity(lip[0], lip[1], lip[2])[0] : 0;
+  const notLips = (t: number, r: number, g: number, b: number) => {
+    const inLips = lipsTex[t];
+    if (inLips <= 0 || !lip) return 0;
+    const l = lum(r, g, b);
+    const pale = smooth(0.5, 0.75, l / medL) * smooth(lipCr - 0.04, lipCr - 0.12, chromaticity(r, g, b)[0]);
+    const dark = 1 - smooth(0.35, 0.6, l / (lipL + 1e-6));
+    return inLips * Math.max(pale, dark);
+  };
+
   // Where the face is plain skin (no eye, brow, lip, or beard), its color is the skin's: a dim or
   // colored light leaves patches (a yellow cheek) that the broad-light division below misses where
   // they are not skin-colored enough to be counted as skin.
@@ -585,9 +611,16 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
       const hx = fx[t], hy = fy[t];
       let r = col[t * 3], g = col[t * 3 + 1], b = col[t * 3 + 2];
       let rs = colS[t * 3], gs = colS[t * 3 + 1], bs = colS[t * 3 + 2];
-      const teeth = teethOf(hx, hy, rs, gs, bs);
+      let teeth = teethOf(hx, hy, rs, gs, bs);
+      // Repainted lips: the upper a shade darker than the lower, darker still where they meet.
+      let k = 0.82;
+      const nl = notLips(t, rs, gs, bs);
+      if (nl > 0) {
+        const fd = uvAt(i, j)[0];
+        teeth = Math.max(teeth, nl);
+        k = 0.86 * (fd < LIPS_MEET ? 0.92 : 1) * (1 - 0.3 * (1 - smooth(0.05, 0.35, Math.abs(fd - LIPS_MEET))));
+      }
       if (teeth > 0 && lip) {
-        const k = 0.82;
         r += (lip[0] * k - r) * teeth; g += (lip[1] * k - g) * teeth; b += (lip[2] * k - b) * teeth;
         rs += (lip[0] * k - rs) * teeth; gs += (lip[1] * k - gs) * teeth; bs += (lip[2] * k - bs) * teeth;
       }
@@ -658,7 +691,7 @@ export function photoToUv(ctx: PartContext, h: HeadShape, img: HTMLImageElement 
     od[t * 4 + 3] = Math.round(Math.max(0, Math.min(1, a)) * 255);
   }
   og.putImageData(id, 0, 0);
-  return { canvas: out, box: [u0, v0, u1, v1], coverage: faceCount ? seenCount / faceCount : 0, grain };
+  return { canvas: out, rgba: od, width: TW, height: TH, box: [u0, v0, u1, v1], coverage: faceCount ? seenCount / faceCount : 0, grain };
 }
 
 /** Meters per texel on the face (median over triangle edges). */
@@ -680,9 +713,10 @@ function texelM0(ctx: PartContext, faceTris: number[], tx: (u: number) => number
  * The body material's skin color (both skin sources, gained and mixed as material.ts does) over a
  * UV box, linear, blurred by `radius` texels over the texels in `on` only.
  */
-function skinBase(ctx: PartContext, box: [number, number, number, number], TW: number, TH: number, tone: string, on: Uint8Array, radius: number): Float32Array {
+function skinBase(ctx: PartContext, box: [number, number, number, number], TW: number, TH: number, tone: string, on: Uint8Array, radius: number): { color: Float32Array; lips: Float32Array } {
   const N = TW * TH;
   const out = new Float32Array(N * 3);
+  const lips = new Float32Array(N);
   const T = hexLinear(tone);
   const sb = skinBlend(ctx.asset, ctx.params.frame, tone);
   const read = (tex: { image: unknown }): Uint8ClampedArray | null => {
@@ -706,13 +740,39 @@ function skinBase(ctx: PartContext, box: [number, number, number, number], TW: n
       ch[c][i] = a + (b - a) * sb.mixB;
     }
   }
+  // The lips where the skin texture draws them (the mesh's own lips): redder than the skin a couple
+  // of centimeters around, near the mouth.
+  if (A) {
+    const cr = new Float32Array(N), crB = new Float32Array(N), wl = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      if (!on[i]) continue;
+      const rr = TO_LIN[A[i * 4]], gg = TO_LIN[A[i * 4 + 1]], bb = TO_LIN[A[i * 4 + 2]];
+      cr[i] = crB[i] = rr / (rr + gg + bb + 1e-6);
+      wl[i] = 1;
+    }
+    const rr = Math.max(2, Math.round(radius * 2));
+    boxBlur(crB, TW, TH, rr, 2);
+    boxBlur(wl, TW, TH, rr, 2);
+    for (let j = 0; j < TH; j++) {
+      for (let i = 0; i < TW; i++) {
+        const t = j * TW + i;
+        if (!on[t] || wl[t] < 1e-3) continue;
+        const [d, a] = faceCoords(box[0] + ((i + 0.5) / TW) * (box[2] - box[0]), box[3] - ((j + 0.5) / TH) * (box[3] - box[1]));
+        if (d < 4.6 || d > 8.2 || Math.abs(a) > 3.4) continue;
+        lips[t] = smooth(0.01, 0.035, cr[t] - crB[t] / wl[t]);
+      }
+    }
+    // The texture draws the line where the lips meet paler; close it, or a grin's teeth show there.
+    rankFilter(lips, TW, TH, Math.max(1, Math.round(radius * 0.12)), true);
+    boxBlur(lips, TW, TH, Math.max(1, Math.round(radius * 0.12)), 2);
+  }
   const r = Math.max(1, Math.round(radius));
   boxBlur(w, TW, TH, r, 3);
   for (const a of ch) boxBlur(a, TW, TH, r, 3);
   for (let i = 0; i < N; i++) {
     for (let c = 0; c < 3; c++) out[i * 3 + c] = w[i] > 1e-3 ? ch[c][i] / w[i] : T[c];
   }
-  return out;
+  return { color: out, lips };
 }
 
 /** Triangle rasterizer over texel centers, with barycentric weights. */

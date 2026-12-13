@@ -11,6 +11,11 @@
  * place, so a reader never sees half a file and two writers just race to identical results.
  * Files that already exist are skipped. Credits go to public/assets/credits/<owner>.md.
  *
+ * Other tools keep manifests in the same folder (music.json is the soundtrack's, for
+ * tools/fetch-music.mjs). Only manifests that list Poly Haven assets are this tool's: one with a
+ * "tracks" list, or with no assets, is skipped, and its credits are never touched. A credits file
+ * this tool did not write is never overwritten either.
+ *
  * ── Manifest format ── assets/manifests/<owner>.json
  *
  * {
@@ -83,18 +88,35 @@ function parseArgs(argv) {
   return o;
 }
 
+/** Why a manifest is not this tool's to fetch and credit, or null when it is. */
+function foreignReason(json) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return 'it is not an object';
+  if ('tracks' in json) return 'it lists "tracks" (the soundtrack: npm run music)';
+  if (!('assets' in json)) return 'it has no "assets"';
+  if (Array.isArray(json.assets) && json.assets.length === 0) return 'its "assets" list is empty';
+  return null;
+}
+
 function loadManifests(only) {
   if (!existsSync(MANIFESTS)) return [];
   const files = readdirSync(MANIFESTS).filter((f) => f.endsWith('.json')).sort();
   const picked = only ? files.filter((f) => f === `${only}.json`) : files;
   if (only && picked.length === 0) throw new Error(`No manifest assets/manifests/${only}.json`);
-  return picked.map((f) => {
+  const out = [];
+  for (const f of picked) {
     const owner = basename(f, '.json');
     const json = JSON.parse(readFileSync(join(MANIFESTS, f), 'utf8'));
+    const foreign = foreignReason(json);
+    if (foreign) {
+      if (only) throw new Error(`assets/manifests/${f} is not a Poly Haven asset manifest: ${foreign}.`);
+      console.log(`fetch-assets: skipping assets/manifests/${f}: ${foreign}.`);
+      continue;
+    }
     if (json.owner && json.owner !== owner) throw new Error(`${f}: "owner" is ${json.owner}, expected ${owner}`);
     if (!Array.isArray(json.assets)) throw new Error(`${f}: "assets" must be an array`);
-    return { owner, assets: json.assets.map((a, i) => normalizeAsset(a, `${f} assets[${i}]`)) };
-  });
+    out.push({ owner, assets: json.assets.map((a, i) => normalizeAsset(a, `${f} assets[${i}]`)) });
+  }
+  return out;
 }
 
 function normalizeAsset(a, where) {
@@ -224,12 +246,19 @@ function writeAtomic(path, text) {
   renameSync(tmp, path);
 }
 
+const CREDITS_STAMP = 'Written by tools/fetch-assets.mjs';
+
 async function writeCredits(owner, assets) {
+  const path = join(OUT_ROOT, 'credits', `${owner}.md`);
+  if (existsSync(path) && !readFileSync(path, 'utf8').includes(CREDITS_STAMP)) {
+    console.log(`fetch-assets: left public/assets/credits/${owner}.md alone: another tool wrote it.`);
+    return;
+  }
   const lines = [
     `# Asset credits: ${owner}`,
     '',
     'Every asset below is CC0 (public domain) from Poly Haven. No attribution is required; we credit the source anyway.',
-    'Written by tools/fetch-assets.mjs from assets/manifests/' + owner + '.json.',
+    `${CREDITS_STAMP} from assets/manifests/${owner}.json.`,
     '',
     '| Asset | Source | License | Files |',
     '| --- | --- | --- | --- |',
@@ -244,7 +273,7 @@ async function writeCredits(owner, assets) {
     const files = a.files.map((f) => `\`${f.out}\``).join(', ');
     lines.push(`| ${name} | https://polyhaven.com/a/${a.id} | CC0 1.0 | ${files} |`);
   }
-  writeAtomic(join(OUT_ROOT, 'credits', `${owner}.md`), lines.join('\n') + '\n');
+  writeAtomic(path, lines.join('\n') + '\n');
 }
 
 async function main() {

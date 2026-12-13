@@ -1,7 +1,7 @@
 /**
- * The audio engine. Nothing touches Web Audio until unlock(), and when there is no Web Audio
- * every method is a quiet no-op. Each sound is a short-lived graph that disconnects itself when
- * it ends; caps per sound and overall keep a burst of calls from piling up nodes.
+ * The audio engine. Nothing touches Web Audio until prepare() or unlock(), and when there is no
+ * Web Audio every method is a quiet no-op. Each sound is a short-lived graph that disconnects
+ * itself when it ends; caps per sound and overall keep a burst of calls from piling up nodes.
  */
 import { clamp } from '../core/math';
 import { createRng } from '../core/rng';
@@ -9,10 +9,40 @@ import { defaultSettings } from '../core/storage';
 import type { AudioEngine, MusicScene, SfxId, SurfaceType, ThemeId } from '../core/types';
 import { publicUrl } from '../core/url';
 import { createBed, type AmbienceBed } from './ambience';
-import { makeNoiseBank, Voice, type NoiseBank } from './dsp';
+import { noiseBankJobs, ShotCache, Voice, type NoiseBank, type NoiseFill } from './dsp';
 import { createMusicPlayer, type MusicPlayer, type MusicStats } from './music';
 import { MUSIC_TRACKS, type MusicTrack } from './playlist';
-import { DEFAULT_INTENSITY, RECIPES, VOICE_CAP } from './sfx';
+import { DEFAULT_INTENSITY, RECIPES, SHOTS, VOICE_CAP, type Recipe } from './sfx';
+
+interface SoundEntry {
+  recipe: Recipe;
+  /** At most this many at once; the oldest is cut when a new one starts. */
+  cap: number;
+}
+
+const BUILT_IN = new Map<string, SoundEntry>(
+  (Object.keys(RECIPES) as SfxId[]).map((id) => [id, { recipe: RECIPES[id], cap: VOICE_CAP[id] }]),
+);
+const EXTRA = new Map<string, SoundEntry>();
+
+/**
+ * Adds a sound that AudioEngine.play plays by `id`, for modules with sounds of their own (wildlife).
+ * Registering an id again replaces it; a built-in id cannot be replaced. `cap` defaults to 2.
+ */
+export function registerSound(id: string, recipe: Recipe, opts: { cap?: number } = {}): void {
+  if (BUILT_IN.has(id)) throw new Error(`audio: "${id}" is a built-in sound`);
+  EXTRA.set(id, { recipe, cap: Math.max(1, Math.round(opts.cap ?? 2)) });
+}
+
+/** Ids added with registerSound. */
+export function registeredSounds(): string[] {
+  return [...EXTRA.keys()];
+}
+
+/** The recipe and cap for an id, built-in or registered, or undefined: such ids play nothing. */
+export function soundEntry(id: string): SoundEntry | undefined {
+  return BUILT_IN.get(id) ?? EXTRA.get(id);
+}
 
 export interface AudioEngineOptions {
   /** Use this context instead of opening one, e.g. an OfflineAudioContext to measure sounds. */
@@ -37,6 +67,14 @@ export interface AudioStats {
 }
 
 export interface AudioEngineDebug extends AudioEngine {
+  /**
+   * Opens the context and starts building noise and one-shots in idle time, without starting
+   * sound. Opening an AudioContext blocks for 100 to 200 ms the first time in a page; doing it
+   * ahead keeps that off the first press, which on a quick-start round is a swing.
+   */
+  prepare(): void;
+  /** True once noise, one-shots and the ambience bed's buffers are built. */
+  readonly warm: boolean;
   readonly context: BaseAudioContext | null;
   stats(): AudioStats;
   /** The soundtrack player's state, or null before the first unlock or without a live context. */
@@ -62,9 +100,13 @@ export const DEFAULT_MUSIC_VOLUME = 0.5;
 const LEAD = 0.005;
 /** How far ahead ambience events are scheduled. */
 const LOOKAHEAD = 2;
+/** Samples of noise per warm-up step: about 0.3 ms here, 1.3 ms on a CPU four times slower. */
+const WARM_SLICE = 8192;
+/** Most warm-up work per idle callback (ms), so a press that arrives meanwhile waits little. */
+const WARM_BUDGET_MS = 3;
 
 interface Playing {
-  id: SfxId;
+  id: string;
   v: Voice;
   stolen: boolean;
 }
@@ -109,6 +151,11 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   let disabled = false;
   let realtime = false;
   let noise: NoiseBank | null = null;
+  let shots: ShotCache | null = null;
+  let whiteFills: NoiseFill[] = [];
+  let wideFills: NoiseFill[] = [];
+  let warmQueued = false;
+  let resumeAskedAt = -Infinity;
   let master: GainNode | null = null;
   let sfxBus: GainNode | null = null;
   let ambBus: GainNode | null = null;
@@ -151,7 +198,26 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     }
     realtime = typeof AudioContext !== 'undefined' && ctx instanceof AudioContext;
     try {
-      noise = makeNoiseBank(ctx, rng.fork('noise'));
+      const jobs = noiseBankJobs(ctx, rng.fork('noise'));
+      whiteFills = jobs.white;
+      wideFills = jobs.wide;
+      const bank = jobs.bank;
+      // Any use before the warm-up gets there finishes that buffer on the spot.
+      noise = {
+        get white() {
+          if (whiteFills.length) finish(whiteFills);
+          return bank.white;
+        },
+        get pinkWide() {
+          if (wideFills.length) finish(wideFills);
+          return bank.pinkWide;
+        },
+        get brownWide() {
+          if (wideFills.length) finish(wideFills);
+          return bank.brownWide;
+        },
+      };
+      shots = new ShotCache(ctx, rng.fork('shots'), SHOTS);
       master = ctx.createGain();
       sfxBus = ctx.createGain();
       ambBus = ctx.createGain();
@@ -179,10 +245,59 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       disabled = true;
       return false;
     }
+    // An offline render needs everything before it starts; a live page builds it in idle time.
+    if (opts.context) while (!warmStep());
+    else scheduleWarm();
     applyAmbience();
     startMusic();
     return true;
   }
+
+  /* ───────────── Warm-up ───────────── */
+
+  function finish(fills: NoiseFill[]): void {
+    for (const f of fills) while (!f.step(Infinity));
+    fills.length = 0;
+  }
+
+  /** One small piece of the build: white noise first (effects need it), then one-shots, then beds. */
+  function warmStep(): boolean {
+    if (whiteFills.length) {
+      if (whiteFills[0].step(WARM_SLICE)) whiteFills.shift();
+      return false;
+    }
+    if (shots && !shots.done) {
+      shots.step();
+      return false;
+    }
+    if (wideFills.length) {
+      if (wideFills[0].step(WARM_SLICE)) wideFills.shift();
+      return false;
+    }
+    return true;
+  }
+
+  function scheduleWarm(): void {
+    if (warmQueued) return;
+    warmQueued = true;
+    const run = (deadline?: IdleDeadline) => {
+      warmQueued = false;
+      const budget = deadline && !deadline.didTimeout ? Math.min(WARM_BUDGET_MS, deadline.timeRemaining()) : WARM_BUDGET_MS;
+      const t0 = performance.now();
+      let done = false;
+      do done = warmStep();
+      while (!done && performance.now() - t0 < budget);
+      if (!done) scheduleWarm();
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 250 });
+    else setTimeout(run, 0);
+  }
+
+  /**
+   * A live context that has not started would queue sounds and play them all at once when it does.
+   * resume() takes a moment to land, so the sound of the press that asked for it still plays.
+   */
+  const silent = () => !ctx || (realtime && ctx.state !== 'running' && performance.now() - resumeAskedAt > 500);
 
   /* ───────────── Music ───────────── */
 
@@ -257,7 +372,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     p.v.end = Math.min(p.v.end, now + 0.02);
   }
 
-  function makeRoom(id: SfxId, now: number): void {
+  function makeRoom(id: string, cap: number, now: number): void {
     let same = 0;
     let active = 0;
     let stolen = 0;
@@ -274,7 +389,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       const oldest = playing.find((p) => p.stolen);
       if (oldest) disposeVoice(oldest);
     }
-    if (same >= VOICE_CAP[id]) {
+    if (same >= cap) {
       const oldest = playing.find((p) => !p.stolen && p.id === id);
       if (oldest) {
         steal(oldest, now);
@@ -287,14 +402,15 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     }
   }
 
-  function play(id: SfxId, o?: { intensity?: number; pan?: number; surface?: SurfaceType }): void {
-    if (!ctx || !noise || !sfxBus) return;
+  function play(id: string, o?: { intensity?: number; pan?: number; surface?: SurfaceType }): void {
+    if (!ctx || !noise || !sfxBus || silent()) return;
     if (vol.master <= 0 || vol.sfx <= 0) return;
-    const recipe = RECIPES[id];
-    if (!recipe) return;
+    const entry = soundEntry(id);
+    if (!entry) return;
+    const recipe = entry.recipe;
     const now = ctx.currentTime;
-    makeRoom(id, now);
-    const v = new Voice(ctx, noise, rng.fork(serial++), now + LEAD);
+    makeRoom(id, entry.cap, now);
+    const v = new Voice(ctx, noise, rng.fork(serial++), now + LEAD, shots);
     const p: Playing = { id, v, stolen: false };
     try {
       const pan = ctx.createStereoPanner();
@@ -378,6 +494,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
 
   function setFlight(speed: number, pan: number): void {
     if (!ctx || !noise) return;
+    if (silent() && !flight) return;
     const now = ctx.currentTime;
     const s = Number.isFinite(speed) ? Math.max(0, speed) : 0;
     if (s < 0.5) {
@@ -413,6 +530,8 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       fadingBeds.push({ bed, end: bed.fadeOut(now, 1.2) });
       bed = null;
     }
+    // A bed asked for before the warm-up built its noise finishes it here. The game asks while a
+    // round loads, long after the boot-time warm-up, so this only blocks in labs and tests.
     if (theme) {
       bed = createBed(ctx, noise, rng.fork(`bed${serial++}`), theme, ambBus, wind, now + LEAD);
       bed.schedule(now + LOOKAHEAD);
@@ -441,9 +560,16 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     get context() {
       return ctx;
     },
+    get warm() {
+      return !!ctx && whiteFills.length === 0 && wideFills.length === 0 && !!shots?.done;
+    },
+    prepare() {
+      open();
+    },
     unlock() {
       if (!open() || !ctx) return;
       if (realtime && ctx.state !== 'running') {
+        resumeAskedAt = performance.now();
         (ctx as AudioContext).resume().catch(() => {
           // Still locked; the next gesture tries again.
         });

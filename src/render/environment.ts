@@ -325,6 +325,12 @@ export class CascadedSunShadow extends SunLightShadow {
    * clears only the drawn cascades.
    */
   updateMask = (1 << MAX_CASCADES) - 1;
+  /**
+   * Far cascades (all but the first) drawn now reach this much further than the view needs, as a
+   * fraction of their radius, and as many meters deeper. Set by the renderer while the camera
+   * moves, so a cascade that waits a frame or two for its next turn still covers the view.
+   */
+  margin = 0;
 
   constructor() {
     super();
@@ -444,7 +450,8 @@ export class CascadedSunShadow extends SunLightShadow {
         minZ = Math.min(minZ, _corners[j].z);
       }
       // Round the radius up to a whole step so the texel size, and the snap grid, never wobble.
-      let radius = Math.ceil(Math.sqrt(r2) * 4) / 4;
+      let radius = Math.ceil(Math.sqrt(r2) * (i > 0 ? 1 + this.margin : 1) * 4) / 4;
+      const extra = i > 0 && this.margin > 0 ? radius - Math.sqrt(r2) : 0;
       radius /= 1 - 1 / resolution;
       const tx = (2 * radius) / resX;
       const ty = (2 * radius) / resY;
@@ -461,7 +468,7 @@ export class CascadedSunShadow extends SunLightShadow {
       cam.top = radius;
       cam.bottom = -radius;
       cam.near = shadowNear;
-      cam.far = maxZ - minZ + 2 * shadowNear;
+      cam.far = maxZ - minZ + 2 * shadowNear + extra;
       cam.coordinateSystem = base.coordinateSystem;
       cam._reversedDepth = base.reversedDepth;
       cam.updateProjectionMatrix();

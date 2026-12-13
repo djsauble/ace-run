@@ -17,9 +17,9 @@ import { h, setClass, setShown, setStyle, setText } from './dom';
 import { SWING_LABEL, TEE_LABEL } from './format';
 import { deviceKind, glyphEl, glyphLabel, type GlyphKind } from './glyphs';
 import {
-  DEVICE_IDS, LOBBY_KEY, NAME_MAX, SLOT_COUNT, activeSlot, adjustRow, applyPress, canStart, claim, createLobby, deviceName,
+  DEVICE_IDS, LOBBY_KEY, NAME_MAX, SLOT_COUNT, activeSlot, adjustRow, applyPress, backTarget, canStart, claim, createLobby, deviceName,
   displayNames, fullText, isFree, isShared, joinedSlots, leave, lobbyMemory, lobbyPlayers, lobbyStatus, openSlots, sanitizePrefs,
-  slotRows, syncDevices, type LobbyEffect, type LobbyPress, type LobbySlot, type LobbyState, type SlotRow,
+  slotRows, syncDevices, unready, type LobbyEffect, type LobbyPress, type LobbySlot, type LobbyState, type SlotRow,
 } from './lobbyModel';
 import { screenShell } from './menus';
 import { Nav } from './nav';
@@ -380,7 +380,8 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
       }
       switch (e.kind) {
         case 'joined':
-          // The buzz is how the person holding it knows the join was theirs.
+          // The buzz is how the person holding it knows the join was theirs, unless rumble is off.
+          if (!ctx.settings.rumble) break;
           try {
             deps.input.rumble(e.device, JOIN_RUMBLE.strength, JOIN_RUMBLE.ms);
           } catch {
@@ -627,14 +628,16 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
       list.push({ glyphs: [g('back')], label: 'Cancel', act: '' });
     } else if (slot.ready) {
       if (canStart(s)) list.push({ glyphs: [g(JOIN)], label: 'Start', act: 'start' });
-      list.push({ glyphs: [g('back')], label: 'Change', act: 'unready' });
+      // On a shared device Back reaches one ready player at a time, newest first; only that one says so.
+      if (backTarget(s, id)?.slot === slot) list.push({ glyphs: [g('back')], label: 'Change', act: 'unready' });
     } else if (!driven) {
       // A shared device finishes its newest player first.
       const now = activeSlot(s, id);
       list.push({ glyphs: [], label: now ? `Picks after ${names.get(now.index)}.` : 'Waiting.', act: '' });
     } else if (row === 'golfer') {
       list.push({ glyphs: pair('menuLeft', 'menuRight', 'D←→'), label: 'Golfer', act: '' });
-      list.push({ glyphs: [g('back')], label: 'Leave', act: 'leave' });
+      // A ready player on the same device comes before anyone leaves; that slot shows the Back hint.
+      if (backTarget(s, id)?.slot === slot) list.push({ glyphs: [g('back')], label: 'Leave', act: 'leave' });
     } else {
       // Up and down need no hint: the ring moves through rows that are plainly a list.
       if (row === 'name') list.push({ glyphs: [g(JOIN)], label: 'Type', act: 'name' });
@@ -705,7 +708,7 @@ export function playersScreen(ctx: UiCtx, rules: () => SetupState): PlayersScree
       return;
     }
     if (act === 'unready' || (act === 'ready' && slot.ready)) {
-      slot.ready = false;
+      unready(s, slot);
       markAll();
       return;
     }

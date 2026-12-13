@@ -950,7 +950,11 @@ export interface SwingContext {
 
 export interface SwingState {
   phase: 'ready' | 'backswing' | 'forward' | 'done' | 'cancelled';
-  /** Live power marker, 0..1.15. */
+  /**
+   * The needle's place on the meter's power scale, 0..1.15. In the backswing it is the live power.
+   * In the forward phase it runs from the locked power down to 0 at the release line, at one speed,
+   * and on below zero for a late press. When done it shows where the needle stopped.
+   */
   power: number;
   /** Power once locked in, or null. */
   lockedPower: number | null;
@@ -1114,8 +1118,9 @@ export interface HudViewModel {
   swing: SwingState | null;
   /**
    * Where the meter will be over the next moments, on the wall clock, so the HUD can move it
-   * smoothly between frames and through long ones. A null part is not moving. Without this the
-   * HUD draws `swing` as it arrives.
+   * smoothly between frames and through long ones. Both tracks are on the meter's power scale
+   * (see SwingState.power). A null part is not moving. Without this the HUD draws `swing` as it
+   * arrives.
    */
   meterTracks?: { power: MeterTrack | null; marker: MeterTrack | null } | null;
   /** Caddie's power tick for the meter, 0..1, or null. */

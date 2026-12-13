@@ -4,7 +4,7 @@
  * Positions are meters for a 1.8 m golfer and scale with height. Angles are degrees.
  */
 import * as THREE from 'three';
-import { emptySpec, frameQ, GRIPS, type GripName, type PoseSolver, type PoseSpec, type SocketKind, type Solved } from './pose';
+import { emptySpec, frameQ, GRIPS, type Foot, type GripName, type HandTarget, type PoseSolver, type PoseSpec, type SocketKind, type Solved } from './pose';
 import { bi } from './rig';
 
 export type V3 = [number, number, number];
@@ -198,6 +198,11 @@ function sample(m: Motion, c: Channel, u: number): number[] {
   return t.eval(u, _s);
 }
 
+function footFrom(m: Motion, c: 'fr' | 'fl', u: number, scale: number, f: Foot): void {
+  const s = sample(m, c, u);
+  f.x = s[0] * scale; f.z = s[1] * scale; f.yaw = s[2]; f.heel = s[3]; f.lift = Math.max(0, s[4]) * scale;
+}
+
 /**
  * Fill a pose spec from a motion at time u. `scale` is height / 1.8. Also returns where the disc
  * would be, for motions that drive the hand by the disc.
@@ -215,10 +220,8 @@ export function evalMotion(m: Motion, u: number, scale: number, solver: PoseSolv
   spec.chest.set(s[0], s[1], s[2]);
   s = sample(m, 'look', u);
   spec.look.set(s[0], s[1], s[2]);
-  for (const [c, f] of [['fr', spec.footR], ['fl', spec.footL]] as const) {
-    s = sample(m, c, u);
-    f.x = s[0] * scale; f.z = s[1] * scale; f.yaw = s[2]; f.heel = s[3]; f.lift = Math.max(0, s[4]) * scale;
-  }
+  footFrom(m, 'fr', u, scale, spec.footR);
+  footFrom(m, 'fl', u, scale, spec.footL);
   if (m.discDriven) {
     s = sample(m, 'dp', u);
     _a.set(s[0] * scale, s[1] * scale, s[2] * scale);
@@ -262,6 +265,8 @@ export function evalMotion(m: Motion, u: number, scale: number, solver: PoseSolv
   return spec;
 }
 
+const UPPERARM_R = bi('upperarm_R'), FOREARM_R = bi('forearm_R');
+
 /** Sine of the most the wrist bends out of the disc plane. */
 const MAX_WRIST_SIN = Math.sin((38 * Math.PI) / 180);
 const _f = new THREE.Vector3(), _n = new THREE.Vector3(), _g = new THREE.Vector3(), _p = new THREE.Vector3();
@@ -287,7 +292,7 @@ export function solveMotion(m: Motion, u: number, scale: number, solver: PoseSol
   _n.set(s[0], s[1], s[2]).normalize();
   // Aim the hand along the line from the elbow to the disc: the disc is fixed, so this settles fast.
   for (let iter = 0; iter < 3; iter++) {
-    _f.copy(_p).sub(sol.pos[bi(iter === 0 ? 'upperarm_R' : 'forearm_R')]).normalize();
+    _f.copy(_p).sub(sol.pos[iter === 0 ? UPPERARM_R : FOREARM_R]).normalize();
     // Tilt the disc rather than bend the wrist past what a wrist can do.
     const c = _f.dot(_n);
     if (Math.abs(c) > MAX_WRIST_SIN) {
@@ -301,24 +306,28 @@ export function solveMotion(m: Motion, u: number, scale: number, solver: PoseSol
   void _q;
 }
 
-/** Blend b into a by w (positions and angles linearly, rotations by slerp). */
+function blendFoot(fa: Foot, fb: Foot, w: number, fo: Foot): void {
+  fo.x = fa.x + (fb.x - fa.x) * w; fo.z = fa.z + (fb.z - fa.z) * w; fo.yaw = fa.yaw + (fb.yaw - fa.yaw) * w;
+  fo.heel = fa.heel + (fb.heel - fa.heel) * w; fo.lift = fa.lift + (fb.lift - fa.lift) * w;
+}
+
+function blendHand(ha: HandTarget, hb: HandTarget, w: number, ho: HandTarget): void {
+  ho.p.copy(ha.p).lerp(hb.p, w);
+  ho.q.slerpQuaternions(ha.q, hb.q, w);
+}
+
+/** Blend b into a by w (positions and angles linearly, rotations by slerp). Allocates nothing: it runs every swing frame. */
 export function blendSpec(a: PoseSpec, b: PoseSpec, w: number, out: PoseSpec): PoseSpec {
-  const lv = (x: THREE.Vector3, y: THREE.Vector3, o: THREE.Vector3) => o.copy(x).lerp(y, w);
-  lv(a.pelvis, b.pelvis, out.pelvis);
-  lv(a.hips, b.hips, out.hips);
-  lv(a.chest, b.chest, out.chest);
-  lv(a.look, b.look, out.look);
-  for (const k of ['footL', 'footR'] as const) {
-    const fa = a[k], fb = b[k], fo = out[k];
-    fo.x = fa.x + (fb.x - fa.x) * w; fo.z = fa.z + (fb.z - fa.z) * w; fo.yaw = fa.yaw + (fb.yaw - fa.yaw) * w;
-    fo.heel = fa.heel + (fb.heel - fa.heel) * w; fo.lift = fa.lift + (fb.lift - fa.lift) * w;
-  }
-  for (const k of ['handL', 'handR'] as const) {
-    out[k].p.copy(a[k].p).lerp(b[k].p, w);
-    out[k].q.slerpQuaternions(a[k].q, b[k].q, w);
-  }
-  lv(a.poleL, b.poleL, out.poleL).normalize();
-  lv(a.poleR, b.poleR, out.poleR).normalize();
+  out.pelvis.copy(a.pelvis).lerp(b.pelvis, w);
+  out.hips.copy(a.hips).lerp(b.hips, w);
+  out.chest.copy(a.chest).lerp(b.chest, w);
+  out.look.copy(a.look).lerp(b.look, w);
+  blendFoot(a.footL, b.footL, w, out.footL);
+  blendFoot(a.footR, b.footR, w, out.footR);
+  blendHand(a.handL, b.handL, w, out.handL);
+  blendHand(a.handR, b.handR, w, out.handR);
+  out.poleL.copy(a.poleL).lerp(b.poleL, w).normalize();
+  out.poleR.copy(a.poleR).lerp(b.poleR, w).normalize();
   for (let i = 0; i < GRIPS.length; i++) {
     out.gripL[i] = a.gripL[i] + (b.gripL[i] - a.gripL[i]) * w;
     out.gripR[i] = a.gripR[i] + (b.gripR[i] - a.gripR[i]) * w;

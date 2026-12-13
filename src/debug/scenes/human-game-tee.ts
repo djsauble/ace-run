@@ -225,6 +225,8 @@ const scene: DebugScene = async ({ canvas, root, params: p, ready }) => {
     }));
   }
   window.__HG = out;
+  // For profiling tools that drive the golfers frame by frame (allocation, timing).
+  (window as unknown as { __HGviews: unknown }).__HGviews = { views, gr };
   if (p.get('hud') !== '0') {
     const el = document.createElement('div');
     el.textContent = `${course.name} ${world.number} ${time} · ${poses.join(' ')} ${style ?? ''} ${shot} · ${defs.map((d) => d.id).join(', ')}`;

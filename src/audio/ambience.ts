@@ -39,8 +39,9 @@ const MIX: Record<ThemeId, ThemeMix> = {
   forest: { gust: 0.3, gustRates: [0.047, 0.11, 0.021], hiss: { type: 'highpass', f: 2600, q: 0.6, base: 0.02, wind: 0.16 }, windBase: 0.025 },
   // Open: big wind that breathes slowly, grass hiss.
   links: { gust: 0.42, gustRates: [0.061, 0.13, 0.027], hiss: { type: 'bandpass', f: 3200, q: 0.5, base: 0.015, wind: 0.12 }, windBase: 0.03 },
-  // Dry: gusty, with sand hiss and a whistle over rock.
-  desert: { gust: 0.5, gustRates: [0.071, 0.17, 0.031], hiss: { type: 'bandpass', f: 1800, q: 0.7, base: 0.02, wind: 0.14 }, windBase: 0.025 },
+  // Dry: gusty, with sand hiss and a whistle over rock. With no creek or sea under it, calm air
+  // measured 15 LU under the other beds at the old 0.02 hiss floor; a little more air remains.
+  desert: { gust: 0.5, gustRates: [0.071, 0.17, 0.031], hiss: { type: 'bandpass', f: 1800, q: 0.7, base: 0.045, wind: 0.14 }, windBase: 0.04 },
 };
 
 export function createBed(

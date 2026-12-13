@@ -4,7 +4,7 @@ import { COURSES } from '../../courses';
 import { GOLFERS } from '../../data';
 import type { DeviceId, GameMode } from '../../core/types';
 import {
-  activeSlot, applyPress, canStart, claim, createLobby, defaultPrefs, deviceName, displayNames, isShared, joinedSlots, lobbyMemory,
+  activeSlot, applyPress, backTarget, canStart, claim, createLobby, defaultPrefs, deviceName, displayNames, isShared, joinedSlots, lobbyMemory,
   lobbyPlayers, lobbyStatus, openSlots, playersText, sanitizePrefs, slotRows, syncDevices, type LobbyPress, type LobbyState,
 } from '../lobbyModel';
 import { defaultSetup, golferOrder, toRoundConfig, validateRoundConfig } from '../setupModel';
@@ -190,6 +190,104 @@ describe('lobby: one device for several players', () => {
     expect(canStart(s)).toBe(true);
     // Back un-readies the newest first.
     press(s, 'kbm', 'back');
+    expect(s.slots.map((x) => x.ready)).toEqual([true, false, false, false]);
+  });
+
+  it('steps Back through a shared device newest first, un-readying everyone before removing anyone', () => {
+    const s = lobby();
+    press(s, 'pad0', 'join');
+    press(s, 'pad0', 'add');
+    press(s, 'pad0', 'add');
+    press(s, 'pad0', 'join');
+    press(s, 'pad0', 'join');
+    press(s, 'pad0', 'join');
+    expect(s.slots.map((x) => x.ready)).toEqual([true, true, true, false]);
+    // Each Back reaches one older player and hands them the controller; nobody leaves yet.
+    expect(backTarget(s, 'pad0')).toEqual({ slot: s.slots[2], act: 'unready' });
+    expect(press(s, 'pad0', 'back')).toEqual([{ kind: 'unready', slot: 2 }]);
+    expect(activeSlot(s, 'pad0')).toBe(s.slots[2]);
+    expect(press(s, 'pad0', 'back')).toEqual([{ kind: 'unready', slot: 1 }]);
+    expect(activeSlot(s, 'pad0')).toBe(s.slots[1]);
+    expect(press(s, 'pad0', 'back')).toEqual([{ kind: 'unready', slot: 0 }]);
+    expect(activeSlot(s, 'pad0')).toBe(s.slots[0]);
+    expect(joinedSlots(s)).toHaveLength(3);
+    // The oldest is the one on the controller now: changing it leaves the others alone.
+    const g = s.slots.map((x) => x.golferId);
+    press(s, 'pad0', 'right');
+    expect(s.slots[0].golferId).not.toBe(g[0]);
+    expect(s.slots[1].golferId).toBe(g[1]);
+    expect(s.slots[2].golferId).toBe(g[2]);
+    // With nobody on it ready, Back removes the one it drives, and the controller turns to the next.
+    expect(backTarget(s, 'pad0')).toEqual({ slot: s.slots[0], act: 'leave' });
+    expect(press(s, 'pad0', 'back')).toEqual([{ kind: 'left', slot: 0, device: 'pad0' }]);
+    expect(activeSlot(s, 'pad0')).toBe(s.slots[1]);
+  });
+
+  it('reaches an older ready player without removing the newer one, then picks up the newer one after', () => {
+    const s = lobby();
+    press(s, 'kbm', 'join');
+    press(s, 'kbm', 'join');
+    press(s, 'kbm', 'add');
+    // Slot 0 is ready; slot 1 was just added and is on the keyboard.
+    expect(activeSlot(s, 'kbm')).toBe(s.slots[1]);
+    expect(backTarget(s, 'kbm')).toEqual({ slot: s.slots[0], act: 'unready' });
+    press(s, 'kbm', 'back');
+    expect(s.slots.map((x) => x.device)).toEqual(['kbm', 'kbm', null, null]);
+    expect(activeSlot(s, 'kbm')).toBe(s.slots[0]);
+    press(s, 'kbm', 'join');
+    // Ready again, the keyboard goes back to the newer player where it left off.
+    expect(activeSlot(s, 'kbm')).toBe(s.slots[1]);
+    press(s, 'kbm', 'join');
+    expect(canStart(s)).toBe(true);
+  });
+
+  it('lets the player on the controller leave when only newer players are ready', () => {
+    const s = lobby();
+    press(s, 'kbm', 'join');
+    press(s, 'kbm', 'add');
+    press(s, 'kbm', 'join');
+    // Slot 1 is ready, so the keyboard drives slot 0; Back has no older player to reach.
+    expect(activeSlot(s, 'kbm')).toBe(s.slots[0]);
+    expect(backTarget(s, 'kbm')).toEqual({ slot: s.slots[0], act: 'leave' });
+    press(s, 'kbm', 'back');
+    expect(s.slots.map((x) => x.device)).toEqual([null, 'kbm', null, null]);
+    expect(s.slots[1].ready).toBe(true);
+  });
+
+  it('closes open options before it reaches another player', () => {
+    const s = lobby();
+    press(s, 'pad1', 'join');
+    press(s, 'pad1', 'join');
+    press(s, 'pad1', 'add');
+    press(s, 'pad1', 'down');
+    expect(backTarget(s, 'pad1')).toEqual({ slot: s.slots[1], act: 'close' });
+    press(s, 'pad1', 'back');
+    expect(s.slots[1].cursor).toBe(0);
+    expect(s.slots[0].ready).toBe(true);
+  });
+
+  it('keeps the single-player rule: Back un-readies, then leaves', () => {
+    const s = lobby();
+    press(s, 'pad0', 'join');
+    press(s, 'pad0', 'join');
+    expect(backTarget(s, 'pad0')).toEqual({ slot: s.slots[0], act: 'unready' });
+    press(s, 'pad0', 'back');
+    expect(backTarget(s, 'pad0')).toEqual({ slot: s.slots[0], act: 'leave' });
+    press(s, 'pad0', 'back');
+    expect(backTarget(s, 'pad0')).toBeNull();
+    expect(joinedSlots(s)).toHaveLength(0);
+  });
+
+  it('acts only on the pressing device’s players', () => {
+    const s = lobby();
+    press(s, 'pad0', 'join');
+    press(s, 'pad0', 'join');
+    press(s, 'pad1', 'join');
+    press(s, 'pad1', 'add');
+    press(s, 'pad1', 'join');
+    press(s, 'pad1', 'join');
+    press(s, 'pad1', 'back');
+    press(s, 'pad1', 'back');
     expect(s.slots.map((x) => x.ready)).toEqual([true, false, false, false]);
   });
 

@@ -7,6 +7,7 @@ import { Vector3 } from 'three';
 import { angleDiff, dirToHeading, headingToDir } from '../../core/math';
 import type { FlightEventType, HoleWorld, ThrowResult, TreeInstance } from '../../core/types';
 import { approach } from './blend';
+import { clutterGap, gatherClutter, segmentBlocked, type Blob } from './clutter';
 import { CAM } from './config';
 import { insideTree, surfaceY } from './constrain';
 
@@ -183,8 +184,16 @@ function buildPlan(result: ThrowResult, world: HoleWorld | null): FlightPlan {
 }
 
 const trees: TreeInstance[] = [];
+const blobs: Blob[] = [];
 
-/** Count, for each side, how often a chase camera there would sit in a crown; prefer the clearer one. */
+/** True when a camera here sits in or right against a crown, a trunk, a shrub, or a rock. */
+function crowded(world: HoleWorld, x: number, y: number, z: number): boolean {
+  if (insideTree(world, x, y, z, undefined, false)) return true;
+  gatherClutter(world, x, z, CAM.clutter.lensMargin + 0.5, blobs);
+  return clutterGap(blobs, x, y, z) < CAM.clutter.lensMargin;
+}
+
+/** Count, for each side, how often a chase camera there would sit in a crown, shrub, or rock; prefer the clearer one. */
 function pickChaseSide(world: HoleWorld, anchor: Float32Array, heading: Float32Array, n: number, hz: number, tEnd: number): number {
   const F = CAM.flight;
   const step = Math.max(1, Math.round(hz * 0.2));
@@ -196,8 +205,8 @@ function pickChaseSide(world: HoleWorld, anchor: Float32Array, heading: Float32A
     const bx = anchor[i * 3] - d.x * F.behind;
     const bz = anchor[i * 3 + 2] - d.z * F.behind;
     const y = anchor[i * 3 + 1] + F.above;
-    if (insideTree(world, bx - d.z * F.side, y, bz + d.x * F.side)) right++;
-    if (insideTree(world, bx + d.z * F.side, y, bz - d.x * F.side)) left++;
+    if (crowded(world, bx - d.z * F.side, y, bz + d.x * F.side)) right++;
+    if (crowded(world, bx + d.z * F.side, y, bz - d.x * F.side)) left++;
   }
   return left < right ? -1 : right < left ? 1 : 0;
 }
@@ -228,7 +237,10 @@ function chooseLandingCamera(world: HoleWorld | null, landing: Vector3, rest: Ve
       const swing = Math.abs(angleDiff(Math.atan2(z - landing.z, x - landing.x), Math.atan2(fromZ - landing.z, fromX - landing.x)));
       score += (swing / Math.PI) * 4;
       if (world) {
-        if (insideTree(world, x, y, z)) score += 10;
+        if (insideTree(world, x, y, z, undefined, false)) score += 10;
+        // A shrub or rock at the lens fills the frame as surely as a crown does.
+        gatherClutter(world, x, z, CAM.clutter.lensMargin + 0.5, blobs);
+        if (clutterGap(blobs, x, y, z) < CAM.clutter.lensMargin) score += 10;
         score += 5 * blockedLines(world, p, landing.x, landing.y + 0.3, landing.z);
         score += 3 * blockedLines(world, p, rest.x, rest.y + 0.3, rest.z);
         if (Math.hypot(rest.x - x, rest.z - z) > 30) score += 2;
@@ -242,7 +254,7 @@ function chooseLandingCamera(world: HoleWorld | null, landing: Vector3, rest: Ve
   return best!;
 }
 
-/** Number of trunk and terrain blockers on the line from the camera to a point, capped at 2. */
+/** Number of trunk, shrub, rock, and terrain blockers on the line from the camera to a point, capped at 2. */
 function blockedLines(world: HoleWorld, cam: Vector3, x: number, y: number, z: number): number {
   let hits = 0;
   const dx = x - cam.x;
@@ -271,6 +283,9 @@ function blockedLines(world: HoleWorld, cam: Vector3, x: number, y: number, z: n
     const margin = 0.15 + 1.2 * Math.max(0, 1 - (u * len) / 6);
     if (d < t.trunkRadius + margin && u > 0.02 && u < 0.95) hits++;
   }
+  // Shrubs and rocks low across the line hide a disc on the grass.
+  gatherClutter(world, cam.x + dx / 2, cam.z + dz / 2, len / 2 + 0.5, blobs);
+  if (blobs.length && segmentBlocked(blobs, cam, x, y, z)) hits++;
   return Math.min(2, hits);
 }
 

@@ -111,13 +111,18 @@ const SHELL_FRAG = /* glsl */ `
 varying vec2 vFh;
 varying vec2 vFhDa;
 uniform vec3 facialHairColor;
-uniform float facialHairCells, facialHairCurl, facialHairStreak;
+uniform float facialHairCells, facialHairCurl, facialHairStreak, facialHairL;
+uniform int facialHairCode;
 float fhHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+${BEARD_MASK_GLSL}
 `;
 
-function shellMaterial(color: string, cellsPerCm: number, curl: number, streak: number): THREE.MeshStandardMaterial {
+function shellMaterial(color: string, cellsPerCm: number, curl: number, streak: number, code: number, L: number): THREE.MeshStandardMaterial {
   const uniforms = {
     facialHairColor: { value: new THREE.Color(color) },
+    // The face's own styles take their mask per fragment; a long beard's hanging wedge has no face UVs.
+    facialHairCode: { value: code === STYLE_CODE.longBeard ? 0 : code },
+    facialHairL: { value: L },
     facialHairUv: { value: new THREE.Vector3(FACE_UV.eyeU, FACE_UV.eyeV, FACE_UV.cm) },
     facialHairCells: { value: cellsPerCm },
     facialHairCurl: { value: curl },
@@ -144,6 +149,9 @@ material.specularColorBlended *= 0.25;`)
     diffuseColor.rgb = facialHairColor * (1.3 + 0.5 * fhHash(cg));
     diffuseColor.a = 1.0;
   } else {
+  // The mask per fragment, not per vertex: interpolated across the face's centimeter-sized triangles,
+  // the beard's edge (the cheek line, the lip line) came out as a sawtooth along their edges.
+  if (facialHairCode > 0) m = fhMask(facialHairCode, facialHairL, vFhDa.x, vFhDa.y, 0.0);
   // Strands lean down the face as they grow, and curl a little.
   vec2 g = vFhDa * facialHairCells;
   // Short growth lies down the face in fine streaks, not round stubs; below the jaw a long beard
@@ -168,7 +176,7 @@ material.specularColorBlended *= 0.25;`)
   }
 }`);
   };
-  mat.customProgramCacheKey = () => 'human-beard-shell-v2';
+  mat.customProgramCacheKey = () => 'human-beard-shell-v3';
   return mat;
 }
 
@@ -258,7 +266,7 @@ export function buildFacialHair(ctx: PartContext): PartResult {
   // round cells seen along a jaw read as a dotted patch rather than hair.
   const long = code === STYLE_CODE.longBeard;
   const cells = long ? 5 : 6.5 + 6 * (1 - L);
-  const mat = shellMaterial(fh.color, cells, long ? 0.5 : 0.3, long ? 1 : 0.4 + 0.5 * L);
+  const mat = shellMaterial(fh.color, cells, long ? 0.5 : 0.3, long ? 1 : 0.4 + 0.5 * L, code, L);
   const mesh = createSkinnedMesh(ctx, geo, mat, { name: 'facialHair', castShadow: false });
   return {
     objects: [mesh],

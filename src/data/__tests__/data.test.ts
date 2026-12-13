@@ -299,10 +299,16 @@ describe('photo golfers', () => {
 
 describe('tables', () => {
   it('difficulty matches section 18', () => {
-    expect(DIFFICULTIES.rookie).toMatchObject({ meterSpeed: 0.75, sweetSpot: 1.6, errorScale: 0.55, noiseScale: 0.6, windScale: 0.6, preview: 'full', puttAssist: 'aimAndLine', caddieAuto: true });
+    // errorScale and noiseScale are balance numbers (DESIGN §19), so only their shape is pinned here.
+    expect(DIFFICULTIES.rookie).toMatchObject({ meterSpeed: 0.75, sweetSpot: 1.6, windScale: 0.6, preview: 'full', puttAssist: 'aimAndLine', caddieAuto: true });
     expect(DIFFICULTIES.amateur).toMatchObject({ meterSpeed: 1, sweetSpot: 1, errorScale: 1, noiseScale: 1, windScale: 1, preview: 'full', puttAssist: 'aimAndLine', caddieAuto: true });
-    expect(DIFFICULTIES.pro).toMatchObject({ meterSpeed: 1.2, sweetSpot: 0.75, errorScale: 1.3, noiseScale: 1.15, windScale: 1, preview: 'noWind', puttAssist: 'line', caddieAuto: true });
-    expect(DIFFICULTIES.tour).toMatchObject({ meterSpeed: 1.4, sweetSpot: 0.55, errorScale: 1.6, noiseScale: 1.3, windScale: 1, preview: 'landing', puttAssist: 'none', caddieAuto: false });
+    expect(DIFFICULTIES.pro).toMatchObject({ meterSpeed: 1.2, sweetSpot: 0.75, windScale: 1, preview: 'noWind', puttAssist: 'line', caddieAuto: true });
+    expect(DIFFICULTIES.tour).toMatchObject({ meterSpeed: 1.4, sweetSpot: 0.55, windScale: 1, preview: 'landing', puttAssist: 'none', caddieAuto: false });
+    const ladder = [DIFFICULTIES.rookie, DIFFICULTIES.amateur, DIFFICULTIES.pro, DIFFICULTIES.tour];
+    for (let i = 1; i < ladder.length; i++) {
+      expect(ladder[i].errorScale, ladder[i].id).toBeGreaterThan(ladder[i - 1].errorScale);
+      expect(ladder[i].noiseScale, ladder[i].id).toBeGreaterThanOrEqual(ladder[i - 1].noiseScale);
+    }
     for (const [k, d] of Object.entries(DIFFICULTIES)) expect(d.id).toBe(k);
   });
   it('personas match section 18', () => {

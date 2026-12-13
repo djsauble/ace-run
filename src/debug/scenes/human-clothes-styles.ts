@@ -4,11 +4,12 @@
  * body's rows over the feminine body's) picks the body, or `&golfer=<id>`. `&set=tops` (default): tee, polo,
  * longSleeve, buttonUp (plaid over a tee), hoodie, hoodie with the hood up, tank, jersey, plus a
  * striped button-up. `&set=bottoms`: shorts, pants, joggers under a tee and a hoodie.
- * `&view=front,side,back` (default all three), `&pose=idle` (default) or `bind` or a clip, `&t=`.
+ * `&view=front,side,back` (default all three), `&pose=idle` (default) or `bind` or a clip, `&t=`, or a
+ * throw frame (`&pose=f0.2&style=forehand`).
  * `&frame=upper` frames the chest and head; `&frame=legs` the hips down; `&frame=feet` the hems and shoes; `&frame=neck` collars and hoods; `chest`; `hips`.
  */
 import * as THREE from 'three';
-import type { CharacterClip, DebugScene, GolferAppearance, GolferDef } from '../../core/types';
+import type { CharacterClip, DebugScene, GolferAppearance, GolferDef, ThrowStyle } from '../../core/types';
 import { GOLFERS, golferById } from '../../data/golfers';
 import { loadHumanAsset } from '../../render/human/asset';
 import { createHumanStudio, humanCaption } from '../../render/human/studio';
@@ -72,6 +73,8 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     const views: HumanView[] = outfits.map((o, i) => {
       const v = createHumanView(asset, own ? ownDefs[i] : dress(base, o, i));
       if (pose === 'bind') v.setBindPose();
+      // A throw frame: b<t> (backswing) or f<t> (forward), with &style= (default the golfer's own).
+      else if (/^[bf][0-9.]+$/.test(pose)) v.setThrowPose((params.get('style') as ThrowStyle | null) ?? v.def.preferredStyle, 'drive', pose[0] === 'b' ? 'backswing' : 'forward', Number(pose.slice(1)));
       else v.setClipPose(pose as CharacterClip, t);
       v.object.position.set(i * 3, 0, gi * 4);
       studio.scene.add(v.object);
@@ -83,7 +86,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   // Inspection: `&nobody=1` hides the body, `&nomesh=1` the garments, `&show=top+collar` all but
   // the named garment meshes, `&wire=1` draws garments as wireframes.
   const CLOTH = new Set(['top', 'bottom', 'collar', 'buttons', 'undershirt', 'pocket', 'hood', 'cords']);
-  const show = params.get('show')?.split('+');
+  const show = params.get('show')?.split(/[+ ,]/);
   for (const v of all) {
     v.object.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -101,8 +104,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const rowH = Math.floor(Hpx / rows.length), colW = Math.floor(W / outfits.length);
   const cam = new THREE.PerspectiveCamera(10, colW / rowH, 0.1, 200);
   const frameOf = (Hm: number) => {
-    const span = frame === 'upper' ? 0.75 : frame === 'legs' ? 1.05 : frame === 'feet' ? 0.42 : frame === 'neck' ? 0.36 : frame === 'chest' ? 0.45 : frame === 'hips' ? 0.55 : frame === 'seat' ? 0.22 : Hm * 1.08;
-    const cy = frame === 'upper' ? Hm * 0.8 : frame === 'legs' ? 0.5 : frame === 'feet' ? 0.16 : frame === 'neck' ? Hm * 0.84 : frame === 'chest' ? Hm * 0.71 : frame === 'hips' ? Hm * 0.53 : frame === 'seat' ? Hm * 0.5 : Hm * 0.52;
+    // &span= (meters) and &cy= (share of height) frame any close-up; &cx= (meters) pans across.
+    const span = params.get('span') ? Number(params.get('span')) : frame === 'upper' ? 0.75 : frame === 'legs' ? 1.05 : frame === 'feet' ? 0.42 : frame === 'neck' ? 0.36 : frame === 'chest' ? 0.45 : frame === 'hips' ? 0.55 : frame === 'seat' ? 0.22 : Hm * 1.08;
+    const cy = params.get('cy') ? Hm * Number(params.get('cy')) : frame === 'upper' ? Hm * 0.8 : frame === 'legs' ? 0.5 : frame === 'feet' ? 0.16 : frame === 'neck' ? Hm * 0.84 : frame === 'chest' ? Hm * 0.71 : frame === 'hips' ? Hm * 0.53 : frame === 'seat' ? Hm * 0.5 : Hm * 0.52;
     return { cy, dist: (span / 2) / Math.tan((cam.fov * Math.PI) / 360) };
   };
   studio.floor.visible = frame !== 'upper';
@@ -121,8 +125,10 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
         const { cy, dist } = frameOf(v.def.appearance.heightM);
         const az = view === 'side' ? Math.PI / 2 : view === 'back' ? Math.PI : view === 'three' ? Math.PI / 5 : 0;
         const p = v.object.position;
-        cam.position.set(p.x + Math.sin(az) * dist, cy + 0.05, p.z - Math.cos(az) * dist);
-        cam.lookAt(p.x, cy, p.z);
+        const cx = Number(params.get('cx') ?? 0);
+        const rx = -Math.cos(az) * cx, rz = -Math.sin(az) * cx;
+        cam.position.set(p.x + Math.sin(az) * dist + rx, cy + 0.05, p.z - Math.cos(az) * dist + rz);
+        cam.lookAt(p.x + rx, cy, p.z + rz);
         cam.updateProjectionMatrix();
         studio.aimShadow(new THREE.Vector3(p.x, 0.9, p.z), 1.6);
         r.render(studio.scene, cam);

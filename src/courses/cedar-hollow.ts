@@ -53,8 +53,8 @@ export const cedarHollow: CourseDef = {
       number: 3, name: 'Alder Run', par: 3, seed: 1313,
       path: [
         { x: 0, z: 0, w: 7 },
-        { x: 3, z: -55, w: 7 },
-        { x: 16, z: -106, w: 7.5 },
+        { x: 3, z: -55, w: 7.5 },
+        { x: 12, z: -105, w: 7.5 },
       ],
       amTeeAt: 0.17,
       // The valley falls away from the tee, so the creek runs with the hole.
@@ -64,7 +64,8 @@ export const cedarHollow: CourseDef = {
       ],
       vegetation: {
         density: 42,
-        clearings: [{ x: -9, z: -48, radius: 10 }],
+        margin: 3,
+        clearings: [{ x: -9, z: -48, radius: 10 }, { x: 14, z: -72, radius: 7 }],
       },
       tip: 'Creek left the whole way. Start it right and let it fade home.',
     },
@@ -73,16 +74,17 @@ export const cedarHollow: CourseDef = {
     {
       number: 4, name: 'Switchback', par: 4, seed: 1414,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: 0, z: -70, w: 7.5, y: 2 },
-        { x: 4, z: -118, w: 8, y: 4 },
-        { x: 45, z: -150, w: 7, y: 7 },
-        { x: 88, z: -165, w: 7, y: 9 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: 0, z: -58, w: 8, y: 2 },
+        { x: 3, z: -100, w: 9, y: 3 },
+        { x: 40, z: -121, w: 8, y: 6 },
+        { x: 84, z: -145, w: 7.5, y: 9 },
       ],
       amTeeAt: 0.2,
       vegetation: {
         density: 45,
-        groves: [{ x: -22, z: -135, radius: 14, density: 75 }],
+        margin: 3,
+        groves: [{ x: -22, z: -120, radius: 13, density: 75 }],
       },
       tip: 'Park it at the elbow. The second shot climbs, so take more disc.',
     },
@@ -93,11 +95,18 @@ export const cedarHollow: CourseDef = {
       path: [
         { x: 0, z: 0, w: 5 },
         { x: 1, z: -36, w: 5, y: -3 },
-        { x: 0, z: -74, w: 5.5, y: -6 },
+        { x: 0, z: -74, w: 6, y: -6 },
       ],
       amTeeAt: 0.16,
       exposure: 0.15,
-      vegetation: { density: 55, mix: { cedar: 0.5, fir: 0.3, maple: 0.05, snag: 0.05, shrub: 0.1 } },
+      greenRadius: 10,
+      vegetation: {
+        density: 55,
+        margin: 2,
+        mix: { cedar: 0.5, fir: 0.3, maple: 0.05, snag: 0.05, shrub: 0.1 },
+        // The tunnel opens into a small glade at the basket.
+        clearings: [{ x: 0, z: -72, radius: 13 }],
+      },
       tip: 'A tunnel. Low, flat, and smooth. Let the hill finish it.',
     },
 
@@ -105,17 +114,20 @@ export const cedarHollow: CourseDef = {
     {
       number: 6, name: 'Deadfall', par: 3, seed: 1616,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: 0, z: -50, w: 7, y: 2 },
-        { x: -26, z: -86, w: 7, y: 5 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: -3, z: -50, w: 8, y: 2 },
+        { x: -22, z: -88, w: 7.5, y: 5 },
       ],
       amTeeAt: 0.18,
-      terrain: { features: [{ kind: 'mound', x: -40, z: -100, radius: 10, height: 2 }] },
+      terrain: { features: [{ kind: 'mound', x: -38, z: -102, radius: 10, height: 2 }] },
       vegetation: {
         density: 40,
-        singles: [{ x: -11, z: -60, species: 'snag', scale: 0.9 }],
+        margin: 3,
+        // The old deadfall opened the inside of the corner; a hyzer can ride it to the shelf.
+        clearings: [{ x: -15, z: -50, radius: 8 }],
+        singles: [{ x: -8, z: -64, species: 'snag', scale: 0.9 }],
       },
-      rocks: [{ x: -12, z: -96, radius: 1.6 }, { x: -40, z: -74, radius: 1.3 }],
+      rocks: [{ x: -9, z: -98, radius: 1.6 }, { x: -37, z: -78, radius: 1.3 }],
       tip: 'Up and left to a shelf. Come up short and the slope hands it back.',
     },
 
@@ -124,15 +136,17 @@ export const cedarHollow: CourseDef = {
       number: 7, name: 'Big Cedar', par: 3, seed: 1717,
       path: [
         { x: 0, z: 0, w: 8 },
-        { x: 5, z: -66, w: 8, y: 2 },
-        { x: 18, z: -126, w: 7, y: 4 },
+        { x: 5, z: -62, w: 8, y: 2 },
+        { x: 16, z: -118, w: 7.5, y: 4 },
       ],
       amTeeAt: 0.18,
       vegetation: {
         density: 42,
-        singles: [{ x: -1, z: -66, species: 'cedar', scale: 1.2 }],
+        margin: 3,
+        clearings: [{ x: 10, z: -100, radius: 10 }],
+        singles: [{ x: -1, z: -62, species: 'cedar', scale: 1.2 }],
       },
-      mandos: [{ x: -1, z: -66, pass: 'right', reach: 40, dropZone: { x: 8, z: -76 } }],
+      mandos: [{ x: -1, z: -62, pass: 'right', reach: 40, dropZone: { x: 8, z: -72 } }],
       tip: 'The old cedar is a mando. Pass it on the right. A flat forehand fits.',
     },
 
@@ -141,8 +155,8 @@ export const cedarHollow: CourseDef = {
       number: 8, name: 'Hollow', par: 3, seed: 1818,
       path: [
         { x: 0, z: 0, w: 7 },
-        { x: 1, z: -38, w: 6.5 },
-        { x: 3, z: -110, w: 7 },
+        { x: 1, z: -38, w: 7 },
+        { x: 3, z: -108, w: 8 },
       ],
       amTeeAt: 0.13,
       // The hollow runs downhill to the east, so the creek in it flows that way without trenching.
@@ -158,7 +172,7 @@ export const cedarHollow: CourseDef = {
           { x: 30, z: -53 }, { x: 65, z: -60 }, { x: 105, z: -57 }, { x: 150, z: -64 },
         ] },
       ],
-      vegetation: { density: 38 },
+      vegetation: { density: 38, margin: 3, clearings: [{ x: -4, z: -96, radius: 14 }] },
       tip: 'Over the hollow and the creek. Short is wet. Long is a long putt. Pick long.',
     },
 
@@ -167,16 +181,17 @@ export const cedarHollow: CourseDef = {
       number: 9, name: 'Turnaround', par: 4, seed: 1919,
       path: [
         { x: 0, z: 0, w: 8 },
-        { x: 0, z: -58, w: 8, y: -4 },
-        { x: -3, z: -118, w: 8.5, y: -6 },
-        { x: -38, z: -138, w: 7, y: -4.5 },
-        { x: -98, z: -142, w: 7, y: -2 },
+        { x: 0, z: -56, w: 8.5, y: -4 },
+        { x: -2, z: -108, w: 9, y: -6 },
+        { x: -30, z: -128, w: 8, y: -4.5 },
+        { x: -82, z: -134, w: 7.5, y: -2 },
       ],
       amTeeAt: 0.19,
       vegetation: {
         density: 44,
+        margin: 3,
         // Through the turn is a wall of firs.
-        groves: [{ x: 4, z: -152, radius: 18, density: 72, mix: { fir: 3, cedar: 1 } }],
+        groves: [{ x: 8, z: -142, radius: 16, density: 72, mix: { fir: 3, cedar: 1 } }],
       },
       tip: 'Down the chute, then hard left at the bottom. A big hyzer turns the corner.',
     },
@@ -185,25 +200,25 @@ export const cedarHollow: CourseDef = {
     {
       number: 10, name: 'Salal', par: 3, seed: 2020,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: -2, z: -46, w: 7, bank: -0.06 },
-        { x: 14, z: -96, w: 7, bank: -0.04 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: -1, z: -46, w: 8, bank: -0.06 },
+        { x: 12, z: -94, w: 7.5, bank: -0.04 },
       ],
       amTeeAt: 0.17,
-      vegetation: { density: 38, shrubs: 22 },
+      vegetation: { density: 38, shrubs: 22, margin: 3, clearings: [{ x: 11, z: -50, radius: 8 }] },
       tip: 'Turn it over to the right, but land it soft. The ground falls into the salal.',
     },
 
     /* 11. The par 5: right, left, and a creek where the second lands. */
     {
-      number: 11, name: 'Old Growth', par: 5, seed: 2121,
+      number: 11, name: 'Old Growth', par: 5, seed: 2151,
       path: [
         { x: 0, z: 0, w: 8 },
-        { x: 0, z: -75, w: 8, y: 2 },
-        { x: 32, z: -142, w: 8.5, y: 3 },
-        { x: 36, z: -210, w: 7.5, y: 2 },
-        { x: 2, z: -268, w: 7, y: 4 },
-        { x: -22, z: -318, w: 7, y: 6 },
+        { x: 0, z: -60, w: 8.5, y: 1 },
+        { x: 6, z: -112, w: 9, y: 2 },
+        { x: 24, z: -168, w: 8.5, y: 3 },
+        { x: 20, z: -222, w: 8, y: 3 },
+        { x: 0, z: -296, w: 7.5, y: 6 },
       ],
       amTeeAt: 0.17,
       water: [
@@ -214,7 +229,9 @@ export const cedarHollow: CourseDef = {
       ],
       vegetation: {
         density: 48,
-        singles: [{ x: 18, z: -100, species: 'cedar', scale: 1.1 }],
+        margin: 3,
+        clearings: [{ x: 14, z: -74, radius: 8 }],
+        singles: [{ x: 26, z: -122, species: 'cedar', scale: 1.1 }],
       },
       tip: 'Three good throws. Lay the second up short of the creek, or carry it clean.',
     },
@@ -241,17 +258,20 @@ export const cedarHollow: CourseDef = {
     {
       number: 13, name: 'Snag Alley', par: 4, seed: 2323,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: 0, z: -90, w: 7, y: 1 },
-        { x: 15, z: -126, w: 7, y: 2 },
-        { x: 55, z: -150, w: 6.5, y: 2 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: 0, z: -80, w: 8, y: 1 },
+        { x: 3, z: -106, w: 8.5, y: 2 },
+        { x: 24, z: -127, w: 7.5, y: 2 },
+        { x: 50, z: -148, w: 7, y: 2 },
       ],
       amTeeAt: 0.17,
       vegetation: {
         density: 46,
+        margin: 3,
+        clearings: [{ x: 24, z: -110, radius: 9 }],
         singles: [{ x: 11, z: -96, species: 'snag', scale: 1.1 }],
       },
-      mandos: [{ x: 11, z: -96, pass: 'left', reach: 40, dropZone: { x: 4, z: -110 } }],
+      mandos: [{ x: 11, z: -96, pass: 'left', reach: 40, dropZone: { x: 2, z: -112 } }],
       tip: 'The snag is a mando. Go left of it, then turn right. Patience pays here.',
     },
 
@@ -259,12 +279,12 @@ export const cedarHollow: CourseDef = {
     {
       number: 14, name: 'Long Climb', par: 3, seed: 2424,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: 0, z: -55, w: 7, y: 5 },
-        { x: -14, z: -110, w: 7.5, y: 12 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: 0, z: -52, w: 7.5, y: 4 },
+        { x: -12, z: -104, w: 8, y: 11 },
       ],
       amTeeAt: 0.17,
-      vegetation: { density: 42 },
+      vegetation: { density: 42, margin: 3 },
       tip: 'All uphill. It plays long, so take more disc and let it sit at the top.',
     },
 
@@ -273,13 +293,15 @@ export const cedarHollow: CourseDef = {
       number: 15, name: 'Twin Firs', par: 3, seed: 2525,
       path: [
         { x: 0, z: 0, w: 9 },
-        { x: 0, z: -70, w: 9 },
-        { x: 3, z: -132, w: 8 },
+        { x: 0, z: -62, w: 9 },
+        { x: 1, z: -117, w: 8.5 },
       ],
       amTeeAt: 0.17,
       vegetation: {
         density: 40,
-        singles: [{ x: -3.5, z: -72, species: 'fir', scale: 1.1 }, { x: 3.5, z: -76, species: 'fir', scale: 1.1 }],
+        margin: 3.5,
+        clearings: [{ x: -4, z: -104, radius: 12 }],
+        singles: [{ x: -3.5, z: -62, species: 'fir', scale: 1.1 }, { x: 3.5, z: -66, species: 'fir', scale: 1.1 }],
       },
       tip: 'Left, right, or between the twins. Between is the short way to a bogey.',
     },
@@ -309,7 +331,8 @@ export const cedarHollow: CourseDef = {
       vegetation: {
         density: 40,
         mix: { fir: 0.3, cedar: 0.25, maple: 0.15, alder: 0.15, snag: 0.05, shrub: 0.1 },
-        clearings: [{ x: -26, z: -74, radius: 13 }, { x: 8, z: -76, radius: 26 }],
+        margin: 3,
+        clearings: [{ x: -26, z: -74, radius: 13 }, { x: 8, z: -76, radius: 26 }, { x: -8, z: -108, radius: 12 }],
       },
       dropZone: { x: -12, z: -54 },
       tip: 'All carry over the mill pond. Short arms, play left and pitch on.',
@@ -319,10 +342,11 @@ export const cedarHollow: CourseDef = {
     {
       number: 17, name: 'Creekside', par: 4, seed: 2727,
       path: [
-        { x: 0, z: 0, w: 7 },
-        { x: -2, z: -80, w: 7, y: -1 },
-        { x: 10, z: -150, w: 7, y: -2 },
-        { x: 45, z: -194, w: 6.5, y: -2 },
+        { x: 0, z: 0, w: 7.5 },
+        { x: -3, z: -60, w: 8, y: -1 },
+        { x: -4, z: -104, w: 9, y: -1.5 },
+        { x: 8, z: -150, w: 8, y: -2 },
+        { x: 32, z: -192, w: 7, y: -2 },
       ],
       amTeeAt: 0.18,
       water: [
@@ -330,27 +354,34 @@ export const cedarHollow: CourseDef = {
       ],
       vegetation: {
         density: 44,
-        clearings: [{ x: 13, z: -40, radius: 8 }, { x: 20, z: -105, radius: 10 }],
+        margin: 3,
+        clearings: [{ x: 13, z: -40, radius: 8 }, { x: 10, z: -94, radius: 10 }, { x: -16, z: -104, radius: 9 }, { x: 18, z: -178, radius: 8 }],
       },
       tip: 'Hug the creek and save a throw, or play left and stay dry. Your call.',
     },
 
-    /* 18. Off the bluff, an S to the lodge. Past the green is the lot. */
+    /* 18. Off the bluff to an old blowdown, then left to the lodge. Past the green is the lot. */
     {
       number: 18, name: 'Homeward', par: 4, seed: 2828,
       path: [
         { x: 0, z: 0, w: 8 },
-        { x: 0, z: -60, w: 8, y: -7 },
-        { x: -20, z: -128, w: 8, y: -9 },
-        { x: -10, z: -188, w: 7, y: -10 },
-        { x: 10, z: -236, w: 7, y: -10 },
+        { x: 0, z: -60, w: 8.5, y: -7 },
+        // The fairway runs through the blowdown, where a fading drive comes to rest.
+        { x: -8, z: -124, w: 9, y: -9 },
+        { x: -8, z: -176, w: 8, y: -10 },
+        { x: -16, z: -222, w: 7.5, y: -10 },
       ],
       amTeeAt: 0.2,
-      vegetation: { density: 44, clearings: [{ x: 10, z: -282, radius: 24 }] },
+      vegetation: {
+        density: 44,
+        margin: 4.5,
+        // The blowdown at the landing zone, the drive's line off the bluff, and the lodge lot behind the green.
+        clearings: [{ x: -10, z: -122, radius: 13 }, { x: 5, z: -98, radius: 10 }, { x: -16, z: -268, radius: 24 }],
+      },
       ob: [
-        { kind: 'ob', label: 'Lodge lot', polygon: [{ x: -40, z: -262 }, { x: 60, z: -262 }, { x: 60, z: -320 }, { x: -40, z: -320 }] },
+        { kind: 'ob', label: 'Lodge lot', polygon: [{ x: -66, z: -248 }, { x: 34, z: -248 }, { x: 34, z: -306 }, { x: -66, z: -306 }] },
       ],
-      tip: 'Off the bluff and through the S. Take less disc in. Long is the parking lot.',
+      tip: 'Off the bluff into the blowdown, then left to the lodge. Take less disc in. Long is the parking lot.',
     },
   ],
 };

@@ -67,8 +67,43 @@ export interface WaterLook {
   absorb: number;
 }
 
+/**
+ * Reeds, rushes, or sedges along ponds and creeks. Water sunk below its banks cannot be seen at a
+ * grazing angle; a standing fringe can, as on a real course.
+ */
+export interface ReedLook {
+  /** Clump spacing along the shore (m). */
+  spacing: number;
+  /** Share of the shore left open, in runs a few meters long. */
+  gaps: number;
+  /** Height range above the ground or the water, whichever is higher (m). */
+  height: [number, number];
+  /** Roots stand from this far inside the water to this far up the bank (m). */
+  reach: [inside: number, outside: number];
+  /** Linear base, tip, and seed-head colors, and the share of stems that carry a head. */
+  base: [number, number, number];
+  tip: [number, number, number];
+  head: [number, number, number];
+  headShare: number;
+  /** Share of last year's stems, standing dead and straw-pale. */
+  dead: number;
+  /** Head shape: 0 a slim spike (cattail), 1 a loose plume (common reed). */
+  plume: number;
+}
+
+/** The ground along ponds and creeks (never the sea): damp and rank, darker than the land around. */
+export interface ShoreLook {
+  /** How far up the bank it reaches (m). */
+  reach: number;
+  /** Linear albedo it pulls toward, and how far (0..1) at the waterline. */
+  tint: [number, number, number];
+  amount: number;
+}
+
 export interface ThemeGround {
   slots: Record<Slot, SlotLook>;
+  reeds: ReedLook;
+  shore: ShoreLook;
   blades: Partial<Record<Slot, BladeLook>>;
   water: { pond: WaterLook; creek: WaterLook; sea: WaterLook };
   /** How much each slot takes the slow turf drift (lush and dry patches, worn spots), 0..1. */
@@ -132,6 +167,12 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       creek: { scatter: [0.02, 0.026, 0.018], absorb: 1.1 },
       sea: { scatter: [0.01, 0.03, 0.04], absorb: 0.8 },
     },
+    // Sedges and rushes in low tussocks: the forest's creeks already read from their dark banks.
+    reeds: {
+      spacing: 0.9, gaps: 0.45, height: [0.4, 0.75], reach: [0.3, 0.8],
+      base: [0.025, 0.04, 0.015], tip: [0.07, 0.1, 0.035], head: [0.07, 0.06, 0.03], headShare: 0, plume: 0, dead: 0.1,
+    },
+    shore: { reach: 3, tint: [0.03, 0.04, 0.02], amount: 0 },
     turf: TURF_ALL,
     hue: { lush: [0.86, 1.02, 1.0], dry: [1.22, 1.06, 0.78] },
     fogEdge: [360, 680],
@@ -145,9 +186,11 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
   // drier than a park; raw sand; the sea.
   links: {
     slots: {
-      fairway: { set: 'grassMown', color: [0.11, 0.12, 0.05], rough: 1, bump: 0.8 },
+      fairway: { set: 'grassMown', color: [0.118, 0.138, 0.054], rough: 1, bump: 0.8 },
       green: { set: 'grassMown', color: [0.095, 0.118, 0.048], rough: 0.95, bump: 0.5 },
-      rough: { set: 'grassMown', color: [0.098, 0.106, 0.048], rough: 1, bump: 1 },
+      // Rough reads a step darker and browner than the fairway from the tee: the player must see
+      // where the short grass ends.
+      rough: { set: 'grassMown', color: [0.084, 0.09, 0.037], rough: 1, bump: 1 },
       off: { set: 'grassDry', color: [0.2, 0.162, 0.092], rough: 1, bump: 1 },
       offAlt: { set: 'grassDry', color: [0.155, 0.15, 0.084], rough: 1, bump: 1 },
       dirt: { set: 'forestDirt', color: [0.1, 0.08, 0.05], rough: 0.95, bump: 1 },
@@ -167,6 +210,12 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       creek: { scatter: [0.015, 0.03, 0.028], absorb: 1 },
       sea: { scatter: [0.006, 0.03, 0.045], absorb: 0.7 },
     },
+    // Common reed and soft rush line the burns: olive leaves under buff plumes.
+    reeds: {
+      spacing: 0.42, gaps: 0.18, height: [0.95, 1.6], reach: [0.45, 1.1],
+      base: [0.025, 0.04, 0.015], tip: [0.075, 0.095, 0.035], head: [0.11, 0.08, 0.055], headShare: 0.22, plume: 1, dead: 0.12,
+    },
+    shore: { reach: 4.5, tint: [0.035, 0.05, 0.022], amount: 0.9 },
     turf: { fairway: 1, green: 0.6, rough: 0.8, off: 0.3, offAlt: 0.3, dirt: 0, sand: 0, rock: 0, tee: 0 },
     hue: { lush: [0.93, 1.0, 0.88], dry: [1.22, 1.07, 0.77] },
     fogEdge: [2400, 3500],
@@ -180,9 +229,10 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
   // the fairway, pale gravel washes, slickrock ledges and canyon walls.
   desert: {
     slots: {
-      fairway: { set: 'desertHardpan', color: [0.33, 0.245, 0.155], rough: 1, bump: 0.9 },
+      fairway: { set: 'desertHardpan', color: [0.35, 0.265, 0.17], rough: 1, bump: 0.9 },
       green: { set: 'grassDry', color: [0.28, 0.215, 0.125], rough: 1, bump: 0.6 },
-      rough: { set: 'grassDry', color: [0.27, 0.19, 0.1], rough: 1, bump: 1 },
+      // Bunchgrass rough: darker and more golden than the pale hardpan beside it.
+      rough: { set: 'grassDry', color: [0.225, 0.155, 0.07], rough: 1, bump: 1 },
       off: { set: 'desertRed', color: [0.23, 0.1, 0.052], rough: 1, bump: 1 },
       offAlt: { set: 'desertScree', color: [0.22, 0.12, 0.068], rough: 1, bump: 1.1 },
       dirt: { set: 'desertRed', color: [0.23, 0.1, 0.052], rough: 1, bump: 1 },
@@ -202,6 +252,13 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       creek: { scatter: [0.035, 0.032, 0.02], absorb: 1.3 },
       sea: { scatter: [0.01, 0.035, 0.045], absorb: 0.6 },
     },
+    // A spring-fed tank is the one green thing for miles: tall cattails and bulrush (tule) that
+    // stand over the rise a tank usually sits behind, and damp dark soil.
+    reeds: {
+      spacing: 0.4, gaps: 0.12, height: [1.5, 2.5], reach: [0.5, 1.0],
+      base: [0.03, 0.055, 0.02], tip: [0.12, 0.15, 0.055], head: [0.07, 0.04, 0.02], headShare: 0.22, plume: 0, dead: 0.15,
+    },
+    shore: { reach: 5, tint: [0.045, 0.055, 0.025], amount: 0.8 },
     turf: { fairway: 0.4, green: 0.5, rough: 0.6, off: 0, offAlt: 0, dirt: 0, sand: 0, rock: 0, tee: 0 },
     hue: { lush: [0.95, 1.0, 0.9], dry: [1.12, 1.02, 0.85] },
     fogEdge: [6000, 7000],

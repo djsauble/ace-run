@@ -19,6 +19,7 @@ import { activeGlyphKind, hintRow, type GlyphKind } from './glyphs';
 import { createHud } from './hud';
 import { controlsScreen, loadingScreen, mainScreen, pauseScreen, settingsScreen, titleScreen } from './menus';
 import { createCallouts, createHoleCard } from './overlays';
+import { createPerfOverlay, type PerfOverlay } from './perf';
 import { playersScreen } from './players';
 import { holeSummaryScreen, resultsScreen, scorecardScreen } from './scores';
 import { setupScreen } from './setup';
@@ -58,6 +59,14 @@ export function setHudGolferSide(ui: UI, side: 'left' | 'right'): void {
   SIDE.get(ui)?.(side);
 }
 
+/**
+ * The performance overlay (F3, ?perf=1, or Settings). The shell feeds it each frame's time and the
+ * renderer once it exists. The contract has no slot for it.
+ */
+export function perfOverlay(ui: UI): PerfOverlay | null {
+  return PERF.get(ui) ?? null;
+}
+
 /** True once after the HUD's Next hint was clicked. The contract has no slot for it. */
 export function takeHudNext(ui: UI): boolean {
   return NEXT.get(ui)?.() ?? false;
@@ -69,6 +78,7 @@ const LOBBY = new WeakMap<UI, { state(): LobbyState; apply(fn: (s: LobbyState) =
 const CLEAR = new WeakMap<UI, () => void>();
 const SIDE = new WeakMap<UI, (side: 'left' | 'right') => void>();
 const NEXT = new WeakMap<UI, () => boolean>();
+const PERF = new WeakMap<UI, PerfOverlay>();
 
 const ANY_ACTIONS: InputAction[] = ['confirm', 'back', 'pause', 'swing', 'skip', 'menuUp', 'menuDown', 'menuLeft', 'menuRight', 'tabPrev', 'tabNext'];
 /** A pointer press this recent owns the confirm, so a click never acts twice. */
@@ -80,10 +90,13 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
   const ui = h('div', 'ace-ui');
   const screenLayer = h('div', 'ui-screens');
   const hud = createHud(deps.input);
-  const holeCard = createHoleCard();
+  const holeCard = createHoleCard(deps.input);
   const callouts = createCallouts();
   ui.append(hud.el, holeCard.el, callouts.el, screenLayer);
   root.append(ui);
+  // Above every screen; its DOM is only built once it is first turned on. It reads the quality
+  // only while sampling, after ctx exists.
+  const perf = createPerfOverlay(ui, deps.input, () => ctx.settings.graphics);
 
   let current: ScreenId = 'none';
   const returns = new Map<ScreenId, ScreenId>();
@@ -130,6 +143,7 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
     },
     hintsChanged: () => renderHints(),
     setLoading: (progress, label) => loading.set(progress, label),
+    perf,
   };
 
   const setup = setupScreen(ctx);
@@ -192,12 +206,16 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
     if (NATIVE.has(e.key)) e.preventDefault();
   });
   window.addEventListener('keydown', (e) => {
-    if (current === 'title' && !e.repeat) titleAnyKey = true;
+    // Function keys belong to the browser and the overlay (F3, F11 for full screen), not the title.
+    if (current === 'title' && !e.repeat && !/^F\d+$/.test(e.code)) titleAnyKey = true;
     if (current !== 'none' && current !== 'loading' && e.key === 'Tab') e.preventDefault();
   });
   ui.addEventListener('pointerdown', () => {
     lastPointerDown = performance.now();
   });
+
+  // F3 while Settings is up must show in its row.
+  perf.onChange = () => screens.get(current)?.refresh?.();
 
   try {
     deps.input.onDevicesChanged(() => {
@@ -232,6 +250,7 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
       hintKind = kind;
       renderHints();
       hud.refreshDevice();
+      holeCard.refreshDevice();
     }
     const scr = screens.get(current);
     const anyKey = titleAnyKey;
@@ -315,5 +334,6 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
   CLEAR.set(api, () => callouts.clear());
   SIDE.set(api, (side) => hud.setGolferSide(side));
   NEXT.set(api, () => hud.takeNext());
+  PERF.set(api, perf);
   return api;
 }

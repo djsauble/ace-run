@@ -37,6 +37,8 @@ import { THEME_GROUND } from './layers';
 import type { SplatData } from './splat';
 
 const SEA_REACH = 3000;
+/** While timing is critical (the swing), the mirror refreshes on one frame in this many. */
+export const MIRROR_EVERY_CRITICAL = 3;
 const KIND = { pond: 0, creek: 1, sea: 2 } as const;
 
 /** The sea outline with its far vertices pushed out toward the horizon. The skirt uses it too. */
@@ -364,21 +366,29 @@ export function createWater(inp: WaterInputs): WaterView {
 
   const mirror = new PlanarMirror(ace, inp.hideInReflection, mesh);
   let time = 0;
+  let held: MirrorPass | null = null;
   mesh.onBeforeRender = (renderer, scene, camera) => {
     const level = mirror.enabled ? nearestLevel(bodies, camera) : null;
     if (level === null || !(camera as PerspectiveCamera).isPerspectiveCamera || camera === mirror.camera) {
       (uniforms.uWaterLook.value as Vector4).x = 0;
+      held = null;
+      return;
+    }
+    if (!mirrorDue(held, camera, level, ace.timingCritical())) {
+      held!.age++;
       return;
     }
     const ok = mirror.render(renderer, scene, camera as PerspectiveCamera, level, reflectMatrix);
     (uniforms.uWaterLook.value as Vector4).x = ok ? 1 : 0;
     uniforms.tReflect.value = mirror.texture();
+    held = ok ? { camera, level, age: 0 } : null;
   };
 
   return {
     mesh,
     setReflection(mode, size) {
       mirror.configure(mode === 'planar' && size > 0 ? size : 0);
+      held = null;
     },
     update(dt, _camera, w) {
       time += dt;
@@ -391,6 +401,24 @@ export function createWater(inp: WaterInputs): WaterView {
       mirror.dispose();
     },
   };
+}
+
+/** The last mirror pass: which view it served, at what level, and how many frames ago. */
+export interface MirrorPass {
+  camera: object;
+  level: number;
+  age: number;
+}
+
+/**
+ * Whether the mirror must render this frame. It is a second pass over the whole scene. While a
+ * swing is being timed the frames must stay cheap, and the aim camera holds still, so the last
+ * reflection (sampled with its own matrix) stays true for a few frames. The ripples keep moving
+ * every frame; only what they reflect refreshes less often. A new view, a new level, or the end of
+ * the swing renders at once, from the current camera, so nothing snaps when the full rate resumes.
+ */
+export function mirrorDue(last: MirrorPass | null, camera: object, level: number, critical: boolean): boolean {
+  return !(critical && last && last.camera === camera && last.level === level && last.age < MIRROR_EVERY_CRITICAL - 1);
 }
 
 /** Level of the body nearest the camera, or null if none is within reach. */

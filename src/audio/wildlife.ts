@@ -6,7 +6,8 @@
  */
 import type { Rng } from '../core/rng';
 import { edgeFade, normalize, type Voice } from './dsp';
-import { RECIPES, VOICE_CAP, type Recipe } from './sfx';
+import { registerSound } from './engine';
+import type { Recipe } from './sfx';
 
 export const WILDLIFE_SOUNDS = [
   'wildlifeWingsSmall', 'wildlifeWingsLarge', 'wildlifeWingsHeavy', 'wildlifeWingsCovey',
@@ -187,11 +188,15 @@ export function renderWildlife(id: WildlifeSoundId, sr: number, rng: Rng, intens
   }
 }
 
-/** Loudest peak each sound plays at, full intensity. The chains ring at about 0.6. */
+/**
+ * Loudest peak each sound plays at, full intensity. The chains ring at about 0.6. Long tonal calls
+ * carry more loudness per peak than chips and swishes: at equal-looking peaks the gull and hawk
+ * measured 7 LU over the crow, raven and duck, so they sit lower here.
+ */
 const PEAK: Record<WildlifeSoundId, number> = {
   wildlifeWingsSmall: 0.09, wildlifeWingsLarge: 0.13, wildlifeWingsHeavy: 0.15, wildlifeWingsCovey: 0.14,
-  wildlifeSquirrel: 0.1, wildlifeGull: 0.12, wildlifeCrow: 0.13, wildlifeRaven: 0.12, wildlifeDuck: 0.11,
-  wildlifeQuail: 0.08, wildlifeHawk: 0.08, wildlifePeep: 0.07,
+  wildlifeSquirrel: 0.08, wildlifeGull: 0.075, wildlifeCrow: 0.13, wildlifeRaven: 0.12, wildlifeDuck: 0.11,
+  wildlifeQuail: 0.08, wildlifeHawk: 0.05, wildlifePeep: 0.07,
 };
 
 function recipe(id: WildlifeSoundId): Recipe {
@@ -202,20 +207,8 @@ function recipe(id: WildlifeSoundId): Recipe {
   };
 }
 
-let registered = false;
-
-/**
- * Adds the wildlife sounds to the engine's table under their own ids, so AudioEngine.play plays
- * them by name. Safe to call more than once.
- */
+/** Registers the wildlife sounds under their own ids, so AudioEngine.play plays them by name. Safe to call more than once. */
 export function registerWildlifeSounds(): void {
-  if (registered) return;
-  registered = true;
-  const table = RECIPES as Record<string, Recipe>;
-  const caps = VOICE_CAP as Record<string, number>;
-  for (const id of WILDLIFE_SOUNDS) {
-    table[id] ??= recipe(id);
-    // Two at once at most: a flock is one flurry, not a crowd.
-    caps[id] ??= 2;
-  }
+  // Two at once at most: a flock is one flurry, not a crowd.
+  for (const id of WILDLIFE_SOUNDS) registerSound(id, recipe(id), { cap: 2 });
 }

@@ -1,6 +1,7 @@
 /** Keeps a camera position above the ground, out of trunks and canopies, and in sight of its subject. */
 import { Vector3 } from 'three';
 import type { HoleWorld, TreeInstance } from '../../core/types';
+import { pushOutOfClutter, type Blob } from './clutter';
 import { CAM } from './config';
 
 const treeScratch: TreeInstance[] = [];
@@ -71,10 +72,15 @@ export function pushOutOfTrunks(world: HoleWorld, p: Vector3, away: Vector3 | nu
 /** Clear air kept around a crown, so the lens never sits in or right against leaves (m). */
 const CROWN_MARGIN = 2;
 
-/** True when the point is inside a trunk or within `m` of a canopy (cones for conifers, ellipsoids for broadleafs). */
-export function insideTree(world: HoleWorld, x: number, y: number, z: number, m = CROWN_MARGIN): boolean {
+/**
+ * True when the point is inside a trunk or within `m` of a canopy (cones for conifers, ellipsoids
+ * for broadleafs). With `shrubs` false, shrubs are left to clutter.ts, which dodges them round the
+ * subject instead of pulling in through them.
+ */
+export function insideTree(world: HoleWorld, x: number, y: number, z: number, m = CROWN_MARGIN, shrubs = true): boolean {
   world.treesNear(x, z, 10, treeScratch);
   for (const t of treeScratch) {
+    if (!shrubs && t.archetype === 'shrub') continue;
     const dx = x - t.x;
     const dz = z - t.z;
     const d = Math.hypot(dx, dz);
@@ -101,21 +107,17 @@ export function insideTree(world: HoleWorld, x: number, y: number, z: number, m 
 const tmp = new Vector3();
 
 /**
- * Slides the camera along the line toward its subject until it is out of trunks and canopies,
- * but no closer than `minFrac` of the original distance.
- */
-/**
  * How far along the line from the subject to the camera the camera may sit and be clear of trunks
  * and crowns: 1 when it is clear already, down to `minFrac`. Bisected to the edge so it changes
  * smoothly as things move.
  */
-export function foliageFraction(world: HoleWorld, p: Vector3, subject: Vector3, minFrac = 0.3, margin = CROWN_MARGIN): number {
-  if (!insideTree(world, p.x, p.y, p.z, margin)) return 1;
+export function foliageFraction(world: HoleWorld, p: Vector3, subject: Vector3, minFrac = 0.3, margin = CROWN_MARGIN, shrubs = true): number {
+  if (!insideTree(world, p.x, p.y, p.z, margin, shrubs)) return 1;
   let inside = 1;
   let clear = -1;
   for (let s = 0.9; s >= minFrac - 1e-6; s -= 0.1) {
     tmp.copy(subject).lerp(p, s);
-    if (!insideTree(world, tmp.x, tmp.y, tmp.z, margin)) {
+    if (!insideTree(world, tmp.x, tmp.y, tmp.z, margin, shrubs)) {
       clear = s;
       break;
     }
@@ -125,7 +127,7 @@ export function foliageFraction(world: HoleWorld, p: Vector3, subject: Vector3, 
   for (let i = 0; i < 10; i++) {
     const mid = (inside + clear) / 2;
     tmp.copy(subject).lerp(p, mid);
-    if (insideTree(world, tmp.x, tmp.y, tmp.z, margin)) inside = mid;
+    if (insideTree(world, tmp.x, tmp.y, tmp.z, margin, shrubs)) inside = mid;
     else clear = mid;
   }
   return clear;
@@ -178,9 +180,12 @@ export function constrainDesired(world: HoleWorld, p: Vector3, subject: Vector3 
   clampToGround(world, p);
 }
 
-/** The hard limits on the blended camera. */
+const blobScratch: Blob[] = [];
+
+/** The hard limits on the blended camera. A blend across a shrub goes over or round it. */
 export function constrainFinal(world: HoleWorld, p: Vector3, subject: Vector3 | null): void {
   pushOutOfTrunks(world, p, subject);
+  pushOutOfClutter(world, p, CAM.clutter.hardMargin, blobScratch);
   clampToGround(world, p);
 }
 
@@ -189,7 +194,7 @@ export function constrainFinal(world: HoleWorld, p: Vector3, subject: Vector3 | 
  * sight, or 1 when the view is clear. Trunks right at the subject do not count: the subject may
  * be resting against one.
  */
-export function trunkSightFraction(world: HoleWorld, cam: Vector3, subject: Vector3): number {
+export function trunkSightFraction(world: HoleWorld, cam: Vector3, subject: Vector3, shrubs = true): number {
   const dx = cam.x - subject.x;
   const dz = cam.z - subject.z;
   const len2 = dx * dx + dz * dz;
@@ -198,6 +203,7 @@ export function trunkSightFraction(world: HoleWorld, cam: Vector3, subject: Vect
   world.treesNear(subject.x + dx / 2, subject.z + dz / 2, len / 2 + 1, treeScratch);
   let best = 1;
   for (const t of treeScratch) {
+    if (!shrubs && t.archetype === 'shrub') continue;
     const tx = t.x - subject.x;
     const tz = t.z - subject.z;
     const u = (tx * dx + tz * dz) / len2;

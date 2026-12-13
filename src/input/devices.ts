@@ -13,7 +13,8 @@ import {
   ACTIONS, AXES, BOUND_CODES, INPUT_CONFIG, KBM_AXES, KBM_BINDINGS, PAD, PAD_AXES, PAD_BINDINGS,
   actionGlyphs, padFamily, type PadFamily,
 } from './bindings';
-import type { TimedSwingInput } from './swing';
+import { PadClock, type PadDating } from './padClock';
+import type { DragSample, StickSample, TimedSwingInput } from './swing';
 
 const PAD_IDS = ['pad0', 'pad1', 'pad2', 'pad3'] as const;
 /**
@@ -91,10 +92,43 @@ abstract class BaseDevice implements DeviceState {
     s.pressAgoS = ok ? ago : 0;
   }
 
-  pressed(a: InputAction): boolean { return this.track.pressed[ACTION_INDEX.get(a)!] === 1; }
+  // Hold-off (holdOffPresses): presses are swallowed until `holdUntil`, which each new press pushes
+  // out, never past `holdCap`.
+  private holdUntil = 0;
+  private holdCap = 0;
+  private lastPressAt = -Infinity;
+  private holding = false;
+
+  /** After each commit: note presses, and run the hold-off on the same clock. */
+  protected settle(now: number): void {
+    const any = this.track.pressed.includes(1);
+    if (any) this.lastPressAt = now;
+    if (this.holdUntil <= 0) return;
+    if (any) this.holdUntil = Math.max(this.holdUntil, Math.min(this.holdCap, now + INPUT_CONFIG.holdOffQuietS * 1000));
+    this.holding = now < this.holdUntil;
+    if (!this.holding) this.holdUntil = this.holdCap = 0;
+  }
+
+  /** Start a hold-off at `now` if this device is mid-mash: it pressed something just now, or holds something. */
+  holdOff(now: number): boolean {
+    if (!this.connected) return false;
+    const recent = now - this.lastPressAt <= INPUT_CONFIG.holdOffRecentS * 1000;
+    if (!recent && !this.track.held.includes(1)) return false;
+    this.holdUntil = Math.max(this.holdUntil, now + INPUT_CONFIG.holdOffMinS * 1000);
+    this.holdCap = Math.max(this.holdCap, now + INPUT_CONFIG.holdOffMaxS * 1000);
+    this.holding = true;
+    return true;
+  }
+
+  /** True while a hold-off swallows this device's presses. */
+  get heldOff(): boolean {
+    return this.holding;
+  }
+
+  pressed(a: InputAction): boolean { return !this.holding && this.track.pressed[ACTION_INDEX.get(a)!] === 1; }
   held(a: InputAction): boolean { return this.track.held[ACTION_INDEX.get(a)!] === 1; }
   released(a: InputAction): boolean { return this.track.released[ACTION_INDEX.get(a)!] === 1; }
-  repeat(a: InputAction): boolean { return this.track.repeat[ACTION_INDEX.get(a)!] === 1; }
+  repeat(a: InputAction): boolean { return !this.holding && this.track.repeat[ACTION_INDEX.get(a)!] === 1; }
   axis(a: InputAxis): number { return this.axes[AXIS_INDEX.get(a)!]; }
   /** A fresh object is not made per call; read it before the next update. */
   swingInput(): SwingInput { return this.swing; }
@@ -124,6 +158,9 @@ class KbmDevice extends BaseDevice {
   accDx = 0;
   accDy = 0;
   drag = [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }];
+  /** The left drag since the last frame, one entry per pointer event, in the swing's axes (+y up). */
+  dragIn: DragSample[] = [];
+  private dragOut: DragSample[] = [];
 
   private keyHeld = (code: string) => this.keysDown.has(code);
 
@@ -144,6 +181,7 @@ class KbmDevice extends BaseDevice {
         return false;
       },
     );
+    this.settle(now);
 
     const p = this.pointer;
     p.x = this.px;
@@ -174,6 +212,12 @@ class KbmDevice extends BaseDevice {
     s.stickY = 0;
     s.dragX = this.drag[0].x;
     s.dragY = -this.drag[0].y;
+    // Handed over by reference; the list handed over last frame is free again and collects the next.
+    const spare = this.dragOut;
+    this.dragOut = this.dragIn;
+    s.drags = this.dragOut;
+    this.dragIn = spare;
+    this.dragIn.length = 0;
     // The event's own timestamp, not the frame: a stall between the press and this read moves nothing.
     this.stampSwing(now, s.press ? this.swingEdgeTime(now) : now);
 
@@ -197,18 +241,66 @@ class KbmDevice extends BaseDevice {
   releaseAll(): void {
     this.keysDown.clear();
     this.mouseDown.fill(false);
+    this.dragIn.length = 0;
   }
 }
 
 /* ───────────────────────────────── Gamepads ───────────────────────────────── */
 
 const MAX_BUTTONS = 17;
+/** How much of a raw read is compared to tell whether it held anything new. */
+const RAW_BUTTONS = 32;
+const RAW_AXES = 16;
+/** Stick samples kept between two frames, if frames stop coming (a hidden tab still samples slowly). */
+const MAX_STICK_SAMPLES = 512;
+/**
+ * A non-standard pad on Chrome for Windows lists its axes by HID usage: X, Y, Z, Rx, Ry, Rz, then
+ * slider, dial, wheel, and the hat at 9. Most such pads put the right stick on Z and Rz.
+ */
+const HAT_AXIS = 9;
+
+/** Whether standard-layout button i is down in this read, whatever the pad's own layout. */
+function buttonDown(gp: Gamepad, i: number, standard: boolean, hat: number): boolean {
+  if (!standard && i >= PAD.UP && i <= PAD.RIGHT && hatDir(hat, i)) return true;
+  const b = gp.buttons[i];
+  if (!b) return false;
+  // Triggers report travel; face buttons on some pads report a pressure value without `pressed`.
+  if (i === PAD.LT || i === PAD.RT) return b.value > INPUT_CONFIG.triggerButton || (b.pressed && b.value === 0);
+  return b.pressed || b.value > 0.5;
+}
+
+/** A HID hat on one axis: −1 is up, then each eighth turn clockwise adds 2/7; rest is outside ±1. */
+function hatDir(hat: number, button: number): boolean {
+  if (!Number.isFinite(hat) || Math.abs(hat) > 1.01) return false;
+  const k = Math.round(((hat + 1) * 7) / 2) & 7;
+  switch (button) {
+    case PAD.UP: return k === 7 || k === 0 || k === 1;
+    case PAD.RIGHT: return k >= 1 && k <= 3;
+    case PAD.DOWN: return k >= 3 && k <= 5;
+    default: return k >= 5 && k <= 7;
+  }
+}
+
+/** The last press a pad saw, for the input tester. */
+export interface PadPressInfo {
+  /** Its estimated time (performance.now() ms). */
+  atMs: number;
+  /** How long before the read that first saw it that it is thought to have happened (ms). */
+  ageMs: number;
+  /** ± how sure that is (ms). */
+  spreadMs: number;
+  /** Standard-mapping button index. */
+  button: number;
+}
 
 class PadDevice extends BaseDevice {
   readonly kind = 'gamepad' as const;
   label = 'No controller';
   connected = false;
   family: PadFamily = 'xbox';
+  /** The browser lays this pad out as the W3C standard mapping. If not, the layout is a guess. */
+  standard = true;
+  mapping = '';
   gamepad: Gamepad | null = null;
   btn = new Uint8Array(MAX_BUTTONS);
   prevBtn = new Uint8Array(MAX_BUTTONS);
@@ -218,62 +310,119 @@ class PadDevice extends BaseDevice {
   spoiled = new Uint8Array(MAX_BUTTONS);
   raw = new Float64Array(4);
   dz = new Float64Array(4);
+  readonly clock = new PadClock();
+  lastPress: PadPressInfo | null = null;
 
   // Between frames: the state at the last sample, and the first down edge per button since the last
   // frame with the best known time for it (performance.now() ms).
   private sampBtn = new Uint8Array(MAX_BUTTONS);
-  private sampVal = new Float64Array(MAX_BUTTONS);
   private sampAxes = new Float64Array(4);
-  private sampAt = -1;
-  private sampStamp = NaN;
+  /** Which raw axes are the standard four; −1 for none. */
+  private axisMap = [0, 1, 2, 3];
+  private rawPrev = new Float64Array(RAW_BUTTONS * 2 + RAW_AXES).fill(NaN);
   latchDown = new Uint8Array(MAX_BUTTONS);
   latchAt = new Float64Array(MAX_BUTTONS);
-  /** The pad's timestamp moved while nothing changed: it marks polls, not changes, so it cannot date an edge. */
-  private stampIsPollClock = false;
+  /** Right-stick swing samples since the last frame, each at the moment its data describes. */
+  private stickIn: StickSample[] = [];
+  private stickOut: StickSample[] = [];
+  private lastStickAt = -Infinity;
+  private tmpDz = new Float64Array(4);
 
   constructor(readonly id: DeviceId) {
     super();
   }
 
+  /** How its presses are dated, in words, for overlays that ask any device. */
+  get dating(): string {
+    if (!this.connected) return '';
+    const m = this.clock.mode();
+    return m === 'stamp' ? 'pad change times' : m === 'poll' ? 'poll times' : 'read times';
+  }
+
+  connect(gp: Gamepad): void {
+    this.connected = true;
+    // Fakes and old browsers leave mapping out; they mean the standard one.
+    this.mapping = typeof gp.mapping === 'string' ? gp.mapping : 'standard';
+    this.standard = this.mapping === 'standard';
+    const name = shortPadLabel(gp.id);
+    this.label = this.standard ? name : `${name} (non-standard)`;
+    this.family = this.standard ? padFamily(gp.id) : 'generic';
+    const n = gp.axes.length;
+    // The right stick of a non-standard pad: Z and Rz when there are that many axes. An axis that
+    // rests far off center is a trigger, not a stick, so it is left out rather than read as held.
+    const rest = (i: number) => i < n && Math.abs(gp.axes[i] ?? 0) <= 0.5;
+    this.axisMap = this.standard ? [0, 1, 2, 3] : [0, 1, rest(2) ? 2 : -1, n >= 6 ? (rest(5) ? 5 : -1) : rest(3) ? 3 : -1];
+    this.clock.reset();
+    this.rawPrev.fill(NaN);
+    this.lastStickAt = -Infinity;
+  }
+
+  /** True if anything in this raw read differs from the last one. Remembers this one. */
+  private rawChanged(gp: Gamepad): boolean {
+    const p = this.rawPrev;
+    let changed = false;
+    for (let i = 0; i < RAW_BUTTONS; i++) {
+      const b = gp.buttons[i];
+      const v = b ? b.value : NaN;
+      const d = b ? (b.pressed ? 1 : 0) : NaN;
+      if (!Object.is(v, p[2 * i]) || !Object.is(d, p[2 * i + 1])) changed = true;
+      p[2 * i] = v;
+      p[2 * i + 1] = d;
+    }
+    for (let i = 0; i < RAW_AXES; i++) {
+      const v = i < gp.axes.length ? gp.axes[i] : NaN;
+      if (!Object.is(v, p[2 * RAW_BUTTONS + i])) changed = true;
+      p[2 * RAW_BUTTONS + i] = v;
+    }
+    return changed;
+  }
+
   /** Read the pad between frames (and at the top of each frame), latching down edges with their time. */
   sample(gp: Gamepad, now: number): void {
     const stamp = typeof gp.timestamp === 'number' ? gp.timestamp : NaN;
-    let changed = false;
-    let edgeAt = NaN;
+    this.clock.read(now, stamp, this.rawChanged(gp));
+    const hat = this.standard ? NaN : gp.axes[HAT_AXIS] ?? NaN;
     for (let i = 0; i < MAX_BUTTONS; i++) {
-      const b = gp.buttons[i];
-      const v = b ? b.value : 0;
-      let down = false;
-      if (b) {
-        const trigger = i === PAD.LT || i === PAD.RT;
-        down = trigger ? b.value > INPUT_CONFIG.triggerButton || (b.pressed && b.value === 0) : b.pressed || b.value > 0.5;
-      }
-      if (v !== this.sampVal[i] || (down ? 1 : 0) !== this.sampBtn[i]) changed = true;
+      const down = buttonDown(gp, i, this.standard, hat);
       if (down && !this.sampBtn[i] && !this.latchDown[i]) {
-        if (Number.isNaN(edgeAt)) edgeAt = this.edgeTime(now, stamp);
+        const at = this.clock.edgeAt;
         this.latchDown[i] = 1;
-        this.latchAt[i] = edgeAt;
+        this.latchAt[i] = at;
+        this.lastPress = { atMs: at, ageMs: now - at, spreadMs: this.clock.edgeSpread, button: i };
       }
       this.sampBtn[i] = down ? 1 : 0;
-      this.sampVal[i] = v;
     }
     for (let i = 0; i < 4; i++) {
-      const v = gp.axes[i] ?? 0;
-      if (v !== this.sampAxes[i]) changed = true;
-      this.sampAxes[i] = v;
+      const k = this.axisMap[i];
+      const v = k >= 0 ? gp.axes[k] ?? 0 : 0;
+      this.sampAxes[i] = Number.isFinite(v) ? v : 0;
     }
-    // Only a forward tick counts: a clock that restarts (a reconnect) says nothing about polls.
-    if (!changed && Number.isFinite(stamp) && Number.isFinite(this.sampStamp) && stamp > this.sampStamp) this.stampIsPollClock = true;
-    this.sampAt = now;
-    this.sampStamp = stamp;
+    const at = this.clock.dataAt;
+    if (Number.isFinite(at)) this.pushStick(at);
   }
 
-  /** When an edge first seen at `now` happened: the pad's own change time if it has one, else mid-gap. */
-  private edgeTime(now: number, stamp: number): number {
-    const prev = this.sampAt;
-    if (prev < 0) return now;
-    if (!this.stampIsPollClock && Number.isFinite(stamp) && stamp !== this.sampStamp && stamp > prev && stamp <= now) return stamp;
-    return (prev + now) / 2;
+  /** The swing axes as poll() derives them, at the moment the read's data describes. */
+  private pushStick(at: number): void {
+    const bx = PAD_AXES.swingX;
+    const by = PAD_AXES.swingY;
+    deadZone(this.sampAxes, bx.axis & ~1, this.tmpDz);
+    const gate = (b: typeof bx) =>
+      (b.whileButton !== undefined && !this.sampBtn[b.whileButton]) || (b.unlessButton !== undefined && this.sampBtn[b.unlessButton]);
+    const gx = gate(bx);
+    const gy = gate(by);
+    const sx = bx.invert ? -1 : 1;
+    const sy = by.invert ? -1 : 1;
+    // A change seen late can carry a stamp older than a read already passed on: keep them in order.
+    const t = Math.max(at, this.lastStickAt);
+    this.lastStickAt = t;
+    if (this.stickIn.length >= MAX_STICK_SAMPLES) this.stickIn.splice(0, MAX_STICK_SAMPLES / 2);
+    this.stickIn.push({
+      atMs: t,
+      x: gx ? 0 : this.tmpDz[bx.axis] * sx,
+      y: gy ? 0 : this.tmpDz[by.axis] * sy,
+      rx: gx ? 0 : Math.max(-1, Math.min(1, this.sampAxes[bx.axis])) * sx,
+      ry: gy ? 0 : Math.max(-1, Math.min(1, this.sampAxes[by.axis])) * sy,
+    });
   }
 
   /** A plain button binding of action i went down since the last frame, even if it is already up. */
@@ -319,9 +468,9 @@ class PadDevice extends BaseDevice {
       }
     }
     for (let i = 0; i < 4; i++) {
-      const v = gp.axes[i] ?? 0;
+      const v = this.sampAxes[i];
       if (Math.abs(v) > INPUT_CONFIG.stickButton && Math.abs(this.raw[i]) <= INPUT_CONFIG.stickButton) active = true;
-      this.raw[i] = Number.isFinite(v) ? v : 0;
+      this.raw[i] = v;
     }
     deadZone(this.raw, 0, this.dz);
     deadZone(this.raw, 2, this.dz);
@@ -333,6 +482,7 @@ class PadDevice extends BaseDevice {
     // A tap that went down and up between frames still counts.
     for (let i = 0; i < MAX_BUTTONS; i++) if (this.latchDown[i] && !this.prevBtn[i] && !this.btn[i]) active = true;
     this.track.commit(dt, (i) => this.rawHeld(i), (i) => this.tapEdge(i) || this.latchedEdge(i));
+    this.settle(now);
 
     for (let i = 0; i < AXES.length; i++) {
       const b = PAD_AXES[AXES[i]];
@@ -349,6 +499,12 @@ class PadDevice extends BaseDevice {
     s.stickY = this.axes[AXIS_INDEX.get('swingY')!];
     s.dragX = 0;
     s.dragY = 0;
+    // Handed over by reference, as the mouse's drags are.
+    const spare = this.stickOut;
+    this.stickOut = this.stickIn;
+    s.sticks = this.stickOut;
+    this.stickIn = spare;
+    this.stickIn.length = 0;
     this.stampSwing(now, s.press ? this.swingPressAt(now) : now);
     this.latchDown.fill(0);
     return active;
@@ -389,12 +545,14 @@ class PadDevice extends BaseDevice {
     this.axes.fill(0);
     this.track.clear();
     this.sampBtn.fill(0);
-    this.sampVal.fill(0);
     this.sampAxes.fill(0);
     this.latchDown.fill(0);
-    this.sampAt = -1;
-    this.sampStamp = NaN;
-    this.stampIsPollClock = false;
+    this.clock.reset();
+    this.rawPrev.fill(NaN);
+    this.stickIn.length = 0;
+    this.stickOut.length = 0;
+    this.lastStickAt = -Infinity;
+    this.lastPress = null;
     Object.assign(this.swing, { press: false, held: false, stickX: 0, stickY: 0, pressAgoS: 0, pressAtMs: 0 });
   }
 }
@@ -540,8 +698,17 @@ export function createInput(target: Window): InputManager {
   on(target, 'gamepaddisconnected', () => { changed = true; });
 
   function trackPos(e: PointerEvent): void {
-    const x = e.clientX;
-    const y = e.clientY;
+    // The browser folds a frame's moves into one event; the ones it folded keep their own times,
+    // which time a mouse flick (TimedSwingInput.drags).
+    const folded = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    if (folded && folded.length > 1) {
+      for (const c of folded) movePos(c.clientX, c.clientY, c.timeStamp);
+    } else {
+      movePos(e.clientX, e.clientY, e.timeStamp);
+    }
+  }
+
+  function movePos(x: number, y: number, at: number): void {
     if (kbm.hasPos) {
       const dx = x - kbm.px;
       const dy = y - kbm.py;
@@ -553,6 +720,8 @@ export function createInput(target: Window): InputManager {
           kbm.drag[b].y += dy;
         }
       }
+      // Screen y grows downward; the swing's +y is up.
+      if (kbm.mouseDown[0] && (dx !== 0 || dy !== 0)) kbm.dragIn.push({ atMs: at, dx, dy: -dy });
     }
     kbm.px = x;
     kbm.py = y;
@@ -590,7 +759,7 @@ export function createInput(target: Window): InputManager {
     }
   }
 
-  return {
+  const manager: InputManager = {
     update(dt: number): void {
       const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
       const t = now();
@@ -604,9 +773,7 @@ export function createInput(target: Window): InputManager {
         const gp = list[i];
         const ok = !!gp && gp.connected !== false;
         if (ok && !pad.connected) {
-          pad.connected = true;
-          pad.label = shortPadLabel(gp.id);
-          pad.family = padFamily(gp.id);
+          pad.connect(gp);
           changed = true;
         } else if (!ok && pad.connected) {
           pad.disconnect();
@@ -668,4 +835,82 @@ export function createInput(target: Window): InputManager {
       syncSampler();
     },
   };
+  EXTRAS.set(manager, {
+    holdOff(): void {
+      const t = now();
+      for (const d of all) d.holdOff(t);
+    },
+    padInfo(id: DeviceId): PadInfo | null {
+      const pad = id === 'kbm' ? undefined : pads[PAD_IDS.indexOf(id)];
+      if (!pad?.connected) return null;
+      const gp = pad.gamepad;
+      return {
+        id: pad.id,
+        name: gp?.id ?? pad.label,
+        label: pad.label,
+        mapping: pad.mapping,
+        standard: pad.standard,
+        family: pad.family,
+        buttons: gp?.buttons.length ?? 0,
+        axes: gp?.axes.length ?? 0,
+        dating: pad.clock.mode(),
+        readGapMs: pad.clock.readGapMs(),
+        pollMs: pad.clock.pollMs(),
+        lagMs: pad.clock.lagMs(),
+        lastPress: pad.lastPress ? { ...pad.lastPress } : null,
+        heldOff: pad.heldOff,
+      };
+    },
+  });
+  return manager;
+}
+
+/* ───────────────────────── Beyond the InputManager contract ───────────────────────── */
+
+/** What the input tester shows for one pad, so a real controller can be checked by eye. */
+export interface PadInfo {
+  id: DeviceId;
+  /** Gamepad.id as the browser reports it. */
+  name: string;
+  label: string;
+  /** Gamepad.mapping: 'standard', or '' when the browser does not know the pad's layout. */
+  mapping: string;
+  standard: boolean;
+  family: PadFamily;
+  buttons: number;
+  axes: number;
+  /** How presses are dated, as learned from the pad's timestamp (see padClock.ts). */
+  dating: PadDating;
+  /** Median gap between our reads of the pad (ms). */
+  readGapMs: number;
+  /** The pad's own polling interval, from timestamp steps with nothing new (ms). NaN if it has none. */
+  pollMs: number;
+  /** Median of our read time minus the pad's timestamp when it moved (ms). */
+  lagMs: number;
+  lastPress: PadPressInfo | null;
+  heldOff: boolean;
+}
+
+interface Extras {
+  holdOff(): void;
+  padInfo(id: DeviceId): PadInfo | null;
+}
+
+const EXTRAS = new WeakMap<InputManager, Extras>();
+
+/**
+ * Call on a change of stage or screen that a stray press could skip through, such as a hole
+ * summary appearing under players who are still mashing Next. Any device that pressed something in
+ * the last INPUT_CONFIG.holdOffRecentS, or is holding something, has its presses ignored until it
+ * has been quiet for holdOffQuietS: at least holdOffMinS and at most holdOffMaxS. A device that was
+ * not pressing is not affected, so a deliberate press after a beat always works. held() and
+ * swingInput() are unchanged. Does nothing for an InputManager not made by createInput.
+ */
+export function holdOffPresses(input: InputManager): void {
+  EXTRAS.get(input)?.holdOff();
+}
+
+/** Diagnostics for one connected pad, or null. For the input tester. */
+export function padInfo(input: InputManager, id: DeviceId): PadInfo | null {
+  return EXTRAS.get(input)?.padInfo(id) ?? null;
 }

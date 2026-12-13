@@ -35,7 +35,7 @@ export interface HairCutUniform {
   press: number;
 }
 
-export const MAX_CAPSULES = 8;
+export const MAX_CAPSULES = 10;
 
 export interface HairUniforms {
   [k: string]: THREE.IUniform;
@@ -264,8 +264,9 @@ function patchFragment(shader: { fragmentShader: string }): void {
   gHairDetail = hairStrandDetail(vMapUv);
   diffuseColor.rgb = hairColor * shade * gHairDetail * mix(0.35, 1.0, gHairAo);
   // Coverage kept through the mips, then sharpened to about a pixel of soft edge.
-  // At the hairline the strands thin out toward the mesh's edge.
-  float edge = mix(0.25 + 0.55 * hairNoise(vMapUv * vec2(900.0, 60.0)), 1.0, smoothstep(0.0, 0.85, vHairEdge));
+  // At the hairline the strands thin out toward the mesh's edge; below 0 (a sideburn's tip) they
+  // thin away entirely.
+  float edge = mix(0.25 + 0.55 * hairNoise(vMapUv * vec2(900.0, 60.0)), 1.0, smoothstep(0.0, 0.85, vHairEdge)) * smoothstep(-1.0, 0.0, vHairEdge);
   float a = t.a * (1.0 + hairMip(vMapUv) * 0.22) * edge;
   a = (a - hairAlphaCut) / max(fwidth(a), 1e-4) + 0.5;
   diffuseColor.a = clamp(a, 0.0, 1.0);
@@ -318,7 +319,7 @@ vHairStrand = normalize(normalMatrix * hDqDir(aStrand));`);
       .replace('#include <common>', `#include <common>\n${cover?.pars ?? ''}`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${coverDiscard(cover)}`);
   };
-  mat.customProgramCacheKey = () => `human-hair-v1-${key}${cover ? '-cover' : ''}`;
+  mat.customProgramCacheKey = () => `human-hair-v2-${key}${cover ? '-cover' : ''}`;
   // createSkinnedMesh patches it to skin like the body.
   return mat;
 }
@@ -333,6 +334,6 @@ export function createHairDepthMaterial(ctx: PartContext, u: HairUniforms, key: 
       .replace('#include <common>', `#include <common>\nvarying vec3 vHairRest;\nuniform sampler2D hairStrands;\nuniform float hairAlphaCut, hairBraid;\n${cover?.pars ?? ''}`)
       .replace('#include <map_fragment>', `if (hairBraid <= 0.0 && texture2D(hairStrands, vMapUv).a < hairAlphaCut) discard;\n${coverDiscard(cover)}`);
   };
-  mat.customProgramCacheKey = () => `human-hair-depth-v1-${key}${cover ? '-cover' : ''}`;
+  mat.customProgramCacheKey = () => `human-hair-depth-v2-${key}${cover ? '-cover' : ''}`;
   return skinMaterial(ctx, mat);
 }

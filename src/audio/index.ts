@@ -10,7 +10,16 @@ export const PAUSED_MUSIC = 0.6;
 
 export function createAudio(): AudioEngine {
   // A seed per visit, so each session's first round opens on a different track. Only the shuffle reads it.
-  return createAudioEngine({ musicSeed: Date.now() % 0x7fffffff });
+  const engine = createAudioEngine({ musicSeed: Date.now() % 0x7fffffff });
+  // Opening the AudioContext blocks the page for 100 to 200 ms the first time. Done in idle time
+  // after boot, that lands behind the title or the loading bar, not on the first press, which on a
+  // quick-start round is a swing. The context opens suspended; the first press resumes it.
+  if (typeof window !== 'undefined') {
+    const prepare = () => engine.prepare();
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare, { timeout: 1500 });
+    else setTimeout(prepare, 500);
+  }
+  return engine;
 }
 
 /** The music level to pass to setVolumes. */
@@ -19,7 +28,7 @@ export function musicLevel(settings: Settings, paused = false): number {
   return paused ? v * PAUSED_MUSIC : v;
 }
 
-export { createAudioEngine, DEFAULT_MUSIC_VOLUME, MAX_VOICES, MUSIC_LEVEL, type AudioEngineDebug, type AudioEngineOptions, type AudioStats } from './engine';
+export { createAudioEngine, DEFAULT_MUSIC_VOLUME, MAX_VOICES, MUSIC_LEVEL, registeredSounds, registerSound, type AudioEngineDebug, type AudioEngineOptions, type AudioStats } from './engine';
 export { MUSIC_TRACKS, type MusicTrack } from './playlist';
 export type { MusicStats } from './music';
 export { analyzeSound, spectrogram, type SoundMetrics } from './analysis';

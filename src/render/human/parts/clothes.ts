@@ -242,8 +242,9 @@ function buildTop(ctx: PartContext, b: ClothBody, spec: TopSpec, under: BottomBu
       // Over the bottoms wherever they overlap, by a little more than their own ease.
       const ob = under.offsetAt(p, n, arm, ch[C.leg]);
       const ot = out[0] * n[0] + out[1] * n[1] + out[2] * n[2];
-      // The bottoms' own smoothing can grow them a little past this estimate.
-      const need = ob + 0.006 - ot;
+      // The bottoms' own smoothing can grow them past this estimate, by up to about 9 mm at the hip
+      // under a hoodie's hem band (they poked through it as dark specks), so keep a wider margin.
+      const need = ob + 0.01 - ot;
       if (need > 0) {
         out[0] += n[0] * need; out[1] += n[1] * need; out[2] += n[2] * need;
       }
@@ -439,14 +440,27 @@ export function buildClothes(ctx: PartContext): PartResult {
     });
     if (!app.top.hoodUp) {
       trim('hood', () => {
-        // Lying down: a folded pouch over the upper back, its opening rolled round the neck.
+        // Lying down: a folded pouch over the upper back, its opening rolled round the neck. Soft as
+        // a cushion of cloth: corners rounded (a smooth min of the edges), the fold rising gently
+        // over several centimeters, on a finer mesh than the body's; a flat slab on the body's own
+        // triangles with steep sides read as blocky.
         const neckV = b.neck[1] + 0.02 * H, vBot = b.neck[1] - 0.27 * k;
+        const R = 0.025 * k;
+        const smin = (x: number, y: number) => {
+          const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (y - x)) / R));
+          return y + (x - y) * h - R * h * (1 - h);
+        };
         const f = (u: number, v: number) => {
           const t = Math.max(0, Math.min(1, (v - vBot) / (0.16 * k)));
-          return Math.min(0.15 * k * Math.sqrt(t) - Math.abs(u), v - vBot, neckV - v);
+          return smin(smin(0.15 * k * Math.sqrt(t) - Math.abs(u), v - vBot), neckV - v);
         };
-        const lift = (d: number, v: number) => 0.003 + 0.03 * k * smooth(0, 0.022, d) * (0.3 + 0.7 * smooth(vBot, b.neck[1] - 0.02 * H, v));
-        const hood = liftPatch(top.back, f, lift, 0.004);
+        const lift = (d: number, v: number, up: number) => {
+          const e = smooth(0, 1, d / (0.05 * k));
+          // Thin where it lies over the tops of the shoulders, so it drapes there instead of standing as a shelf.
+          const over = 1 - 0.75 * smooth(0.25, 0.75, up);
+          return 0.003 + 0.026 * k * Math.sqrt(1 - (1 - e) * (1 - e)) * (0.35 + 0.65 * smooth(vBot, b.neck[1] - 0.02 * H, v)) * over;
+        };
+        const hood = liftPatch(top.back, f, lift, 0.004, 1);
         if (top.neck) appendSurf(hood, buildRoll(top.shell, top.neck, 0.13, 0.87, (t) => (0.007 + 0.016 * Math.sin(Math.PI * t) ** 0.7) * k));
         add('hood', hood, cloth(KIND.hood, app.top.color));
       });

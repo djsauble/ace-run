@@ -6,7 +6,9 @@
  *   splatB  R sand, G rock, B dirt (one-hot by node, so bilinear filtering gives a soft edge),
  *           A conifer litter 0..1
  *   splatC  R local relief (height above the mean within 4 m, 100 steps per meter around 128),
- *           G broad relief (within 12 m, 20 steps per meter around 128): crests and hollows
+ *           G broad relief (within 12 m, 20 steps per meter around 128): crests and hollows,
+ *           B shore 0..1: inside a pond or creek outline (never the sea), fading over the
+ *           theme's shore reach up the bank
  *   height  R32F ground height per node, for exact triangle heights on the GPU
  *
  * Signed distances keep the mown edge sub-meter smooth; the one-hot channels get their ragged,
@@ -16,6 +18,7 @@ import { ClampToEdgeWrapping, DataTexture, FloatType, LinearFilter, NearestFilte
 import { SURFACE_TYPES } from '../../core/constants';
 import type { HoleWorld, SurfaceType } from '../../core/types';
 import { THEMES, worldInternals } from '../../course';
+import { THEME_GROUND } from './layers';
 
 export interface SplatData {
   cols: number;
@@ -143,6 +146,8 @@ export function buildSplat(world: HoleWorld): SplatData {
   splatA.name = 'ace-splat-a';
   const splatB = tex(B);
   splatB.name = 'ace-splat-b';
+  const shoreDist = chamfer(cols, rows, shoreMask(world));
+  const shoreReach = THEME_GROUND[world.theme].shore.reach;
   const near = boxMean(g.heights, cols, rows, 4);
   const broad = boxMean(g.heights, cols, rows, 12);
   const rel = new Uint8Array(N * 4);
@@ -150,7 +155,7 @@ export function buildSplat(world: HoleWorld): SplatData {
     const o = i * 4;
     rel[o] = Math.max(0, Math.min(255, Math.round(128 + (g.heights[i] - near[i]) * 100)));
     rel[o + 1] = Math.max(0, Math.min(255, Math.round(128 + (g.heights[i] - broad[i]) * 20)));
-    rel[o + 2] = 0;
+    rel[o + 2] = Math.round((1 - smooth(0, shoreReach, shoreDist[i])) * 255);
     rel[o + 3] = 255;
   }
   const splatC = tex(rel);
@@ -174,6 +179,42 @@ export function buildSplat(world: HoleWorld): SplatData {
       height.dispose();
     },
   };
+}
+
+/**
+ * Nodes inside a pond or creek outline as drawn. The outline, not the surface code, because the
+ * drawn water reaches past the wet rule's edge; the sea is left out, its shore is a beach.
+ */
+function shoreMask(world: HoleWorld): (i: number) => boolean {
+  const g = world.grid;
+  const mask = new Uint8Array(g.cols * g.rows);
+  for (const body of world.water) {
+    if (body.kind === 'sea' || body.polygon.length < 3) continue;
+    const P = body.polygon;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of P) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+    }
+    const c0 = Math.max(0, Math.ceil((minX - g.originX) / g.cell));
+    const c1 = Math.min(g.cols - 1, Math.floor((maxX - g.originX) / g.cell));
+    const r0 = Math.max(0, Math.ceil((minZ - g.originZ) / g.cell));
+    const r1 = Math.min(g.rows - 1, Math.floor((maxZ - g.originZ) / g.cell));
+    for (let r = r0; r <= r1; r++) {
+      const z = g.originZ + r * g.cell;
+      for (let c = c0; c <= c1; c++) {
+        const x = g.originX + c * g.cell;
+        let inside = false;
+        for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+          const a = P[i];
+          const b = P[j];
+          if (a.z > z !== b.z > z && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+        }
+        if (inside) mask[r * g.cols + c] = 1;
+      }
+    }
+  }
+  return (i) => mask[i] === 1;
 }
 
 /** Mean of each node's (2r + 1)² neighborhood, clamped at the edges, from a summed-area table. */

@@ -358,6 +358,11 @@ vCloth = aCloth; vEdge = aEdge; vPanel = aPanel; vLoose = aLoose; vRestC = posit
       .replace('#include <map_fragment>', `#include <map_fragment>\n${MAIN}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 roughnessFactor = gClothRough;`)
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+// Seen from inside far from every opening, the cloth is folded over itself (an armpit in a full
+// swing): shade it as its outside, or each fold shows as a speck of the inside's shadow.
+float gClothOpen = 1.0 - smoothstep(0.04, 0.09, min(min(vEdge.x, vEdge.y), min(vEdge.z, vEdge.w)));
+if (!gl_FrontFacing && gClothOpen < 0.5) normal = -normal;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
   // Bump from the weave and folds: height slope per meter of surface, from screen derivatives.
@@ -378,13 +383,13 @@ material.sheenColor *= 0.3 + 0.7 * smoothstep(0.0, 0.2, dot(diffuseColor.rgb, ve
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
 // The inside of a garment, seen through an opening, sits in its own shadow.
 if (!gl_FrontFacing) {
-  reflectedLight.indirectDiffuse *= 0.35;
-  reflectedLight.indirectSpecular *= 0.2;
-  reflectedLight.directDiffuse *= 0.55;
-  reflectedLight.directSpecular *= 0.2;
+  reflectedLight.indirectDiffuse *= mix(1.0, 0.35, gClothOpen);
+  reflectedLight.indirectSpecular *= mix(1.0, 0.2, gClothOpen);
+  reflectedLight.directDiffuse *= mix(1.0, 0.55, gClothOpen);
+  reflectedLight.directSpecular *= mix(1.0, 0.2, gClothOpen);
 }`);
   };
-  mat.customProgramCacheKey = () => 'human-cloth-v1';
+  mat.customProgramCacheKey = () => 'human-cloth-v2';
   mat.userData.clothUniforms = uniforms;
   return mat;
 }

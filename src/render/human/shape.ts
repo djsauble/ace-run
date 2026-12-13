@@ -25,6 +25,8 @@ export interface ShapeParams {
   vshape: number;
   upperarm: number;
   thigh: number;
+  /** Upper arm and forearm length, -1..1. */
+  armLength: number;
   /** Face and head detail: bipolar values -1..1 by target stem, and head-shape weights 0..1. */
   face: Record<string, number>;
   headShape: Record<string, number>;
@@ -48,6 +50,15 @@ export function inferFrame(app: GolferAppearance): Frame {
 }
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+
+/**
+ * MakeHuman's feminine body has an arm span of 0.96 of its height, short of a real woman's (about
+ * 1.0) and of the masculine body's (1.06). The throw keys are one set for every body, scaled by
+ * height, and arms that short could not reach the throw model's release point: the hand stopped
+ * 17 to 20 mm high and the disc hopped as it left. This brings the span to about 1.03, enough for
+ * every throw to reach with a few millimeters to spare.
+ */
+const FEM_ARM_LENGTH = 0.45;
 const clamp1 = (x: number) => Math.max(-1, Math.min(1, x));
 
 /** `seed` (the golfer id) picks a stable face; the same id always gives the same features. */
@@ -85,6 +96,7 @@ export function shapeParams(app: GolferAppearance, seed = 'golfer'): ShapeParams
     vshape: clamp1((app.muscle - 0.5) * 0.8 + (app.shoulders - app.hips) * 0.6),
     upperarm: clamp1((app.muscle - 0.5) * 0.6),
     thigh: clamp1((app.muscle - 0.5) * 0.4 + (fem ? (app.hips - 0.5) * 0.6 : 0)),
+    armLength: fem ? FEM_ARM_LENGTH : 0,
     face,
     headShape,
   };
@@ -126,6 +138,8 @@ export function targetWeights(p: ShapeParams): [string, number][] {
   bi('measure/waist-circ', p.waist);
   bi('measure/upperarm-circ', p.upperarm);
   bi('measure/thigh-circ', p.thigh);
+  bi('measure/upperarm-length', p.armLength);
+  bi('measure/lowerarm-length', p.armLength);
   bi('torso/vshape', p.vshape);
   for (const [k, v] of Object.entries(p.face)) bi(`face/${k}`, v);
   for (const [k, v] of Object.entries(p.headShape)) add(`face/head-${k}`, v);

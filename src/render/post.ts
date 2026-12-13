@@ -237,14 +237,23 @@ export class PostChain {
   private scale = 1;
   /** SMAA's output below canvas size, for the upscale. Made when first needed. */
   private aaRT: WebGLRenderTarget | null = null;
-  private upscale: RawShaderMaterial | null = null;
-  private upQuad: FullScreenQuad | null = null;
+  private upscale = new RawShaderMaterial({
+    name: 'ace-upscale',
+    uniforms: { tColor: { value: null }, size: { value: new Vector2(1, 1) } },
+    vertexShader: COMPOSITE_VERTEX,
+    fragmentShader: UPSCALE_FRAGMENT,
+    depthTest: false,
+    depthWrite: false,
+  });
+  private upQuad = new FullScreenQuad(this.upscale);
   private white = whiteTexture();
   private quality: Readonly<QualitySettings>;
   private width = 1;
   private height = 1;
   private tone: ToneMapId;
   private disabled = new Set<'ao' | 'bloom'>();
+  /** Debug: scene target samples whatever the tier says, or null. */
+  private samplesOverride: number | null = null;
 
   constructor(
     private renderer: WebGLRenderer,
@@ -289,13 +298,19 @@ export class PostChain {
     this.composite.needsUpdate = true;
   }
 
+  /** Debug: multisample the scene target with this many samples whatever the tier says (null: the tier's). For A/B timing. */
+  setSamplesOverride(samples: number | null): void {
+    this.samplesOverride = samples;
+    this.setQuality(this.quality);
+  }
+
   setQuality(q: Readonly<QualitySettings>): void {
-    const prev = this.quality;
     this.quality = q;
-    if (prev.msaa !== q.msaa) {
+    const samples = this.samplesOverride ?? q.msaa;
+    if (this.sceneRT.samples !== samples) {
       this.sceneRT.dispose();
       this.sceneRT.depthTexture?.dispose();
-      this.sceneRT = this.makeSceneTarget(q.msaa);
+      this.sceneRT = this.makeSceneTarget(samples);
       this.sceneRT.setSize(this.width, this.height);
       this.gtao?.dispose();
       this.gtao = null;
@@ -352,19 +367,20 @@ export class PostChain {
         this.aaRT ??= this.makeLdrTarget();
         this.aaRT.setSize(this.width, this.height);
       }
-      if (!this.upscale) {
-        this.upscale = new RawShaderMaterial({
-          name: 'ace-upscale',
-          uniforms: { tColor: { value: null }, size: { value: new Vector2() } },
-          vertexShader: COMPOSITE_VERTEX,
-          fragmentShader: UPSCALE_FRAGMENT,
-          depthTest: false,
-          depthWrite: false,
-        });
-        this.upQuad = new FullScreenQuad(this.upscale);
-      }
       (this.upscale.uniforms.size.value as Vector2).set(this.width, this.height);
     }
+  }
+
+  /**
+   * Draw one frame below full size, so the programs only that path uses (SMAA into a target, the
+   * upscale to the canvas) compile now. Compiled on first use they cost about 280 ms on the frame
+   * adaptive resolution first steps down.
+   */
+  warm(exposure: number): void {
+    const s = this.scale;
+    this.setScale(0.5);
+    this.render(exposure);
+    this.setScale(s);
   }
 
   /** Render at this fraction (0.25..1) of the drawing buffer, upscaling at the end. Cheap to change: no canvas resize. */
@@ -429,9 +445,9 @@ export class PostChain {
         this.smaa.render(r, this.aaRT, this.ldrRT, 0, false);
         out = this.aaRT;
       }
-      this.upscale!.uniforms.tColor.value = out.texture;
+      this.upscale.uniforms.tColor.value = out.texture;
       r.setRenderTarget(null);
-      this.upQuad!.render(r);
+      this.upQuad.render(r);
     } else if (this.smaa) {
       r.setRenderTarget(this.ldrRT);
       this.quad.render(r);
@@ -507,8 +523,8 @@ export class PostChain {
     this.quad.dispose();
     this.bloomQuad.dispose();
     this.aaRT?.dispose();
-    this.upscale?.dispose();
-    this.upQuad?.dispose();
+    this.upscale.dispose();
+    this.upQuad.dispose();
     this.white.dispose();
   }
 

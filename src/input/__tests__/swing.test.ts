@@ -502,6 +502,167 @@ describe('wall clock', () => {
     ctl.update(0.01, inp({ press: true, pressAgoS: 0.5 }));
     expect(ctl.state.phase).toBe('cancelled');
   });
+
+  it('a mouse flick timed by its pointer events reads the same through a long frame', () => {
+    // One hand: press, drag 40 px down, hold, flick 160 px up at 1600 px/s (lazy, so a misread
+    // shows), then stop.
+    const ctx = ctxOf();
+    const downAt = 100;
+    const flickAt = 1000;
+    const v = 1.6; // px per ms
+    const y = (t: number) => (t < downAt ? 0 : t < downAt + 100 ? -0.4 * (t - downAt) : t < flickAt ? -40 : -40 + Math.min(160, v * (t - flickAt)));
+    const eventMs = 4;
+    /** Frames end at these times (ms); each carries the pointer events since the last one, or only their sum. */
+    const play = (frameEnds: number[], withEvents: boolean, lateMs = 0) => {
+      const ctl = createMeterSwingController('analog');
+      ctl.start(ctx);
+      let prev = 0;
+      let nextEvent = 1;
+      let got = NaN;
+      const c = ctl as unknown as { finishAnalog: (ms: number, path: number) => void };
+      const fa = c.finishAnalog;
+      c.finishAnalog = function (this: unknown, ms: number, path: number) {
+        got = ms;
+        fa.call(this, ms, path);
+      };
+      for (const end of frameEnds) {
+        const drags: { atMs: number; dx: number; dy: number }[] = [];
+        // Events from the last `lateMs` of an update are delivered with the next one, still dated.
+        for (; nextEvent * eventMs <= end - lateMs; nextEvent++) {
+          const t = nextEvent * eventMs;
+          const dy = y(t) - y(t - eventMs);
+          if (t >= downAt && dy !== 0) drags.push({ atMs: t, dx: 0, dy });
+        }
+        const sum = y(end - lateMs) - y(prev - lateMs);
+        ctl.update((end - prev) / 1000, inp({ held: end >= downAt, dragY: sum, atMs: end, drags: withEvents ? drags : undefined }));
+        prev = end;
+        if (ctl.state.phase === 'done') break;
+      }
+      return { ms: got, r: ctl.state.result! };
+    };
+    const ticks = (step: number, until: number, stall?: [number, number]) => {
+      const out: number[] = [];
+      for (let t = step; t <= until; t += step) {
+        if (stall && t > stall[0] && t < stall[0] + stall[1]) continue;
+        out.push(t);
+      }
+      return out;
+    };
+    const ref = play(ticks(1, 1600), false);
+    const flickMs = (S.mouseIdealFlickPxPerS * ((S.tempoIdealMinMs + S.tempoIdealMaxMs) / 2)) / (v * 1000);
+    expect(ref.ms).toBeCloseTo(flickMs, 0);
+    // A 70 ms stall over the flick: the frame that ends it holds the flick and the rest after it.
+    // Spread over that frame, the flick at 1050 read 273 ms (ok) before drags carried event times.
+    for (const stallAt of [985, 1000, 1010, 1030, 1050]) {
+      const frames = ticks(1000 / 60, 1600, [stallAt, 70]);
+      const timed = play(frames, true);
+      expect(Math.abs(timed.ms - ref.ms)).toBeLessThan(eventMs);
+      expect(Math.abs(timed.r.power - ref.r.power)).toBeLessThan(0.005);
+      expect(timed.r.quality).toBe(ref.r.quality);
+      const late = play(frames, true, 10);
+      expect(Math.abs(late.ms - ref.ms)).toBeLessThan(eventMs);
+      expect(late.r.quality).toBe(ref.r.quality);
+    }
+  });
+
+  it('a stick push timed by its readings reads the same through a stall', () => {
+    // A hand pulls the stick to the rim, holds, then pushes across. `raw` is the pad's own units,
+    // +y forward; the game reads it through the radial dead zone, as devices.ts does.
+    const ctx = ctxOf();
+    const dz = S.deadZone;
+    const game = (r: number) => (Math.abs(r) <= dz ? 0 : Math.sign(r) * Math.min(1, (Math.abs(r) - dz) / (1 - dz)));
+    const pushAt = 900;
+    const profiles = {
+      // As the e2e fake pad: one speed across.
+      steady: (pushMs: number) => (t: number) =>
+        t < 100 ? 0 : t < 160 ? -(t - 100) / 60 : t < pushAt ? -1 : t < pushAt + pushMs ? -1 + (2 * (t - pushAt)) / pushMs : 1,
+      // Eased in and out, like a thumb.
+      smooth: (pushMs: number) => (t: number) =>
+        t < 100 ? 0 : t < 160 ? -(t - 100) / 60 : t < pushAt ? -1 : t < pushAt + pushMs ? -Math.cos((Math.PI * (t - pushAt)) / pushMs) : 1,
+    };
+    // The true tempo: when the game value crosses the lock and finish lines, found to 1 µs.
+    const crossing = (raw: (t: number) => number, Y: number) => {
+      let lo = pushAt;
+      let hi = pushAt + 1000;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (game(raw(mid)) < Y) lo = mid;
+        else hi = mid;
+      }
+      return hi;
+    };
+    /** Frames end at `frameEnds`; readings every 4 ms except in the stall, each delivered `lateMs` late. */
+    const play = (raw: (t: number) => number, frameEnds: number[], withReadings: boolean, stall: [number, number], lateMs = 0) => {
+      const ctl = createMeterSwingController('analog');
+      ctl.start(ctx);
+      let got = NaN;
+      const c = ctl as unknown as { finishAnalog: (ms: number, path: number) => void };
+      const fa = c.finishAnalog;
+      c.finishAnalog = function (this: unknown, ms: number, path: number) {
+        got = ms;
+        fa.call(this, ms, path);
+      };
+      let prev = 0;
+      let next = 4;
+      for (const end of frameEnds) {
+        const sticks: { atMs: number; x: number; y: number; rx: number; ry: number }[] = [];
+        const reading = (t: number) => sticks.push({ atMs: t, x: 0, y: game(raw(t)), rx: 0, ry: raw(t) });
+        for (; next <= end - lateMs; next += 4) if (!(next > stall[0] && next < stall[0] + stall[1])) reading(next);
+        // The frame's own read, unless it is one of the late ones.
+        if (lateMs === 0) reading(end);
+        ctl.update((end - prev) / 1000, inp({ stickY: game(raw(end)), atMs: end, sticks: withReadings ? sticks : undefined }));
+        prev = end;
+        if (ctl.state.phase === 'done') break;
+      }
+      return { ms: got, r: ctl.state.result! };
+    };
+    const frames = (stall: [number, number]) => {
+      const out: number[] = [];
+      for (let t = 1000 / 60; t <= 1800; t += 1000 / 60) if (!(t > stall[0] && t < stall[0] + stall[1])) out.push(t);
+      out.push(stall[0] + stall[1]);
+      return out.sort((a, b) => a - b);
+    };
+    for (const [name, make] of Object.entries(profiles)) {
+      for (const pushMs of [104, 217, 435]) {
+        const raw = make(pushMs);
+        const want = crossing(raw, S.analogFinishY) - crossing(raw, S.analogLockY);
+        let worstFrame = 0;
+        let worstRead = 0;
+        let worstLate = 0;
+        // A 50 ms stall anywhere from before the push begins to past the finish.
+        for (let off = -100; off <= 40; off += 4) {
+          const stall: [number, number] = [crossing(raw, S.analogLockY) + off, 50];
+          const f = frames(stall);
+          worstFrame = Math.max(worstFrame, Math.abs(play(raw, f, false, stall).ms - want));
+          worstRead = Math.max(worstRead, Math.abs(play(raw, f, true, stall).ms - want));
+          worstLate = Math.max(worstLate, Math.abs(play(raw, f, true, stall, 6).ms - want));
+        }
+        // Read once a frame, the same stalls misread the tempo by up to 15.6, 12.1, and 4.3 ms
+        // (steady, 104 / 217 / 435 ms pushes) and 10.1, 10.5, and 7.8 ms (smooth). By reading: 0 for a
+        // steady push, and 5.7, 2.0, and 0.9 ms for a smooth one, whose curve inside the stall is unseen.
+        if (name === 'steady') {
+          expect(worstRead, `${name} ${pushMs}`).toBeLessThan(0.01);
+          expect(worstLate, `${name} ${pushMs} late`).toBeLessThan(0.01);
+        } else {
+          expect(worstRead, `${name} ${pushMs}`).toBeLessThan(Math.min(6, 0.6 * worstFrame));
+          expect(worstLate, `${name} ${pushMs} late`).toBeLessThan(Math.min(6, 0.6 * worstFrame));
+        }
+        expect(worstRead).toBeLessThanOrEqual(worstFrame + 1e-9);
+      }
+    }
+  });
+
+  it('stick readings without their raw values join as frames do, and a reading dated early moves at once', () => {
+    const ctx = ctxOf();
+    const ctl = createMeterSwingController('analog');
+    ctl.start(ctx);
+    ctl.update(0.1, inp({ atMs: 1100, sticks: [{ atMs: 1050, x: 0, y: -1 }, { atMs: 1100, x: 0, y: -1 }] }));
+    expect(ctl.state.phase).toBe('backswing');
+    // Pushed past the lock, dated before the last update ended: it lands at once.
+    ctl.update(0.5, inp({ atMs: 1600, sticks: [{ atMs: 1600, x: 0, y: -1 }] }));
+    ctl.update(0.01, inp({ atMs: 1610, sticks: [{ atMs: 1590, x: 0, y: 0 }, { atMs: 1610, x: 0, y: 1 }] }));
+    expect(ctl.state.phase).toBe('done');
+  });
 });
 
 describe('timeline', () => {

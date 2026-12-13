@@ -4,14 +4,20 @@
  * the front, three-quarter, and side, then the first renderer's head for comparison. The bottom row
  * shows both at about five meters, full length, as the aim camera would. `?golfer=` (default marcus).
  * `&bare=1` takes hats and glasses off both, to judge the face alone; `&nophoto=1` shows the fitted
- * shape without the photo; `&nofit=1` shows the photo on the unfitted head.
+ * shape without the photo; `&nofit=1` shows the photo on the unfitted head. The face is computed
+ * from the photo here; `&bake=1` uses the baked fit and texture (npm run faces), as the game does.
+ * With &zoom, &fov=4 and &look=0,-0.1 crop close (the mouth, say). &ruler=1 draws face-UV
+ * centimeters (facialHair-masks.ts): every half centimeter, whole ones darker, d = 6 red. &hair=buzz
+ * swaps the hair style.
  */
 import * as THREE from 'three';
 import type { DebugScene, GolferDef } from '../../core/types';
 import { golferById } from '../../data/golfers';
 import { createCharacterView } from '../../render/character/character';
 import { loadHumanAsset } from '../../render/human/asset';
+import { preloadFaceBakes } from '../../render/human/face-bake';
 import { faceReport } from '../../render/human/parts/face';
+import { FACE_UV } from '../../render/human/parts/facialHair-masks';
 import { headShape } from '../../render/human/parts/face-measure';
 import { projectPoint } from '../../render/human/parts/face-shape';
 import type { PartBuilder, PartContext } from '../../render/human/parts/types';
@@ -27,20 +33,42 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   if (params.get('bare') === '1') {
     def = { ...def, appearance: { ...def.appearance, headwear: { style: 'none', color: '#000', accent: '#000' }, eyewear: { style: 'none', color: '#000' } } };
   }
+  if (params.get('hair')) def = { ...def, appearance: { ...def.appearance, hair: { ...def.appearance.hair, style: params.get('hair') as GolferDef['appearance']['hair']['style'] } } };
   const humanDef: GolferDef = params.get('nophoto') === '1' ? { ...def, appearance: { ...def.appearance, face: undefined } } : def;
+  if (params.get('bake') === '1') await preloadFaceBakes([humanDef]);
   let ctxSeen: PartContext | null = null;
   const grab: PartBuilder = (ctx) => {
     ctxSeen = ctx;
     return { dispose() {} };
   };
-  const human = createHumanView(asset, humanDef, { debugParts: [grab] });
+  const rulerPart: PartBuilder = () => ({
+    layers: [{
+      stage: 'stubble',
+      name: 'debugRuler',
+      pars: `uniform vec2 debugRulerO; uniform float debugRulerS;`,
+      main: /* glsl */ `
+  vec2 f = (p.uv - debugRulerO) / debugRulerS * 2.0;
+  vec2 g = abs(fract(f + 0.5) - 0.5) / fwidth(f);
+  float line = 1.0 - min(min(g.x, g.y), 1.0);
+  float whole = mod(floor(f.x + 0.5), 2.0) == 0.0 && g.x < g.y || mod(floor(f.y + 0.5), 2.0) == 0.0 && g.y <= g.x ? 1.0 : 0.45;
+  vec3 c = floor(f.x + 0.5) == 12.0 && g.x < g.y ? vec3(1, 0, 0) : vec3(0.05, 0.2, 0.9);
+  s.color = mix(s.color, c, line * whole * 0.9);`,
+      uniforms: { debugRulerO: { value: new THREE.Vector2(FACE_UV.eyeU, FACE_UV.eyeV) }, debugRulerS: { value: FACE_UV.cm } },
+    }],
+    dispose() {},
+  });
+  const human = createHumanView(asset, humanDef, { debugParts: params.get('ruler') === '1' ? [grab, rulerPart] : [grab] });
   human.setClipPose('idle', 0.4);
   studio.scene.add(human.object);
+  (window as unknown as { __FF: unknown }).__FF = { human };
   const old = createCharacterView(def);
   old.setClipPose('idle', 0.4);
   old.object.position.x = 3;
   studio.scene.add(old.object);
   await Promise.all([human.ready, old.ready]);
+  // &hide=hair:hair/short02,facialHair hides those meshes (by name), to tell meshes from paint.
+  const hide = new Set((params.get('hide') ?? '').split(',').filter(Boolean));
+  if (hide.size) human.object.traverse((o) => { if (hide.has(o.name)) o.visible = false; });
 
   const W = r.domElement.width, Hpx = r.domElement.height;
   const px = r.getPixelRatio();
@@ -102,7 +130,11 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
       studio.key.position.set(hh.x - 1.2, hh.y + 1.4, hh.z - 2.0);
       studio.key.target.position.copy(hh);
       studio.aimShadow(hh, 1.2);
-      cam.fov = 12;
+      // &look=x,y shifts the view's center (meters; y up from the eyes), &fov narrows it for close crops.
+      const [lx, ly] = (params.get('look') ?? '0,0').split(',').map(Number);
+      hh.x += lx || 0;
+      hh.y += ly || 0;
+      cam.fov = Number(params.get('fov') ?? 12);
       cam.aspect = W / Hpx;
       cam.position.copy(hh).add(dirs[zoom].clone().normalize().multiplyScalar(1.4));
       cam.lookAt(hh);

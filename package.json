@@ -14,7 +14,8 @@
     "validate": "tsx tools/validate.ts",
     "playtest": "tsx tools/playtest.ts",
     "e2e": "node tools/e2e.mjs",
-    "portraits": "node tools/make-portraits.mjs"
+    "portraits": "node tools/make-portraits.mjs",
+    "faces": "node tools/bake-faces.mjs"
   },
   "dependencies": {
     "@dgreenheck/ez-tree": "^1.1.0",

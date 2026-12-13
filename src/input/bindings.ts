@@ -159,9 +159,20 @@ export const INPUT_CONFIG = {
   wheelStepPx: 50,
   /** Pointer travel in one frame that marks the mouse as the active device (px). */
   pointerActivePx: 3,
+  /**
+   * holdOffPresses(): a device that pressed within this long before a change of stage is mid-mash
+   * (s). Its presses are ignored until it has been quiet for holdOffQuietS, for at least holdOffMinS
+   * and at most holdOffMaxS. Two players mashing at 6 to 10 presses a second keep it held until
+   * they stop, and a reaction to the new screen takes about a quarter second.
+   */
+  holdOffRecentS: 0.5,
+  holdOffQuietS: 0.25,
+  holdOffMinS: 0.4,
+  holdOffMaxS: 1.5,
 };
 
-export type PadFamily = 'xbox' | 'playstation' | 'nintendo';
+/** 'generic' is a pad the browser does not lay out as the standard mapping: buttons go by number. */
+export type PadFamily = 'xbox' | 'playstation' | 'nintendo' | 'generic';
 
 export function padFamily(gamepadId: string): PadFamily {
   if (/054c|playstation|dualsense|dualshock|sony/i.test(gamepadId)) return 'playstation';
@@ -174,6 +185,8 @@ const PAD_BUTTON_GLYPHS: Record<PadFamily, string[]> = {
   playstation: ['✕', '○', '□', '△', 'L1', 'R1', 'L2', 'R2', 'Create', 'Options', 'L3', 'R3', 'D↑', 'D↓', 'D←', 'D→', 'PS'],
   // Standard mapping puts the bottom face button first, which Nintendo labels B.
   nintendo: ['B', 'A', 'Y', 'X', 'L', 'R', 'ZL', 'ZR', '−', '+', 'LS', 'RS', 'D↑', 'D↓', 'D←', 'D→', 'Home'],
+  // Generic pads print numbers on their buttons, counted from 1. The D-pad is read from the hat.
+  generic: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', 'D↑', 'D↓', 'D←', 'D→', '17'],
 };
 
 const STICK_NAMES = ['LS', 'LS', 'RS', 'RS'];

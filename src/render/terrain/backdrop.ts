@@ -28,6 +28,8 @@ interface Column {
   cliff?: number;
   /** -1..1: a side wall facing toward lower (-1) or higher (+1) azimuth. */
   face?: number;
+  /** Where the caprock (or a headland's turf) begins, as a fraction of `top`. */
+  cap?: number;
 }
 
 interface LayerDef {
@@ -42,6 +44,8 @@ interface LayerDef {
   /** Rock layers: caprock and talus albedo (linear). The tint is the cliff. */
   cap?: [number, number, number];
   talus?: [number, number, number];
+  /** Rock layers: how strongly the beds show, 0..1 (sandstone 1, a turfed headland's cliff less). */
+  beds?: number;
 }
 
 const DEG = Math.PI / 180;
@@ -103,6 +107,10 @@ interface Landform {
   /** A shoulder: a lower bench on one side, as a fraction of the height (0 for none). */
   bench: number;
   benchSide: number;
+  /** Where across the top (-1..1) the two visible faces meet: a block seen corner-on. */
+  corner: number;
+  /** A ledge partway down the wall, as a fraction of the height (0 for a sheer wall). */
+  ledge: number;
 }
 
 function makeLandforms(rng: Rng, n: number, opts: { hMin: number; hMax: number; wMin: number; wMax: number; buttes: number; focus?: number; spread?: number }): Landform[] {
@@ -126,6 +134,8 @@ function makeLandforms(rng: Rng, n: number, opts: { hMin: number; hMax: number; 
       talusW: h * cliff * rng.range(1.3, 2.3),
       bench: butte ? 0 : rng.next() < 0.5 ? rng.range(0.55, 0.75) : 0,
       benchSide: rng.next() < 0.5 ? -1 : 1,
+      corner: rng.range(-0.6, 0.6),
+      ledge: rng.next() < 0.65 ? rng.range(0.6, 0.82) : 0,
     });
   }
   return out;
@@ -154,16 +164,30 @@ function landformColumn(forms: Landform[], a: number, jag: (a: number) => number
     }
     let el: number;
     let face = 0;
+    // A ledge splits the wall: the upper wall stands back from the lower by a short shelf.
+    const shelf = f.ledge > 0 ? h * 0.07 : 0;
+    const upper = f.ledge > 0 ? f.cliffW * (1 - f.ledge) / (1 - f.cliff) : 0;
+    const lower = f.cliffW - upper;
     if (d <= w) {
       el = h;
-    } else if (d <= w + f.cliffW) {
-      // The cliff drops nearly straight from the rim to the head of the talus.
-      const t = (d - w) / f.cliffW;
-      el = h - (h - h * f.cliff) * t;
+      // Two faces meet at a corner, one turned toward each side, so the block reads in the round.
+      face = (dDeg / Math.max(w, 1e-3) < f.corner ? -1 : 1) * 0.3;
+    } else if (f.ledge > 0 && d <= w + upper) {
+      el = h - (h - h * f.ledge) * ((d - w) / upper);
       face = side;
-    } else if (d <= w + f.cliffW + f.talusW) {
+    } else if (f.ledge > 0 && d <= w + upper + shelf) {
+      // The shelf slopes gently out to the lower wall's rim.
+      el = h * f.ledge * (1 - 0.06 * ((d - w - upper) / shelf));
+      face = side * 0.6;
+    } else if (d <= w + upper + shelf + (f.ledge > 0 ? lower : f.cliffW)) {
+      // The cliff drops nearly straight from the rim (or the shelf) to the head of the talus.
+      const top = f.ledge > 0 ? h * f.ledge * 0.94 : h;
+      const t = (d - w - upper - shelf) / (f.ledge > 0 ? lower : f.cliffW);
+      el = top - (top - h * f.cliff) * t;
+      face = side;
+    } else if (d <= w + shelf + f.cliffW + f.talusW) {
       // Talus: steep under the cliff, flattening toward the plain.
-      const t = (d - w - f.cliffW) / f.talusW;
+      const t = (d - w - shelf - f.cliffW) / f.talusW;
       el = h * f.cliff * (1 - t) ** 1.7;
       face = side * 0.5 * (1 - t);
     } else {
@@ -299,7 +323,7 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: { polygon: Vec2[] } | 
       },
     },
     {
-      segments: 3072, haze: 0.42, mode: 1, tint: [0.3, 0.285, 0.24], cap: [0.075, 0.088, 0.05], talus: [0.1, 0.105, 0.065],
+      segments: 3072, haze: 0.42, mode: 1, tint: [0.26, 0.24, 0.2], cap: [0.075, 0.088, 0.05], talus: [0.09, 0.1, 0.055], beds: 0.35,
       profile: (a) => headlandColumn(heads, a, headJag) ?? { el: -0.5 },
     },
   ];
@@ -323,29 +347,39 @@ function headlandColumn(heads: Headland[], a: number, jag: (a: number) => number
   for (const hd of heads) {
     // d > 0 runs out to sea, d < 0 back over the land.
     const d = (angleDelta(a, hd.at) / DEG) * hd.sea - hd.out;
-    const cliffW = hd.h * 0.08;
+    // The sea face falls steeply but not plumb: a rounded shoulder, then rock to the water.
+    const cliffW = hd.h * 0.45;
     let el: number;
-    let cliff = 0.3;
+    // Turf everywhere (all "talus" in the shader) except the seaward face, where bare rock shows
+    // from the waterline up to a turf lip.
+    let cliff = 1;
+    let cap = 1;
     let face = 0;
     if (d > cliffW) continue;
     if (d > 0) {
-      el = hd.h * (1 - d / cliffW);
-      face = hd.sea;
+      const t = d / cliffW;
+      // Shoulder rolls over, then the face drops to a short apron of fallen rock at the water.
+      el = hd.h * (1 - t * t * (1.6 - 0.6 * t));
+      cliff = 0.08;
+      cap = 0.8 + 0.12 * (1 - t);
+      face = hd.sea * 0.8;
     } else if (d >= -hd.top) {
-      // The top swells to a crown and rolls over to the cliff.
+      // The top swells to a crown and rolls over toward the sea.
       const u = 1 + d / hd.top;
       el = hd.h * (0.72 + 0.28 * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.62) / Math.sin(Math.PI * 0.62));
+      // Near the sea end the cliff's edge shows below the crown.
+      const k = smooth01((u - 0.7) / 0.3);
+      cliff = 1 - 0.92 * k;
+      cap = 1 - 0.2 * k;
     } else if (d >= -hd.top - hd.slope) {
       const t = (-d - hd.top) / hd.slope;
       el = hd.h * 0.72 * (1 - smooth01(t));
-      // Grass to the water's edge on the landward flank: no cliff there.
-      cliff = 1;
       face = -hd.sea * 0.3;
     } else {
       continue;
     }
-    el += jag(a) * hd.h * 0.05;
-    if (!best || el > best.el) best = { el, top: hd.h, cliff, face };
+    el += jag(a) * hd.h * 0.04;
+    if (!best || el > best.el) best = { el, top: hd.h, cliff, face, cap };
   }
   return best;
 }
@@ -353,11 +387,11 @@ function headlandColumn(heads: Headland[], a: number, jag: (a: number) => number
 const VERTEX = /* glsl */ `
 attribute vec2 aDir;   // azimuth (heading), elevation (radians)
 attribute float aTop;  // 1 on the ridgeline, 0 at the base
-attribute vec3 aForm;  // landform top (radians), cliff fraction, side-wall facing
+attribute vec4 aForm;  // landform top (radians), cliff fraction, side-wall facing, cap line
 uniform float uDepth;
 varying vec3 vDir;
 varying float vTop;
-varying vec3 vForm;
+varying vec4 vForm;
 void main() {
 	float c = cos( aDir.y );
 	vec3 d = vec3( sin( aDir.x ) * c, sin( aDir.y ), - cos( aDir.x ) * c );
@@ -383,9 +417,10 @@ uniform vec3 uSunIrr;   // sun color times irradiance
 uniform float uHaze;
 uniform float uMode;
 uniform vec4 uFloor;    // rock layers: albedo of the plain below the horizon, and its haze
+uniform float uBeds;    // contrast of the sandstone beds, 0..1
 varying vec3 vDir;
 varying float vTop;
-varying vec3 vForm;
+varying vec4 vForm;
 
 float aceHash( float x ) {
 	return fract( sin( x * 127.1 + 3.7 ) * 43758.5453 );
@@ -395,6 +430,16 @@ float aceNoise1( float x ) {
 	float f = fract( x );
 	f = f * f * ( 3.0 - 2.0 * f );
 	return mix( aceHash( i ), aceHash( i + 1.0 ), f );
+}
+float aceNoise2( vec2 p ) {
+	vec2 i = floor( p );
+	vec2 f = fract( p );
+	f = f * f * ( 3.0 - 2.0 * f );
+	float a = aceHash( i.x + i.y * 57.0 );
+	float b = aceHash( i.x + 1.0 + i.y * 57.0 );
+	float c = aceHash( i.x + ( i.y + 1.0 ) * 57.0 );
+	float d = aceHash( i.x + 1.0 + ( i.y + 1.0 ) * 57.0 );
+	return mix( mix( a, b, f.x ), mix( c, d, f.x ), f.y );
 }
 
 void main() {
@@ -414,29 +459,35 @@ void main() {
 		float top = max( vForm.x, 1e-4 );
 		float f = el / top;
 		float cliffAt = vForm.y;
+		float capAt = vForm.w;
 		vec2 tang = vec2( - hz.y, hz.x );
-		// Buttresses and alcoves: the wall turns a little toward or away from the sun, unevenly,
-		// with darker recesses where it folds back.
-		float t1 = aceNoise1( az * 38.0 + 4.0 );
-		float t2 = aceNoise1( az * 131.0 + 9.0 );
-		float turn = ( t1 - 0.5 ) * 1.3 + ( t2 - 0.5 ) * 0.6;
+		// The wall turns gently toward or away from the sun over broad faces that break up with
+		// height; the eye reads rock from thin, irregular joints, not from broad full-height stripes
+		// (corrugated sheet) or blotches (camouflage).
+		float turn = ( aceNoise2( vec2( az * 20.0 + 4.0, f * 1.2 ) ) - 0.5 ) * 0.8;
+		float joint = smoothstep( 0.9, 0.985, aceNoise1( az * 160.0 + 2.0 ) ) * smoothstep( 0.25, 0.6, aceNoise2( vec2( az * 160.0, f * 4.0 ) ) );
 		float cliffK = smoothstep( cliffAt - 0.02, cliffAt + 0.04, f );
 		vec2 nH = normalize( - hz + tang * ( vForm.z * 3.0 + turn * 0.6 * cliffK ) );
 		float talusK = 1.0 - cliffK;
 		vec3 n = normalize( mix( vec3( nH.x, 0.0, nH.y ), vec3( nH.x * 0.55, 0.85, nH.y * 0.55 ), talusK ) );
 		float lambert = max( dot( n, uSunDir ), 0.0 );
-		float recess = 1.0 - 0.3 * smoothstep( 0.35, 0.1, aceNoise1( az * 260.0 ) ) * cliffK;
-		// Beds: a pale caprock over banded red walls over a striped talus slope, each bed a little
-		// paler or darker, with a recessed parting between beds.
-		float fb = f * 11.0 + ( aceNoise1( az * 22.0 ) - 0.5 ) * 0.7;
+		float recess = ( 1.0 - 0.1 * smoothstep( 0.35, 0.1, aceNoise1( az * 90.0 ) ) * cliffK ) * ( 1.0 - 0.35 * joint * cliffK );
+		// Beds: horizontal layers of uneven thickness that wander a little in height, each a little
+		// redder, paler, or darker, some the pale sandstone of the caprock, with a recessed parting
+		// between them. They, not the buttresses, should carry the wall's pattern.
+		float fw = f + ( aceNoise1( az * 9.0 ) - 0.5 ) * 0.03;
+		float fb = fw * 9.0 + 0.8 * sin( fw * 17.0 + 1.3 );
 		float bi = floor( fb );
 		float bh = aceHash( bi + 31.0 );
-		float parting = 1.0 - 0.12 * ( 1.0 - smoothstep( 0.0, 0.1 + fwidth( fb ), fract( fb ) ) );
-		vec3 wall = uTint * mix( vec3( 0.88, 0.9, 0.94 ), vec3( 1.06, 1.03, 0.98 ), bh ) * ( 0.9 + 0.16 * f );
-		float streak = smoothstep( 0.6, 0.9, aceNoise1( az * 300.0 ) ) * smoothstep( cliffAt, 1.0, f );
-		wall *= 1.0 - 0.18 * streak;
-		vec3 alb = mix( wall, uCap * ( 0.92 + 0.16 * bh ), smoothstep( 0.86, 0.9, f ) );
-		vec3 talusC = uTalus * mix( vec3( 0.85, 0.85, 0.95 ), vec3( 1.15, 1.08, 1.0 ), aceHash( floor( f * 16.0 ) + 5.0 ) );
+		float parting = 1.0 - 0.1 * uBeds * ( 1.0 - smoothstep( 0.0, 0.08 + fwidth( fb ), fract( fb ) ) );
+		vec3 wall = uTint * mix( vec3( 1.0 ), mix( vec3( 0.7, 0.74, 0.82 ), vec3( 1.18, 1.07, 0.94 ), bh ), uBeds );
+		wall = mix( wall, uCap, step( 0.78, aceHash( bi + 7.0 ) ) * 0.6 * uBeds );
+		// Walls darken toward their foot; varnish streaks run down from the rim here and there.
+		wall *= 0.82 + 0.22 * smoothstep( cliffAt, 1.0, f );
+		float streak = smoothstep( 0.62, 0.92, aceNoise1( az * 120.0 ) ) * smoothstep( cliffAt, 1.0, f );
+		wall *= 1.0 - 0.1 * streak;
+		vec3 alb = mix( wall, uCap * ( 0.92 + 0.16 * bh ), smoothstep( capAt - 0.02, capAt + 0.02, f ) );
+		vec3 talusC = uTalus * mix( vec3( 1.0 ), mix( vec3( 0.85, 0.85, 0.95 ), vec3( 1.15, 1.08, 1.0 ), aceHash( floor( f * 16.0 ) + 5.0 ) ), uBeds );
 		alb = mix( alb, talusC, talusK ) * parting * recess;
 		// Sky light falls off on walls that face away from the open sky.
 		vec3 lightIn = uSunIrr * lambert * sunUp + uFogColor * ( 1.0 + 0.7 * n.y );
@@ -480,7 +531,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
     const n = L.segments;
     const dir = new Float32Array((n + 1) * 2 * 2);
     const top = new Float32Array((n + 1) * 2);
-    const form = new Float32Array((n + 1) * 2 * 3);
+    const form = new Float32Array((n + 1) * 2 * 4);
     for (let i = 0; i <= n; i++) {
       const a = (i / n) * Math.PI * 2;
       const col = L.profile(a);
@@ -488,8 +539,8 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
       dir.set([a, -3 * DEG, a, el], i * 4);
       top[i * 2] = 0;
       top[i * 2 + 1] = 1;
-      const f = [(col.top ?? col.el) * DEG, col.cliff ?? 0, col.face ?? 0];
-      form.set([...f, ...f], i * 6);
+      const f = [(col.top ?? col.el) * DEG, col.cliff ?? 0, col.face ?? 0, col.cap ?? 0.88];
+      form.set([...f, ...f], i * 8);
     }
     const idx: number[] = [];
     for (let i = 0; i < n; i++) {
@@ -502,7 +553,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
     const geo = new BufferGeometry();
     geo.setAttribute('aDir', new BufferAttribute(dir, 2));
     geo.setAttribute('aTop', new BufferAttribute(top, 1));
-    geo.setAttribute('aForm', new BufferAttribute(form, 3));
+    geo.setAttribute('aForm', new BufferAttribute(form, 4));
     // three wants a position attribute to count vertices; the shader ignores it.
     geo.setAttribute('position', new BufferAttribute(new Float32Array((n + 1) * 2 * 3), 3));
     geo.setIndex(idx);
@@ -514,6 +565,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: { polygo
       uHaze: { value: L.haze },
       uMode: { value: L.mode ?? 0 },
       uFloor: floor,
+      uBeds: { value: L.beds ?? 1 },
       uDepth: { value: 1 - (2 + 3 * li) * 1e-6 },
     };
     // Drawn after the sky (transparent pass) and without depth, so ambient occlusion treats it as

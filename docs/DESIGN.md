@@ -310,6 +310,16 @@ Over the lie, at `RELEASE_HEIGHT[style]` scaled by golfer height, a little forwa
 
 Two mechanics, chosen per player. Both are pure state machines in `input/` that turn `SwingInput` frames into a `SwingResult`. The HUD draws `SwingState`. Bots drive the same controllers with human-like input, so playtests measure the real thing. Numbers live in `TUNING.swing`.
 
+A swing is a timing game, so it must not depend on the frame rate:
+
+- **Wall clock.** A human's swing runs on real elapsed time, never a clamped frame step. A long frame cannot slow the meter or shift the judged timing. Bots keep a synthetic clock.
+- **Presses are judged when they happen.** Keyboard and mouse presses carry their event time. Gamepads are sampled every few milliseconds between frames, and short taps are latched.
+- **One straight line.** The needle runs at one speed from the lock, through the release line, to the shank point. The zones are drawn at that same scale, so a zone's width on screen is its width in time. No estimates, no rescaling near the line.
+- **Off the main thread.** The controller exposes its timeline as straight-line keys. The director stamps them onto the wall clock (`HudViewModel.meterTracks`) and the HUD moves the fill and the needle along them with transform-only animations, so they glide through a busy frame.
+- **The needle comes first.** When the GPU cannot hold 60 Hz, the scene draws every other frame for the length of a human's swing, so the needle keeps its frames. The throw itself is simulated in a worker at the release press, off the frame.
+- **Mouse and stick.** A mouse flick is timed by its pointer events, each at its own time, not by the frame that delivered them.
+- **Resolution never changes mid-swing.** Adaptive resolution holds from the first press until half a second into the flight.
+
 ### Three-click
 
 1. **Press.** The power marker climbs from 0 to 100% in `1.25 s / meterSpeed` (putts: `1.6 s / meterSpeed`), then on to 110% in another 0.2 s. It holds a beat and falls back. If it falls to zero the swing cancels at no cost.
@@ -526,7 +536,8 @@ The camera director blends between `CameraShot`s, stays above the ground and out
 
 - **Title.** The name, "Press any button."
 - **Main.** Play, Practice, Settings, Controls.
-- **Setup.** Course (name, blurb, par, length, difficulty, a hole map of the signature hole), holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, gimme distance, then one to four players. Each player picks a name, a golfer (portrait, attribute bars, bag), a device, a swing mechanic, a difficulty, and a tee. Setup remembers the last round.
+- **Setup.** Course (name, blurb, par, length, difficulty, a hole map of the signature hole), holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, and gimme distance. Any device drives it. Its main button is "Next: players".
+- **Players.** The lobby. Nobody picks a device from a list, because a person holding a controller cannot see its number. A device joins by pressing (A or Space) and takes the next of four slots; that controller buzzes, and a slot lights while its device has anything held. Each slot answers only to its own device, and everyone picks at once: golfer (friends first), then swing mechanic, difficulty, tee, and a name if wanted. Confirm readies a slot; when every joined slot is ready, the next confirm starts the round. One device can add more players for pass-and-play. Modes set limits: practice one, match play two, skins two to four, stroke play one to four. The lobby remembers each slot's last picks but never joins anyone by itself.
 - **Loading.** A bar and a line of text.
 - **HUD.** Top left: hole, par, length; the player's name, score to par, throw number, and what the throw is for. Top right: wind arrow and speed; the mini map. Bottom left: the disc card with name, class, and flight numbers. Bottom center: lie, distance to the pin, elevation; the swing meter while swinging; the putt make chance. Bottom right: style, shot, hyzer, launch, and nose readouts, then control hints for the active device. During flight: distance, height, and speed. A standings strip for multiplayer.
 - **Hole card, callouts, hole summary, scorecard, pause, results.** Results show the final table, a winner line, and each player's stats.
@@ -535,7 +546,7 @@ The camera director blends between `CameraShot`s, stays above the ground and out
 
 ## 15. Input
 
-One action layer over keyboard, mouse, and up to four gamepads (standard mapping). Each player is bound to one device. Menus accept any device. Hints show glyphs for the device in use.
+One action layer over keyboard, mouse, and up to four gamepads (standard mapping). Each player is bound to the device they joined with. Menus accept any device, except the Players lobby, where each slot answers only to its own. Hints show glyphs for the device in use. In a round the HUD names the device that plays each turn, and that controller buzzes when its turn starts.
 
 | Action | Keyboard and mouse | Gamepad |
 | --- | --- | --- |

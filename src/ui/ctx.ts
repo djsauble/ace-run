@@ -1,6 +1,7 @@
 /** What every screen gets from the UI core. */
 import type { InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UiDeps, UiEvents } from '../core/types';
 import type { Nav } from './nav';
+import type { PerfOverlay } from './perf';
 
 export interface HintSpec {
   action: InputAction | InputAction[];
@@ -23,6 +24,8 @@ export interface UiCtx {
   /** The current screen's hints changed. */
   hintsChanged(): void;
   setLoading(progress: number, label: string): void;
+  /** The performance overlay, for its Settings row. */
+  perf: PerfOverlay;
 }
 
 export interface Screen {

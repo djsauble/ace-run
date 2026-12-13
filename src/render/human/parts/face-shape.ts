@@ -141,10 +141,59 @@ export interface FaceFit {
   errorAfter: number;
   /** Final weight of each face target the fit set (absolute, 0..1). */
   weights: Record<string, number>;
+  /** Target deltas to bind space (the rest mesh's height to the golfer's). */
+  restScale: number;
+  /** The warp as applied, so applyFaceFit can replay it exactly; null when the warp was off. */
+  warp: FaceWarp | null;
   /** Largest warp displacement applied, meters. */
   warpMax: number;
   /** What the warp asked for at each control (meters, before the limit): eyes, mouth, chin. */
   warpAsk: { at: string; dx: number; dy: number }[];
+}
+
+/** A control of the residual warp: a point on the face plane (relative to `pivot`), its move, and its reach. */
+export interface WarpControl {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  r: number;
+}
+
+export interface FaceWarp {
+  pivot: [number, number, number];
+  /** Depth of the ear's front: only the face in front of it moves. */
+  frontZ: number;
+  ctrl: WarpControl[];
+}
+
+/**
+ * Reshape the head by a fit solved earlier (a baked one, tools/bake-faces.mjs): the same weights
+ * and warp, applied in the same order, so the head comes out as fitFaceShape left it.
+ */
+export function applyFaceFit(ctx: PartContext, fit: FaceFit): void {
+  applyWeights(ctx, fit.weights, new Map(targetWeights(ctx.params)), fit.restScale);
+  if (fit.warp) applyWarp(ctx, fit.warp);
+}
+
+/** Add each target's change from the weight the body was built with, to every vertex it touches. */
+function applyWeights(ctx: PartContext, weights: Record<string, number>, built: Map<string, number>, sRest: number): void {
+  const { pos } = ctx.body;
+  const nSk = ctx.body.nSkinned;
+  for (const [name, w] of Object.entries(weights)) {
+    const dw = w - (built.get(name) ?? 0);
+    if (Math.abs(dw) < 1e-5) continue;
+    const t = ctx.asset.targets.get(name);
+    if (!t) continue;
+    const k = t.scale * sRest * dw;
+    for (let i = 0; i < t.idx.length; i++) {
+      const vv = t.idx[i];
+      if (vv >= nSk) continue;
+      pos[vv * 3] += t.delta[i * 3] * k;
+      pos[vv * 3 + 1] += t.delta[i * 3 + 1] * k;
+      pos[vv * 3 + 2] += t.delta[i * 3 + 2] * k;
+    }
+  }
 }
 
 /**
@@ -229,34 +278,23 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
   pose = refinePose(ev, pose, delta());
 
   // Apply the solved weights to every vertex the targets touch (body and helpers).
-  const nSk = ctx.body.nSkinned;
   const weights: Record<string, number> = {};
-  vars.forEach((v, j) => {
-    weights[v.target] = w[j];
-    const dw = w[j] - v.w0;
-    if (Math.abs(dw) < 1e-5) return;
-    const t = ctx.asset.targets.get(v.target)!;
-    const k = t.scale * sRest * dw;
-    for (let i = 0; i < t.idx.length; i++) {
-      const vv = t.idx[i];
-      if (vv >= nSk) continue;
-      pos[vv * 3] += t.delta[i * 3] * k;
-      pos[vv * 3 + 1] += t.delta[i * 3 + 1] * k;
-      pos[vv * 3 + 2] += t.delta[i * 3 + 2] * k;
-    }
-  });
+  vars.forEach((v, j) => (weights[v.target] = w[j]));
+  applyWeights(ctx, weights, built, sRest);
   // The eyes moved with their targets: measure them again for the warp and the final pose.
   const h2 = refreshHeadShape(ctx);
   model.pupilR.copy(h2.eyeR).z -= 0.011;
   model.pupilL.copy(h2.eyeL).z -= 0.011;
   let warpMax = 0;
+  let warp: FaceWarp | null = null;
   const warpAsk: FaceFit['warpAsk'] = [];
   if (opts.warp !== false) {
-    warpMax = residualWarp(ctx, h2, model.pivot, pose, marks, warpAsk);
+    warp = warpControls(h2, model.pivot, pose, marks, ctx.body.pos, warpAsk);
+    warpMax = applyWarp(ctx, warp);
     pose = refinePose(ev, pose);
   }
   const errorAfter = ev.rms(pose, null);
-  return { pose, aspect, errorBefore, errorAfter, weights, warpMax, warpAsk };
+  return { pose, aspect, errorBefore, errorAfter, weights, restScale: sRest, warp, warpMax, warpAsk };
 }
 
 /* ───────────────────────────── Residuals ───────────────────────────── */
@@ -556,11 +594,10 @@ function solveShape(ev: Evaluator, pose: FacePose, vars: Variable[], w: number[]
 /* ───────────────────────────── Residual warp ───────────────────────────── */
 
 /**
- * What the targets left: move the face front smoothly so the eyes, mouth, chin, and outline land on
- * the photo's, in the face plane only, bounded to a few millimeters. Returns the largest move.
+ * What the targets left: controls that move the face front smoothly so the eyes, mouth, chin, and
+ * outline land on the photo's, in the face plane only, bounded to a few millimeters.
  */
-function residualWarp(ctx: PartContext, h: HeadShape, pivot: THREE.Vector3, pose: FacePose, m: PhotoMarks, ask: FaceFit['warpAsk']): number {
-  const { pos, nSkinned } = ctx.body;
+function warpControls(h: HeadShape, pivot: THREE.Vector3, pose: FacePose, m: PhotoMarks, pos: Float32Array, ask: FaceFit['warpAsk']): FaceWarp {
   // Photo point back to the head's face plane (meters, relative to the eye midpoint), ignoring depth.
   const cr = Math.cos(pose.roll), sr = Math.sin(pose.roll);
   const toPlane = (q: [number, number]): [number, number] => {
@@ -574,7 +611,7 @@ function residualWarp(ctx: PartContext, h: HeadShape, pivot: THREE.Vector3, pose
     return toPlane(q);
   };
   // Controls: [x, y] on the face plane, [dx, dy] wanted, and a radius of influence.
-  const ctrl: { x: number; y: number; dx: number; dy: number; r: number }[] = [];
+  const ctrl: WarpControl[] = [];
   const add = (p: THREE.Vector3, q: [number, number], r: number, keepX = false, keepY = false) => {
     const a = here(p), b = toPlane(q);
     ctrl.push({ x: p.x - pivot.x, y: p.y - pivot.y, dx: keepX ? 0 : b[0] - a[0], dy: keepY ? 0 : b[1] - a[1], r });
@@ -602,9 +639,15 @@ function residualWarp(ctx: PartContext, h: HeadShape, pivot: THREE.Vector3, pose
     const l = Math.hypot(c.dx, c.dy);
     if (l > LIMIT) { c.dx *= LIMIT / l; c.dy *= LIMIT / l; }
   }
-  // Normalized Gaussian blend: each control's move near it, falling off with distance.
+  return { pivot: [pivot.x, pivot.y, pivot.z], frontZ: h.ear.front.z, ctrl };
+}
+
+/** Move the face front by the warp's controls (normalized Gaussian blend). Returns the largest move. */
+function applyWarp(ctx: PartContext, warp: FaceWarp): number {
+  const { pos, nSkinned } = ctx.body;
+  const { ctrl, frontZ } = warp;
+  const pivot = { x: warp.pivot[0], y: warp.pivot[1] };
   let maxMove = 0;
-  const frontZ = h.ear.front.z;
   for (let v = 0; v < nSkinned; v++) {
     const x = pos[v * 3] - pivot.x, y = pos[v * 3 + 1] - pivot.y, z = pos[v * 3 + 2];
     if (y > 0.09 || y < -0.17 || Math.abs(x) > 0.11) continue;

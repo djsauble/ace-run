@@ -9,6 +9,12 @@ interface Machine {
   fixedMs: number;
   pixelMs: number;
   vsync: boolean;
+  /** When render() is called wanders by up to this much (ms) around the refresh, as on a real 60 Hz display. */
+  callJitterMs?: number;
+  /** The GPU's time for each frame is reported (EXT_disjoint_timer_query), times this factor (a timer that misreports). */
+  gpuTimer?: number;
+  /** Frames are probed a few times a second: CPU issue (ms) plus the GPU work, timed to done. */
+  probeIssueMs?: number;
 }
 
 function interval(m: Machine, scale: number, jitter: number): number {
@@ -16,26 +22,63 @@ function interval(m: Machine, scale: number, jitter: number): number {
   return m.vsync ? Math.ceil(cost / VSYNC - 1e-9) * VSYNC : cost;
 }
 
-/** Runs the governor for `seconds` of frames. `hold(t)` says when timing matters. Returns scales over time. */
-function run(g: ResolutionGovernor, m: Machine, seconds: number, hold: (tMs: number) => boolean = () => false) {
+/**
+ * Runs the governor for `seconds` of frames, or until `until` says stop. `hold(t)` says when timing
+ * matters. Returns scales over time and when it stopped.
+ */
+function run(
+  g: ResolutionGovernor,
+  m: Machine,
+  seconds: number,
+  hold: (tMs: number) => boolean = () => false,
+  until: (g: ResolutionGovernor) => boolean = () => false,
+) {
   let t = 0;
   let seed = 7;
+  let late = 0;
+  let probeAt = 0;
   const trace: { t: number; scale: number }[] = [];
   const changesWhileHeld: number[] = [];
   while (t < seconds * 1000) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
-    const jitter = ((seed / 2 ** 32) - 0.5) * 0.06;
-    const dt = interval(m, g.scale, jitter);
+    const u = seed / 2 ** 32;
+    const dt = interval(m, g.scale, (u - 0.5) * 0.06);
     t += dt;
+    // A call that comes late lengthens this interval and shortens the next.
+    const wander = ((u * 7919) % 1) * (m.callJitterMs ?? 0);
+    const seen = dt + wander - late;
+    late = wander;
     const h = hold(t);
     const before = g.scale;
     const fromHold = g.setHold(h);
-    const next = g.frame(dt);
+    const next = g.frame(seen);
+    if (m.gpuTimer) g.frameWork((m.fixedMs + m.pixelMs * g.scale * g.scale) * m.gpuTimer, g.epoch);
+    if (m.probeIssueMs !== undefined && g.wantsProbe && (probeAt += dt) >= 250) {
+      probeAt = 0;
+      g.frameProbe(m.probeIssueMs + m.fixedMs + m.pixelMs * g.scale * g.scale, g.epoch);
+    }
     if (h && next !== null && next !== before) changesWhileHeld.push(t);
     if (fromHold !== null || next !== null) trace.push({ t, scale: g.scale });
+    if (until(g)) return { trace, changesWhileHeld, stoppedAt: t };
   }
-  return { trace, changesWhileHeld };
+  return { trace, changesWhileHeld, stoppedAt: Infinity };
 }
+
+/** Seconds of frames until the scale first reaches 1, or Infinity. */
+function secondsToFull(g: ResolutionGovernor, m: Machine, limit: number): number {
+  return run(g, m, limit, undefined, (x) => x.scale === 1).stoppedAt / 1000;
+}
+
+/** Steps down under a 4K-sized load on a vsync display, as when a big window shrinks or another job lets go of the GPU. */
+function loaded(measure: Pick<Machine, 'gpuTimer' | 'probeIssueMs'> = {}): ResolutionGovernor {
+  const g = new ResolutionGovernor();
+  run(g, { fixedMs: 4.2, pixelMs: 30, vsync: true, callJitterMs: 3, ...measure }, 20);
+  expect(g.scale).toBeLessThan(0.75);
+  return g;
+}
+
+/** The same scene with the load gone: about the forest hole at 1080p. */
+const LIGHT = { fixedMs: 4.2, pixelMs: 5.4 };
 
 describe('ResolutionGovernor', () => {
   it('steps down until a GPU-bound 4K frame fits, then holds', () => {
@@ -108,6 +151,73 @@ describe('ResolutionGovernor', () => {
     expect(low).toBeLessThan(1);
     run(g, { fixedMs: 2, pixelMs: 5, vsync: true }, 60);
     expect(g.scale).toBe(1);
+  });
+
+  it('returns to full scale within seconds on a 60 Hz display whose frame intervals jitter', () => {
+    // render() is called up to 3 ms off the refresh: a window's p90 reads 18-19 ms with plenty of room.
+    const g = loaded();
+    const m = { ...LIGHT, vsync: true, callJitterMs: 3 };
+    run(g, m, 1.5);
+    // What the old raise test (p90 within 1.05 budgets) never passed.
+    expect(g.last!.p90).toBeGreaterThan(ADAPTIVE.budgetMs * ADAPTIVE.roomFactor);
+    expect(secondsToFull(g, m, 30)).toBeLessThan(10);
+  });
+
+  it('returns sooner when the GPU times its own work', () => {
+    const g = loaded({ gpuTimer: 1 });
+    expect(secondsToFull(g, { ...LIGHT, vsync: true, callJitterMs: 3, gpuTimer: 1 }, 30)).toBeLessThan(4);
+  });
+
+  it('returns sooner when frames are not held to the display (frame-rate limit off)', () => {
+    const g = loaded();
+    expect(secondsToFull(g, { ...LIGHT, vsync: false }, 30)).toBeLessThan(4);
+  });
+
+  it('returns sooner with a timed probe where there is no GPU timer', () => {
+    const g = loaded({ probeIssueMs: 2 });
+    // A probe also pays the CPU's issue time: 2 ms.
+    expect(secondsToFull(g, { ...LIGHT, vsync: true, callJitterMs: 3, probeIssueMs: 2 }, 30)).toBeLessThan(4);
+  });
+
+  it('settles as well with probes as without on a GPU-bound vsync display', () => {
+    const m = { fixedMs: 4.2, pixelMs: 21.7, vsync: true, callJitterMs: 3, probeIssueMs: 2 };
+    const g = new ResolutionGovernor();
+    run(g, m, 30);
+    expect(interval(m, g.scale, 0)).toBeLessThanOrEqual(VSYNC + 1e-6);
+    const { trace } = run(g, m, 60);
+    expect(trace.filter((c) => c.scale > g.scale).length).toBeLessThanOrEqual(3);
+  });
+
+  it('does not believe a GPU timer that reports more than the frames take', () => {
+    // ANGLE on Metal reports queueing: two to three frames' worth.
+    const g = loaded();
+    const m = { ...LIGHT, vsync: true, gpuTimer: 3 };
+    run(g, m, 3);
+    expect(g.last!.work).toBeNull();
+    // It falls back to probing, which still gets there.
+    expect(secondsToFull(g, m, 30)).toBeLessThan(10);
+  });
+
+  it('does not raise into dropped frames on a 60 Hz display', () => {
+    // 13.9 ms at 0.67; a step to 0.8 costs 18 ms and misses every other refresh.
+    const g = new ResolutionGovernor();
+    const m = { fixedMs: 4.2, pixelMs: 21.7, vsync: true, callJitterMs: 3 };
+    run(g, m, 30);
+    const settled = g.scale;
+    expect(interval(m, settled, 0)).toBeLessThanOrEqual(VSYNC + 1e-6);
+    // Over the next minute, at most three failed probes, each about a window long.
+    const { trace } = run(g, m, 60);
+    expect(trace.filter((c) => c.scale > settled).length).toBeLessThanOrEqual(3);
+    expect(g.scale).toBe(settled);
+  });
+
+  it('never changes during a hold on the way back up', () => {
+    const g = loaded();
+    // Swings of 2.5 s every 6 s while the scale recovers.
+    const { trace, changesWhileHeld } = run(g, { ...LIGHT, vsync: true, callJitterMs: 3 }, 40, (t) => t % 6000 > 3500);
+    expect(changesWhileHeld).toEqual([]);
+    expect(g.scale).toBe(1);
+    for (const c of trace) expect(c.t % 6000 > 3500 && c.t % 6000 < 5990).toBe(false);
   });
 
   it('respects the floor', () => {

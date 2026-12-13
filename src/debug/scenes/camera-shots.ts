@@ -8,6 +8,9 @@
  * p (flyover progress 0..1; flight fraction of the throw 0..1), at=release|mid|apex|descent|rest
  * (flight moments), disc, hyzer, speed, launch, aim (heading offset, deg), time (sky),
  * live=1 (play the shot in real time and loop), fx=0, hud=0, shake=1 (shake at the end).
+ * Orbit: from=<deg> starts it at that bearing (director.orbitFrom), frame=<deg> sets the basket off
+ * center, blend=<s> swings round to it from the putt's end over that long (director.blendNext)
+ * instead of cutting, and chains=1 uses the chains beat's distance and height.
  * Results land in window.__CAMERA__.
  */
 import { Quaternion, Timer, Vector3 } from 'three';
@@ -160,7 +163,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
       case 'map': return { kind: 'map' };
       case 'flight': return { kind: 'flight', result: flightResult, t, putt };
       case 'hold': return { kind: 'hold', target: restRes, distance: 6, heading: restHeading, height: 1.8 };
-      case 'orbit': return { kind: 'orbit', target: { x: b.x, y: b.y + 1, z: b.z }, distance: 9, height: 2.5, speed: 0.35 };
+      case 'orbit': return params.get('chains') === '1'
+        ? { kind: 'orbit', target: { x: b.x, y: b.y + 0.45, z: b.z }, distance: 3.2, height: 0.75, speed: 0.12 }
+        : { kind: 'orbit', target: { x: b.x, y: b.y + 1, z: b.z }, distance: 9, height: 2.5, speed: 0.35 };
       default: return aimShot;
     }
   };
@@ -199,6 +204,11 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   } else if (shotKind === 'hold' || shotKind === 'orbit') {
     director.set({ kind: 'flight', result: flightResult, t: plan.totalTime, putt });
     director.update(dt);
+    if (shotKind === 'orbit' && params.get('from') !== null) {
+      director.orbitFrom((num(params.get('from'), 0) * Math.PI) / 180, num(params.get('frame'), 0));
+      if (params.get('blend') !== null) director.blendNext(num(params.get('blend'), 0.5));
+      else director.cut();
+    }
     for (let i = 0; i < 150; i++) {
       director.set(shotAt(0));
       director.update(dt);

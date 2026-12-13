@@ -7,7 +7,7 @@
 import { clamp } from '../core/math';
 import type { Rng } from '../core/rng';
 import type { SfxId, SurfaceType } from '../core/types';
-import { addClick, addGlide, edgeFade, grainCurve, normalize, renderModes, type Mode, type Voice } from './dsp';
+import { addClick, addGlide, edgeFade, grainCurve, normalize, renderModes, type Mode, type ShotDef, type Voice } from './dsp';
 
 export interface SfxOpts {
   /** 0..1. */
@@ -119,77 +119,158 @@ function noiseGrains(
   return level;
 }
 
-/* ──────────────────────────────── Ticks ─────────────────────────────── */
+/* ───────────────────── One-shots, rendered ahead ────────────────────── */
 
-function tick(v: Voice, notes: [number, number][], tau: number, peak: number): void {
-  const sr = v.ctx.sampleRate;
-  const d = buf(v, 0.02 + notes[notes.length - 1][1] + tau * 8);
-  const rng = v.rng;
-  for (const [f, t] of notes) {
-    renderModes(d, sr, [
-      { f: jitter(rng, f, 0.01), a: 1, tau, t: t + 0.0005 },
-      { f: jitter(rng, f * 1.58, 0.01), a: 0.35, tau: tau * 0.5, t: t + 0.0005 },
-    ]);
-    addClick(d, sr, t, 0.25, 0.0004, rng, 6000);
+const unit = (d: Float32Array, sr: number) => normalize(edgeFade(d, sr), 1);
+const samplesFor = (sr: number, seconds: number) => new Float32Array(Math.ceil(seconds * sr));
+
+/**
+ * Band-passed white noise at the level the bank's noise would have through a Web Audio band-pass
+ * (RBJ, 0 dB peak, as BiquadFilterNode does), with a perc envelope: a linear attack, then a decay
+ * with time constant `tau`, over by attack + 7 tau. `freq` gives the center at time t.
+ */
+function addNoiseBand(
+  out: Float32Array, sr: number, rng: Rng, freq: (t: number) => number, q: number,
+  level: number, attack: number, tau: number,
+): void {
+  const n = Math.min(out.length, Math.ceil((attack + tau * 7) * sr));
+  // White noise in [-1, 1) has RMS 0.577; the bank's has 0.25.
+  const white = 0.25 / Math.sqrt(1 / 3);
+  let b0 = 0, b2 = 0, a1 = 0, a2 = 0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < n; i++) {
+    if ((i & 15) === 0) {
+      const w = (2 * Math.PI * freq(i / sr)) / sr;
+      const alpha = Math.sin(w) / (2 * q);
+      const a0 = 1 + alpha;
+      b0 = alpha / a0;
+      b2 = -alpha / a0;
+      a1 = (-2 * Math.cos(w)) / a0;
+      a2 = (1 - alpha) / a0;
+    }
+    const x = (rng.next() * 2 - 1) * white;
+    const y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1;
+    x1 = x;
+    y2 = y1;
+    y1 = y;
+    const t = i / sr;
+    const env = t < attack ? t / attack : Math.exp(-(t - attack) / tau);
+    out[i] += y * env * level;
   }
-  playBuf(v, d, peak);
 }
 
-const uiMove: Recipe = (v) => tick(v, [[2600, 0]], 0.007, 0.1);
-const uiSelect: Recipe = (v) => tick(v, [[1900, 0], [2850, 0.035]], 0.011, 0.14);
-const uiBack: Recipe = (v) => tick(v, [[2000, 0], [1350, 0.032]], 0.01, 0.12);
+/**
+ * The release at full level (A = 1): the snap of the rim leaving the fingers, a short tearing
+ * whoosh that sweeps up faster on a harder throw, and the plastic tick of the rim.
+ */
+function releaseShot(intensity: number): ShotDef {
+  return {
+    variants: 3,
+    absolute: true,
+    render(sr, rng) {
+      const d = samplesFor(sr, 0.4);
+      const rms = (bw: number) => 4 / Math.sqrt(clamp(bw / (sr / 2), 1e-4, 1));
+      addNoiseBand(d, sr, rng, () => 2200, 0.9, (0.42 / 4) * rms(bpBw(2200, 0.9)), 0.0008, 0.01);
+      const top = 2600 + 1200 * intensity;
+      addNoiseBand(d, sr, rng, (t) => (t < 0.13 ? 700 * (top / 700) ** (t / 0.13) : top), 1.6, (0.16 / 4) * rms(bpBw(1600, 1.6)), 0.03, 0.05);
+      const tick = samplesFor(sr, 0.08);
+      renderModes(tick, sr, [
+        { f: jitter(rng, 1700, 0.05), a: 1, tau: 0.006, t: 0.001 },
+        { f: jitter(rng, 2900, 0.05), a: 0.6, tau: 0.004, t: 0.001 },
+        { f: 380, a: 0.5, tau: 0.012, t: 0.001 },
+      ]);
+      normalize(edgeFade(tick, sr), 0.22);
+      for (let i = 0; i < tick.length; i++) d[i] += tick[i];
+      return edgeFade(d, sr);
+    },
+  };
+}
 
-const meterLock: Recipe = (v) => {
-  const sr = v.ctx.sampleRate;
-  const d = buf(v, 0.14);
-  renderModes(d, sr, [
-    { f: jitter(v.rng, 1250, 0.01), a: 1, tau: 0.016, t: 0.0005 },
-    { f: 2300, a: 0.45, tau: 0.008, t: 0.0005 },
-    { f: 640, a: 0.4, tau: 0.02, t: 0.0005 },
-  ]);
-  addClick(d, sr, 0, 0.3, 0.0005, v.rng, 5000);
-  playBuf(v, d, 0.22);
+function tickShot(notes: [number, number][], tau: number): ShotDef {
+  return {
+    variants: 3,
+    render(sr, rng) {
+      const d = samplesFor(sr, 0.02 + notes[notes.length - 1][1] + tau * 8);
+      for (const [f, t] of notes) {
+        renderModes(d, sr, [
+          { f: jitter(rng, f, 0.01), a: 1, tau, t: t + 0.0005 },
+          { f: jitter(rng, f * 1.58, 0.01), a: 0.35, tau: tau * 0.5, t: t + 0.0005 },
+        ]);
+        addClick(d, sr, t, 0.25, 0.0004, rng, 6000);
+      }
+      return unit(d, sr);
+    },
+  };
+}
+
+/**
+ * Sounds that play on timing-critical frames (meter presses, the release, menu moves), rendered
+ * once per variant ahead of use. Each play picks a variant and adds a little gain and pitch
+ * spread, so repeats never sound stamped.
+ */
+export const SHOTS: Record<string, ShotDef> = {
+  uiMove: tickShot([[2600, 0]], 0.007),
+  uiSelect: tickShot([[1900, 0], [2850, 0.035]], 0.011),
+  uiBack: tickShot([[2000, 0], [1350, 0.032]], 0.01),
+  meterLock: {
+    variants: 4,
+    render(sr, rng) {
+      const d = samplesFor(sr, 0.14);
+      renderModes(d, sr, [
+        { f: jitter(rng, 1250, 0.01), a: 1, tau: 0.016, t: 0.0005 },
+        { f: 2300, a: 0.45, tau: 0.008, t: 0.0005 },
+        { f: 640, a: 0.4, tau: 0.02, t: 0.0005 },
+      ]);
+      addClick(d, sr, 0, 0.3, 0.0005, rng, 5000);
+      return unit(d, sr);
+    },
+  },
+  meterPerfect: {
+    variants: 3,
+    render(sr, rng) {
+      const d = samplesFor(sr, 0.75);
+      renderModes(d, sr, [
+        { f: 1250, a: 0.8, tau: 0.016, t: 0.0005 },
+        { f: 640, a: 0.3, tau: 0.02, t: 0.0005 },
+        // A bright chime over the tick; the 2093/2098 pair beats slowly for shimmer. At three
+        // times these levels it measured 11 LU over the plain lock tick and 9 over a full release.
+        { f: 2093, a: 0.24, tau: 0.2, t: 0.004 },
+        { f: 2098, a: 0.14, tau: 0.18, t: 0.004 },
+        { f: 3136, a: 0.17, tau: 0.14, t: 0.004 },
+        { f: 4186, a: 0.12, tau: 0.09, t: 0.004 },
+        { f: 6272, a: 0.05, tau: 0.05, t: 0.004 },
+      ]);
+      addClick(d, sr, 0, 0.35, 0.0005, rng, 7000);
+      return unit(d, sr);
+    },
+  },
+  // Three strengths, since the whoosh's sweep depends on it; the level is set per play.
+  release0: releaseShot(0.2),
+  release1: releaseShot(0.6),
+  release2: releaseShot(1),
 };
 
-const meterPerfect: Recipe = (v) => {
-  const sr = v.ctx.sampleRate;
-  const d = buf(v, 0.75);
-  renderModes(d, sr, [
-    { f: 1250, a: 0.8, tau: 0.016, t: 0.0005 },
-    { f: 640, a: 0.3, tau: 0.02, t: 0.0005 },
-    // A bright chime over the tick; the 2093/2098 pair beats slowly for shimmer.
-    { f: 2093, a: 0.7, tau: 0.2, t: 0.004 },
-    { f: 2098, a: 0.4, tau: 0.18, t: 0.004 },
-    { f: 3136, a: 0.5, tau: 0.14, t: 0.004 },
-    { f: 4186, a: 0.35, tau: 0.09, t: 0.004 },
-    { f: 6272, a: 0.15, tau: 0.05, t: 0.004 },
-  ]);
-  addClick(d, sr, 0, 0.35, 0.0005, v.rng, 7000);
-  playBuf(v, d, 0.3);
-};
+/** A cached one-shot at about `peak` (a gain, for an absolute shot), spread by up to ±0.5 dB and ±`cents`. */
+function shot(v: Voice, id: string, peak: number, cents: number, at = v.t0): void {
+  const gain = peak * 10 ** (v.rng.range(-0.5, 0.5) / 20);
+  v.shot(id, at, gain, 2 ** (v.rng.range(-cents, cents) / 1200));
+}
+
+/* ──────────────────────────────── Ticks ─────────────────────────────── */
+
+const uiMove: Recipe = (v) => shot(v, 'uiMove', 0.1, 10);
+const uiSelect: Recipe = (v) => shot(v, 'uiSelect', 0.14, 10);
+const uiBack: Recipe = (v) => shot(v, 'uiBack', 0.12, 10);
+const meterLock: Recipe = (v) => shot(v, 'meterLock', 0.22, 8);
+// No pitch spread: the chime is tuned.
+const meterPerfect: Recipe = (v) => shot(v, 'meterPerfect', 0.19, 0);
 
 /* ─────────────────────────────── The disc ───────────────────────────── */
 
 const release: Recipe = (v, o) => {
-  const A = 0.45 + 0.55 * o.intensity;
-  const t = v.t0;
-  // The snap of the rim leaving the fingers.
-  noiseHit(v, 'bandpass', 2200, 0.9, t, 0.42 * A, 0.0008, 0.01);
-  // A short tearing whoosh as the disc leaves at speed.
-  const env = v.gain(0, v.out);
-  const bp = v.filter('bandpass', 700, 1.6, env);
-  bp.frequency.setValueAtTime(700, t);
-  bp.frequency.exponentialRampToValueAtTime(2600 + 1200 * o.intensity, t + 0.13);
-  const end = v.perc(env.gain, t, 0.16 * A * unitRms(v, bpBw(1600, 1.6)) / 4, 0.03, 0.05);
-  v.noiseSrc('white', t, end, bp);
-  const sr = v.ctx.sampleRate;
-  const d = buf(v, 0.08);
-  renderModes(d, sr, [
-    { f: jitter(v.rng, 1700, 0.05), a: 1, tau: 0.006, t: 0.001 },
-    { f: jitter(v.rng, 2900, 0.05), a: 0.6, tau: 0.004, t: 0.001 },
-    { f: 380, a: 0.5, tau: 0.012, t: 0.001 },
-  ]);
-  playBuf(v, d, 0.22 * A);
+  const tier = o.intensity < 0.4 ? 0 : o.intensity < 0.8 ? 1 : 2;
+  shot(v, `release${tier}`, 0.45 + 0.55 * o.intensity, 25);
 };
 
 /* ──────────────────────────────── Hits ──────────────────────────────── */
@@ -298,11 +379,14 @@ const ground: Recipe = (v, o) => {
   } else {
     addClick(d, sr, 0, 0.3, 0.002, rng, 1500);
   }
-  playBuf(v, d, 0.18 + 0.3 * I);
+  // Normalized to a peak, a short bright tick carries less loudness than a thud: hard ground
+  // measured 6 to 7 LU under grass and dirt at the same intensity, so it gets 4 dB back.
+  const level = g.tickA > 0 ? 1.6 : 1;
+  playBuf(v, d, (0.18 + 0.3 * I) * level);
   const tex = g.tex;
   if (!tex) return;
   // The texture sits under the thud; a landing is mostly felt, not heard as hiss.
-  const peak = 0.4 * tex.a * (0.4 + 0.6 * I);
+  const peak = 0.4 * tex.a * (0.4 + 0.6 * I) * level;
   const lowHz = g.tickA > 0 ? 0 : 4500;
   if (tex.grains === 0) {
     noiseHit(v, tex.type, tex.f, tex.q, v.t0, peak, 0.003, tex.tau * (0.7 + 0.6 * I), lowHz);
@@ -347,6 +431,9 @@ const skip: Recipe = (v, o) => {
   const c = grainCurve(span + 0.05, rate, grains);
   // Underneath the grit, a continuous rub.
   for (let i = 0; i < c.length; i++) c[i] = 0.35 * Math.max(0, 1 - i / (span * rate)) + 0.65 * Math.min(1.4, c[i]);
+  // The rub would otherwise start at a third of full level in one sample, a step under the
+  // touchdown; from zero, the curve's interpolation ramps it in over its first 0.5 ms.
+  c[0] = 0;
   c[c.length - 1] = 0;
   v.curve(env.gain, t, c, span + 0.05);
   v.noiseSrc('white', t, t + span + 0.06, bp);
@@ -435,7 +522,9 @@ const pole: Recipe = (v, o) => {
   addClick(d, sr, 0, 0.7, 0.0005, rng);
   normalize(d, 1);
   jingle(d, sr, rng, Math.round(4 + 4 * o.intensity), 0.1);
-  playBuf(v, d, 0.3 + 0.35 * o.intensity);
+  // Its long ring made the pole the loudest basket sound, 1.7 LU over the chains at full strength
+  // (offline, 400 ms loudness); 3 dB down keeps the chains on top.
+  playBuf(v, d, 0.21 + 0.25 * o.intensity);
 };
 
 const band: Recipe = (v, o) => {
@@ -568,7 +657,9 @@ const groan: Recipe = (v, o) => {
   voices(v, v.t0, {
     count: 4 + rng.int(3),
     vowel: [450, 800, 2600],
-    peak: 0.14 + 0.06 * o.intensity,
+    // At 0.14 + 0.06 the groan measured as loud as an ace's cheer and the chains it follows
+    // (-19 LUFS over 400 ms); a spit-out's groan sits 5 dB under them.
+    peak: 0.08 + 0.034 * o.intensity,
     pitch: (r) => (r.next() < 0.6 ? r.range(105, 150) : r.range(180, 230)),
     contour: (osc, f0, s, dur) => {
       osc.frequency.setValueAtTime(f0 * 1.06, s);

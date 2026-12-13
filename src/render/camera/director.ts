@@ -10,6 +10,7 @@ import { registerWorld } from '../fx/registry';
 import { approach, ScalarOffset, SignedOffset, VecOffset } from './blend';
 import { CAM } from './config';
 import { constrainDesired, constrainFinal, floorAt, foliageFraction, trunkSightFraction } from './constrain';
+import { ClutterDodge, type AimFrame, type DodgeProfile } from './dodge';
 import { buildHolePlan } from './holePlan';
 import {
   aimPose, copyPose, flightPose, flyoverPose, holdPose, makePose, mapPose, orbitPose, targetPose,
@@ -22,6 +23,8 @@ export interface CameraPoseInfo {
   fov: number;
   shot: CameraShot['kind'] | null;
   blending: boolean;
+  /** The move away from shrubs and rocks now: turn and lift round the subject (deg), and the fraction of the distance kept. */
+  clutter: { yaw: number; elev: number; scale: number; cost: number };
 }
 
 /** The concrete director. Everything past CameraDirector is optional for the app. */
@@ -35,6 +38,18 @@ export interface AceCameraDirector extends CameraDirector {
   world(): HoleWorld | null;
   /** Shake amplitude now, 0 when calm or disabled. */
   shakeLevel(): number;
+  /**
+   * Start the next orbit at `heading`, the bearing the camera looks along toward the target (as a
+   * hold's heading), instead of from wherever the camera is. Called while an orbit runs, it restarts
+   * that orbit there (a blend, or call cut() for a cut). `frameDeg` turns the view that far right of
+   * the target, which then sits left of center (negative: right of center); it lasts for that orbit.
+   */
+  orbitFrom(heading: number, frameDeg?: number): void;
+  /**
+   * The next shot change (or jump within a shot) blends over `seconds` instead of its default. A
+   * change into a hold or an orbit swings round the subject at a steady distance. 0 cuts.
+   */
+  blendNext(seconds: number): void;
 }
 
 export interface CameraDirectorOptions {
@@ -83,7 +98,11 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
     lookPitch: 0,
     orbitAngle0: 0,
     orbitTime: 0,
+    orbitFrame: 0,
   };
+  let orbitStart: number | null = null;
+  let orbitStartFrame = 0;
+  let nextBlend: number | null = null;
 
   let wanted: CameraShot | null = null;
   let active: CameraShot | null = null;
@@ -112,6 +131,13 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   const riseOff = new SignedOffset();
 
   const viewDir = new Vector3(0, 0, -1);
+  const dodge = new ClutterDodge();
+  const aimView = makePose();
+  const points: Vector3[] = Array.from({ length: 10 }, () => new Vector3());
+  const pointList: Vector3[] = [];
+  const framePts: Vector3[] = Array.from({ length: 18 }, () => new Vector3());
+  const aimFrame: AimFrame = { points: framePts, meterSide: 0, far: new Vector3() };
+  const aimPivot = new Vector3();
   let shakeAmp = 0;
   let sightPull = 1;
   const tmp = new Vector3();
@@ -129,7 +155,7 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   out.fov = camera.fov;
   copyPose(out, prevOut);
 
-  function computeDesired(shot: CameraShot, dt: number, isNew: boolean): void {
+  function computeDesired(shot: CameraShot, dt: number, isNew: boolean, snap: boolean): void {
     switch (shot.kind) {
       case 'aim': {
         const want = shot.landing
@@ -166,12 +192,18 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         holdPose(shot, desired);
         break;
       case 'orbit':
-        if (isNew) {
+        if (orbitStart !== null) {
+          st.orbitAngle0 = orbitStart;
+          st.orbitFrame = orbitStartFrame;
+          st.orbitTime = 0;
+          orbitStart = null;
+        } else if (isNew) {
           // Start the orbit from the camera's bearing now (last pose carried forward one step)
           // so it does not swing around first.
           const cx = out.pos.x + outVel.x * dt;
           const cz = out.pos.z + outVel.z * dt;
           st.orbitAngle0 = dirToHeading(shot.target.x - cx, shot.target.z - cz);
+          st.orbitFrame = 0;
           st.orbitTime = 0;
         } else {
           st.orbitTime += dt;
@@ -184,12 +216,13 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
     if (st.world && desired.hasSubject) {
       const subj = desired.subject!;
       // The aim camera's subject is the release point, with the golfer just behind it: pulled in
-      // far, the lens ends up at the golfer's ear. It only gives way to real leaves, and not far.
-      let want = shot.kind === 'aim'
-        ? foliageFraction(st.world, desired.pos, subj, CAM.aim.minPull, CAM.aim.crownMargin)
-        : foliageFraction(st.world, desired.pos, subj);
+      // far, the lens ends up at the golfer's ear.
+      // The aim's and the target's spots are picked for clear air already; they give way only to real leaves.
+      let want = shot.kind === 'aim' || shot.kind === 'target'
+        ? foliageFraction(st.world, desired.pos, subj, CAM.aim.minPull, CAM.aim.crownMargin, false)
+        : foliageFraction(st.world, desired.pos, subj, 0.3, undefined, false);
       if (shot.kind !== 'aim') {
-        const f = trunkSightFraction(st.world, desired.pos, subj);
+        const f = trunkSightFraction(st.world, desired.pos, subj, false);
         if (f < 1) want = Math.min(want, Math.max(0.4, f - 1.2 / Math.max(1, desired.pos.distanceTo(subj))));
       }
       if (isNew) sightPull = want;
@@ -197,6 +230,11 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       if (sightPull < 0.999) desired.pos.sub(subj).multiplyScalar(sightPull).add(subj);
     } else {
       sightPull = 1;
+    }
+    if (st.world && desired.hasSubject && shot.kind !== 'map' && shot.kind !== 'flyover') {
+      dodgeClutter(shot, dt, snap);
+    } else {
+      dodge.reset();
     }
     if (st.world) constrainDesired(st.world, desired.pos, desired.hasSubject ? desired.subject : null);
     // Never look at a point inside the ground.
@@ -206,6 +244,72 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
     }
     // A camera pulled in close past leaves sees a disc falling out of a crown cross the frame fast.
     if (shot.kind === 'flight' && !shot.putt && desired.hasSubject) keepInFrame(desired);
+  }
+
+  /** Keep the wanted pose out of shrubs and rocks, and them out of the way of what it shows. */
+  function dodgeClutter(shot: CameraShot, dt: number, snap: boolean): void {
+    const world = st.world!;
+    const C = CAM.clutter;
+    let profile: DodgeProfile;
+    let view = desired;
+    pointList.length = 0;
+    const subj = desired.subject!;
+    switch (shot.kind) {
+      case 'aim': {
+        profile = C.aim;
+        // Judge the line as set, so looking around does not move the camera.
+        aimPose(st, { lie: shot.lie, heading: shot.heading, putt: shot.putt, lookDist: st.aimLookDist, yaw: 0, pitch: 0 }, aimView);
+        aimView.pos.copy(desired.pos);
+        view = aimView;
+        // The golfer from the start of the run-up to the release, feet to head, on the body's side of the line.
+        const d = headingToDir(shot.heading);
+        const bx = d.z * 0.3 * st.aimSide, bz = -d.x * 0.3 * st.aimSide;
+        let k = 0;
+        for (const back of shot.putt ? [0.5, 0] : [CAM.aim.stanceBack, 0.9, 0]) {
+          for (const h of [0.2, 1.0, 1.8]) {
+            pointList.push(points[k++].set(shot.lie.x - d.x * back + bx, shot.lie.y + h, shot.lie.z - d.z * back + bz));
+          }
+        }
+        // The whole motion must stay framed: feet to raised hand, the reach-back across the body.
+        k = 0;
+        const rx = -d.z * st.aimSide, rz = d.x * st.aimSide;
+        for (const back of [shot.putt ? 0.5 : CAM.aim.stanceBack, 0.9, 0]) {
+          for (const h of [0, 2.1]) {
+            for (const lat of [-0.9, -0.3, 0.3]) {
+              framePts[k++].set(shot.lie.x - d.x * back + rx * lat, shot.lie.y + h, shot.lie.z - d.z * back + rz * lat);
+            }
+          }
+        }
+        aimFrame.meterSide = st.aimSide;
+        // The line's far end, where the view aims down it.
+        aimFrame.far.copy(aimView.look);
+        // Turn about the start of the run-up, the golfer's point nearest the lens and lowest on
+        // screen: a lift about the release would tip those feet out of the bottom of the frame.
+        const back = shot.putt ? 0.5 : CAM.aim.stanceBack;
+        aimPivot.set(shot.lie.x - d.x * back + bx, shot.lie.y + 0.3, shot.lie.z - d.z * back + bz);
+        dodge.choose(world, aimView, pointList, C.aim, st.aspect, dt, snap, aimFrame, aimPivot);
+        dodge.apply(world, desired);
+        return;
+      }
+      case 'target':
+        profile = C.target;
+        pointList.push(points[0].copy(subj));
+        break;
+      case 'flight':
+        profile = C.flight;
+        pointList.push(points[0].copy(subj));
+        break;
+      case 'orbit':
+        profile = C.orbit;
+        pointList.push(points[0].copy(subj));
+        break;
+      default:
+        profile = C.hold;
+        pointList.push(points[0].copy(subj), points[1].copy(subj).setY(subj.y + 0.5));
+        break;
+    }
+    dodge.choose(world, view, pointList, profile, st.aspect, dt, snap);
+    dodge.apply(world, desired);
   }
 
   /** Turn the look just enough that the subject sits inside CAM.flight.frameKeep of the half field of view. */
@@ -414,19 +518,28 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       }
       const shot = wanted;
       const kindChanged = !active || !sameKindData(active, shot);
-      computeDesired(shot, step, kindChanged);
+      computeDesired(shot, step, kindChanged, kindChanged || first || cutPending);
       if (!isFinitePose(desired)) {
         copyPose(prevOut, desired);
       }
 
       const orbit = shot.kind === 'hold' || shot.kind === 'orbit';
+      const change = kindChanged || (shot.kind !== 'flyover' && shot.kind !== 'flight' && jumped());
+      let asked = -1;
+      if (change && nextBlend !== null) {
+        asked = nextBlend;
+        nextBlend = null;
+        if (asked <= 0) cutPending = true;
+      }
       if (first || cutPending) {
         clearBlend();
         outVel.set(0, 0, 0);
         lookVel.set(0, 0, 0);
+      } else if (asked > 0) {
+        startBlend(asked, step, orbit);
       } else if (kindChanged) {
         startBlend(blendTime(active!.kind, shot.kind), step, orbit);
-      } else if (shot.kind !== 'flyover' && shot.kind !== 'flight' && jumped()) {
+      } else if (change) {
         startBlend(CAM.blend.jump, step, orbit);
       }
       const wasReset = first || cutPending;
@@ -471,6 +584,16 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       st.aimSide = side;
     },
 
+    orbitFrom(heading: number, frameDeg = 0) {
+      if (!Number.isFinite(heading)) return;
+      orbitStart = heading;
+      orbitStartFrame = Number.isFinite(frameDeg) ? degToRad(frameDeg) : 0;
+    },
+
+    blendNext(seconds: number) {
+      nextBlend = Number.isFinite(seconds) ? Math.max(0, seconds) : null;
+    },
+
     pose(): CameraPoseInfo {
       return {
         position: { x: out.pos.x, y: out.pos.y, z: out.pos.z },
@@ -478,6 +601,7 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         fov: out.fov,
         shot: active?.kind ?? null,
         blending: posOff.active() || lookOff.active() || around,
+        clutter: { yaw: (dodge.yaw * 180) / Math.PI, elev: (dodge.elev * 180) / Math.PI, scale: dodge.scale, cost: dodge.baseCost },
       };
     },
 

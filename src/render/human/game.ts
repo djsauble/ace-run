@@ -15,8 +15,10 @@
  */
 import * as THREE from 'three';
 import type { GameRenderer, GolferDef } from '../../core/types';
+import { GOLFERS } from '../../data/golfers';
 import { isAceRenderer } from '../renderer';
 import { loadFittedTexture, loadHumanAsset, type HumanAsset } from './asset';
+import { preloadFaceBakes, setFaceBakes } from './face-bake';
 import { createHumanView, type HumanView } from './view';
 
 let asset: HumanAsset | null = null;
@@ -40,8 +42,11 @@ export function humansLoaded(): boolean {
  */
 export function preloadHumans(): Promise<void> {
   if (firstBodiesForced()) return Promise.resolve();
+  // `?facebake=0` computes photo faces as if no bake existed, to compare the two.
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('facebake') === '0') setFaceBakes(false);
   loading ??= (async () => {
-    const a = await loadHumanAsset();
+    // Baked photo faces (face-bake.ts) are read while a golfer builds, so they arrive with the asset.
+    const [a] = await Promise.all([loadHumanAsset(), preloadFaceBakes(GOLFERS)]);
     const files = new Set<string>();
     for (const p of a.fitted.values()) for (const f of Object.values(p.textures)) files.add(f);
     // The parts load these as data (no sRGB decode); the same flag hits the same cache entry.
@@ -105,6 +110,8 @@ export interface GameHumanStat {
   /** Meshes drawn in the main pass, and those that also draw into each shadow cascade. */
   meshes: number;
   shadowMeshes: number;
+  /** buildMs split by the body and each part. */
+  partMs: Readonly<Record<string, number>>;
 }
 
 const stats: GameHumanStat[] = [];
@@ -131,7 +138,8 @@ export function createGameHuman(def: GolferDef, opts: GameHumanOptions = {}): Hu
     trimShadows(view.object);
     live.add(view.object);
   }
-  const stat: GameHumanStat = { id: def.id, buildMs: t1 - t0, partsMs: 0, warmMs: 0, triangles: view.triangles(), meshes: 0, shadowMeshes: 0 };
+  const partMs = Object.fromEntries(Object.entries(view.buildMs).map(([k, v]) => [k, Math.round(v ?? 0)]));
+  const stat: GameHumanStat = { id: def.id, buildMs: t1 - t0, partsMs: 0, warmMs: 0, triangles: view.triangles(), meshes: 0, shadowMeshes: 0, partMs };
   view.object.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh || m.name === 'heldDisc') return;

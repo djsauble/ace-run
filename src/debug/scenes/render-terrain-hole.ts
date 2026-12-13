@@ -9,7 +9,9 @@
  * compare renderer.info.memory), switch=1 (step through every tier), t=<seconds> (advance time),
  * debug=1..4 (ground albedo, roughness, normals, surface slots), hide=<name prefixes>, off=ao,bloom,
  * gpu=1 (with fps: mean, median, and 95th percentile GPU ms per frame from a timer query),
- * bench=<frames> (frames rendered back to back and synced: real ms per frame despite vsync).
+ * bench=<frames> (frames rendered back to back and synced: real ms per frame despite vsync),
+ * ab=<frames> (with gpu=1 and fps: alternate blocks between as-is and timing-critical, or with
+ * abhide=<name prefixes> hidden, and report GPU ms and draw calls per side in `ab`).
  * Results land in window.__RENDER_TERRAIN__.
  */
 import { Timer, Vector3 } from 'three';
@@ -93,28 +95,52 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   // gpu=1: time each frame's GPU work with a timer query, since vsync hides it from fps.
   const gl = gr.three.getContext() as WebGL2RenderingContext;
   const gpuExt = params.get('gpu') === '1' ? gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null : null;
-  const gpuPending: WebGLQuery[] = [];
+  const gpuPending: { q: WebGLQuery; side: number }[] = [];
   const gpuMs: number[] = [];
   out.gpuTimer = params.get('gpu') === '1' ? (gpuExt ? 'EXT_disjoint_timer_query_webgl2' : 'unavailable') : 'off';
+  // ab=<frames>: alternate blocks of that many frames between side A (as configured) and side B
+  // (timing-critical, as during a swing; or with abhide=<name prefixes> hidden), so the machine's
+  // load falls on both sides alike. With gpu=1 and fps, GPU ms and draw calls are kept per side.
+  const abBlock = Number(params.get('ab') ?? 0);
+  const abHide = (params.get('abhide') ?? '').split(',').filter(Boolean);
+  const abMs: [number[], number[]] = [[], []];
+  const abDraws: [number[], number[]] = [[], []];
+  const abCpu: [number[], number[]] = [[], []];
+  let abSide = 0;
+  const setSide = (side: number) => {
+    abSide = side;
+    if (abHide.length) view.object.traverse((o) => { if (abHide.some((h) => o.name.startsWith(h))) o.visible = side === 0; });
+    else gr.holdResolution(side === 1);
+  };
   const loop = (t: number) => {
     timer.update(t);
     let dt = Math.min(0.1, timer.getDelta());
     if (first && advance > 0) dt = advance;
     first = false;
+    if (abBlock > 0 && frame % abBlock === 0) setSide((frame / abBlock) % 2);
     view.update(dt, cam, wind);
     let q: WebGLQuery | null = null;
     if (gpuExt) {
       q = gl.createQuery();
       if (q) gl.beginQuery(gpuExt.TIME_ELAPSED_EXT, q);
     }
+    const c0 = performance.now();
     gr.render(dt);
+    if (abBlock > 0) {
+      abCpu[abSide].push(performance.now() - c0);
+      abDraws[abSide].push(gr.three.info.render.calls);
+    }
     if (gpuExt && q) {
       gl.endQuery(gpuExt.TIME_ELAPSED_EXT);
-      gpuPending.push(q);
-      while (gpuPending.length && gl.getQueryParameter(gpuPending[0], gl.QUERY_RESULT_AVAILABLE)) {
+      gpuPending.push({ q, side: abSide });
+      while (gpuPending.length && gl.getQueryParameter(gpuPending[0].q, gl.QUERY_RESULT_AVAILABLE)) {
         const done = gpuPending.shift()!;
-        if (!gl.getParameter(gpuExt.GPU_DISJOINT_EXT)) gpuMs.push(gl.getQueryParameter(done, gl.QUERY_RESULT) / 1e6);
-        gl.deleteQuery(done);
+        if (!gl.getParameter(gpuExt.GPU_DISJOINT_EXT)) {
+          const ms = gl.getQueryParameter(done.q, gl.QUERY_RESULT) / 1e6;
+          gpuMs.push(ms);
+          abMs[done.side].push(ms);
+        }
+        gl.deleteQuery(done.q);
       }
     }
     frame++;
@@ -186,8 +212,20 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const fpsSeconds = Number(params.get('fps') ?? 0);
   if (fpsSeconds > 0) {
     gpuMs.length = 0;
+    for (const a of [...abMs, ...abDraws, ...abCpu]) a.length = 0;
     await sleep(fpsSeconds * 1000);
     out.info = gr.info();
+    if (abBlock > 0) {
+      const sum = (a: number[]) => {
+        if (!a.length) return null;
+        const s = [...a].sort((x, y) => x - y);
+        return { frames: s.length, mean: +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(2), p50: +s[Math.floor(s.length * 0.5)].toFixed(2), p95: +s[Math.floor(s.length * 0.95)].toFixed(2) };
+      };
+      out.ab = {
+        a: { gpuMs: sum(abMs[0]), cpuMs: sum(abCpu[0]), draws: sum(abDraws[0]) },
+        b: { gpuMs: sum(abMs[1]), cpuMs: sum(abCpu[1]), draws: sum(abDraws[1]) }, b_is: abHide.length ? `hidden ${abHide.join(',')}` : 'timing-critical' };
+      setSide(0);
+    }
     if (gpuMs.length) {
       const sorted = [...gpuMs].sort((a, b) => a - b);
       out.gpuMs = {

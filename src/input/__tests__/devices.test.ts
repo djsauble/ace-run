@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DeviceId, InputAction, InputManager } from '../../core/types';
-import { ACTIONS, AXES, INPUT_CONFIG, KBM_BINDINGS, PAD, PAD_BINDINGS, actionGlyphs, axisGlyph, createInput } from '..';
-import type { TimedSwingInput } from '../swing';
+import {
+  ACTIONS, AXES, INPUT_CONFIG, KBM_BINDINGS, PAD, PAD_BINDINGS, actionGlyphs, axisGlyph, createInput, holdOffPresses, padInfo,
+} from '..';
+import type { StickSample, TimedSwingInput } from '../swing';
 
 /* ── A window just big enough for createInput, so the tests run in plain Node. ── */
 
@@ -340,6 +342,42 @@ describe('keyboard and mouse', () => {
     expect(d.dragY).toBe(20);
     expect(d.stickY).toBe(0);
   });
+
+  it('the left drag carries each pointer event with its own time, the folded ones too', () => {
+    const { win, input, frame } = setup();
+    win.pointer('pointermove', { clientX: 200, clientY: 300 });
+    win.pointer('pointerdown', { button: 0, clientX: 200, clientY: 300 });
+    frame();
+    const t0 = win.clock;
+    // One event the browser folded three moves into, then a plain one.
+    const folded = [
+      { clientX: 200, clientY: 290, timeStamp: t0 + 2 },
+      { clientX: 201, clientY: 270, timeStamp: t0 + 4 },
+      { clientX: 203, clientY: 260, timeStamp: t0 + 6 },
+    ];
+    win.pointer('pointermove', { clientX: 203, clientY: 260, timeStamp: t0 + 6, getCoalescedEvents: () => folded });
+    win.clock = t0 + 9;
+    win.pointer('pointermove', { clientX: 203, clientY: 250 });
+    frame();
+    const s = input.device('kbm').swingInput() as TimedSwingInput;
+    expect(s.drags).toEqual([
+      { atMs: t0 + 2, dx: 0, dy: 10 },
+      { atMs: t0 + 4, dx: 1, dy: 20 },
+      { atMs: t0 + 6, dx: 2, dy: 10 },
+      { atMs: t0 + 9, dx: 0, dy: 10 },
+    ]);
+    expect(s.dragX).toBe(3);
+    expect(s.dragY).toBe(50);
+    expect(s.atMs).toBe(win.clock);
+    // A still frame hands over none; the right button's drag is not the swing's.
+    frame();
+    expect((input.device('kbm').swingInput() as TimedSwingInput).drags).toEqual([]);
+    win.pointer('pointerup', { button: 0 });
+    win.pointer('pointerdown', { button: 2, clientX: 203, clientY: 250 });
+    win.pointer('pointermove', { clientX: 210, clientY: 240 });
+    frame();
+    expect((input.device('kbm').swingInput() as TimedSwingInput).drags).toEqual([]);
+  });
 });
 
 describe('gamepads', () => {
@@ -603,7 +641,7 @@ describe('press times', () => {
     expect((input.device('pad0').swingInput() as TimedSwingInput).press).toBe(false);
   });
 
-  it('a pad whose clock ticks without changes is dated mid-gap between samples', () => {
+  it('a pad whose clock ticks without changes is dated between the two stamps', () => {
     const { win, input, pad, at, frame } = padSetup();
     // The timestamp moves with nothing new: it marks polls, so it cannot date an edge.
     at(1004);
@@ -619,7 +657,11 @@ describe('press times', () => {
     frame(1016.7);
     const s = input.device('pad0').swingInput() as TimedSwingInput;
     expect(s.press).toBe(true);
-    expect(s.pressAtMs).toBe(1010);
+    // The data stamped 1007 did not show the press and the data stamped 1011 did. Between our reads
+    // (1008 and 1012) would be 1010, a poll late on average.
+    expect(s.pressAtMs).toBe(1009);
+    expect(padInfo(input, 'pad0')!.dating).toBe('poll');
+    expect(padInfo(input, 'pad0')!.pollMs).toBe(4);
   });
 
   it('a pad clock that restarts is still trusted to date changes', () => {
@@ -649,5 +691,396 @@ describe('press times', () => {
     expect(s.press).toBe(true);
     expect(s.pressAtMs).toBe(1032);
     expect(s.atMs).toBe(1048);
+  });
+});
+
+/* ── Real pads: what Gamepad.timestamp means, analog buttons, late listing, layouts. ── */
+
+/** A window whose interval timer runs by hand, with a pad driven by a model of the browser's backend. */
+class BackendWindow extends FakeWindow {
+  tick: (() => void) | null = null;
+  setInterval(fn: () => void): number {
+    this.tick = fn;
+    return 1;
+  }
+  clearInterval(): void {
+    this.tick = null;
+  }
+}
+
+type StampStyle = 'change' | 'poll' | 'zero' | 'micros';
+
+/**
+ * The browser reads the pad every `pollMs` (Chrome's own gamepad thread); the page sees the latest
+ * read. 'change' stamps the moment the data changed (event-driven HID), 'poll' stamps every read
+ * whether or not anything moved, 'zero' never stamps, and 'micros' stamps on another clock.
+ */
+function backendPad(win: BackendWindow, style: StampStyle, pollMs: number, presses: [number, number][]) {
+  const pad = { ...makePad(0), timestamp: 0 };
+  win.pads[0] = pad;
+  let lastChange = 0;
+  let wasDown = false;
+  const truth = (t: number) => presses.some(([d, u]) => t >= d && t < u);
+  /** The backend's read at time b. */
+  const pollAt = (b: number) => {
+    const down = truth(b);
+    if (down !== wasDown) {
+      // An event-driven backend knows the moment itself.
+      const edge = presses.flat().filter((e) => e <= b).reduce((a, e) => Math.max(a, e), 0);
+      lastChange = style === 'change' ? edge : b;
+      wasDown = down;
+    }
+    setButton(pad, PAD.A, style === 'change' ? truth(b) : down);
+    pad.timestamp = style === 'poll' ? b : style === 'change' ? lastChange : style === 'micros' ? b * 1000 + 5e9 : 0;
+  };
+  return { pad, pollAt };
+}
+
+/** Runs ~2 s of frames at 60 Hz with our sampler every 4 ms; returns each press's dating error (ms). */
+function runBackend(style: StampStyle, pollMs: number, opts: { frameMs?: number } = {}) {
+  const win = new BackendWindow();
+  const input = createInput(win as unknown as Window);
+  // Deterministic press times, spread across poll and frame phases.
+  const presses: [number, number][] = [];
+  let seed = 7;
+  for (let k = 0; k < 40; k++) {
+    seed = (seed * 16807) % 2147483647;
+    const d = 1100 + k * 47 + (seed % 1000) / 100;
+    presses.push([d, d + 20]);
+  }
+  const { pollAt } = backendPad(win, style, pollMs, presses);
+  const frameMs = opts.frameMs ?? 1000 / 60;
+  let nextPoll = 1000;
+  let nextRead = 1000;
+  let nextFrame = 1000 + frameMs;
+  let lastT = 1000;
+  win.clock = 1000;
+  input.update(0);
+  const seen: number[] = [];
+  while (win.clock < 3100) {
+    const t = Math.min(nextPoll, nextRead, nextFrame);
+    win.clock = t;
+    if (t === nextPoll) {
+      pollAt(t);
+      nextPoll += pollMs;
+    }
+    if (t === nextRead) {
+      win.tick?.();
+      nextRead += 4;
+    }
+    if (t === nextFrame) {
+      input.update((t - lastT) / 1000);
+      lastT = t;
+      const s = input.device('pad0').swingInput() as TimedSwingInput;
+      if (s.press) seen.push(s.pressAtMs!);
+      nextFrame += frameMs;
+    }
+  }
+  const errs = presses.map(([d], i) => seen[i] - d);
+  return { errs, info: padInfo(input, 'pad0')!, count: seen.length };
+}
+
+const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+const maxAbs = (a: number[]) => Math.max(...a.map(Math.abs));
+
+describe('pad dating learned from the pad', () => {
+  it('a pad that stamps changes is dated by its stamp, exactly', () => {
+    const r = runBackend('change', 1);
+    expect(r.count).toBe(40);
+    expect(r.info.dating).toBe('stamp');
+    expect(maxAbs(r.errs)).toBeLessThan(1e-9);
+  });
+
+  it('a pad that stamps every poll is dated between two polls, without the bias of our reads', () => {
+    for (const pollMs of [8, 16]) {
+      const r = runBackend('poll', pollMs);
+      expect(r.count).toBe(40);
+      expect(r.info.dating).toBe('poll');
+      expect(r.info.pollMs).toBe(pollMs);
+      // The press lies in the poll before the one that saw it: off by at most half a poll, unbiased.
+      expect(maxAbs(r.errs)).toBeLessThanOrEqual(pollMs / 2 + 1e-9);
+      expect(Math.abs(mean(r.errs))).toBeLessThan(pollMs / 8);
+    }
+  });
+
+  it('a pad with no usable stamp is dated between our reads', () => {
+    for (const style of ['zero', 'micros'] as const) {
+      const r = runBackend(style, 4);
+      expect(r.count).toBe(40);
+      expect(r.info.dating).toBe('sample');
+      // Poll and read cadences are both 4 ms here; a read sees the press up to a poll late.
+      expect(maxAbs(r.errs)).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('reports the read interval, the pad interval, and the last press for the input tester', () => {
+    const r = runBackend('poll', 8);
+    expect(r.info.readGapMs).toBe(4);
+    expect(r.info.lagMs).toBeGreaterThanOrEqual(0);
+    expect(r.info.lagMs).toBeLessThanOrEqual(8);
+    expect(r.info.lastPress).not.toBeNull();
+    expect(r.info.lastPress!.button).toBe(PAD.A);
+    expect(r.info.lastPress!.ageMs).toBeGreaterThanOrEqual(0);
+    expect(r.info.lastPress!.spreadMs).toBeLessThanOrEqual(4);
+    expect(r.info.standard).toBe(true);
+  });
+
+  it('a pad listed before its first press, stamped 0 until then, dates that press by its stamp', () => {
+    const win = new BackendWindow();
+    const input = createInput(win as unknown as Window);
+    const pad = { ...makePad(0), timestamp: 0 };
+    win.pads[0] = pad;
+    win.clock = 1000;
+    input.update(0);
+    for (let t = 1004; t <= 1040; t += 4) {
+      win.clock = t;
+      win.tick!();
+    }
+    setButton(pad, PAD.A, true);
+    pad.timestamp = 1041.5;
+    win.clock = 1044;
+    win.tick!();
+    win.clock = 1050;
+    input.update(0.016);
+    expect((input.device('pad0').swingInput() as TimedSwingInput).pressAtMs).toBe(1041.5);
+  });
+
+  it('a face button that reports only a value still presses', () => {
+    const { win, input, frame } = setup();
+    const pad = makePad(0);
+    win.pads[0] = pad;
+    frame();
+    pad.buttons[PAD.A] = { pressed: false, value: 0.8 };
+    frame();
+    expect(input.device('pad0').pressed('swing')).toBe(true);
+  });
+});
+
+describe('stick readings between frames', () => {
+  it('the sampler hands each right-stick reading over with its own time, before and after the dead zone', () => {
+    const win = new BackendWindow();
+    const input = createInput(win as unknown as Window);
+    const pad = { ...makePad(0), timestamp: 0 };
+    win.pads[0] = pad;
+    win.clock = 1000;
+    input.update(0);
+    // The pad stamps changes. Raw +y is pulled back; the swing's +y is forward.
+    const at = (t: number, ry: number, stamp = t) => {
+      pad.axes[3] = ry;
+      pad.timestamp = stamp;
+      win.clock = t;
+      win.tick!();
+    };
+    at(1004, 0.5, 1003);
+    at(1008, 1, 1007);
+    at(1012, 1, 1007); // Nothing new: still there at 1012.
+    win.clock = 1016;
+    input.update(0.016);
+    const s = input.device('pad0').swingInput() as TimedSwingInput;
+    const k = s.sticks as StickSample[];
+    expect(k.map((r) => r.atMs)).toEqual([1003, 1007, 1012, 1016]);
+    expect(k[0].ry).toBeCloseTo(-0.5, 9);
+    expect(k[0].y).toBeCloseTo(-(0.5 - 0.15) / 0.85, 9);
+    expect(k[1].y).toBeCloseTo(-1, 9);
+    expect(k[3].y).toBe(s.stickY);
+    expect(s.atMs).toBe(1016);
+    // LB turns the right stick to looking: the swing reads nothing.
+    setButton(pad, PAD.LB, true);
+    at(1020, 1, 1019);
+    win.clock = 1032;
+    input.update(0.016);
+    const k2 = (input.device('pad0').swingInput() as TimedSwingInput).sticks!;
+    expect(k2.every((r) => r.y === 0 && r.ry === 0)).toBe(true);
+  });
+
+  it('a pad that stamps polls hands over one reading per poll, at the poll', () => {
+    const win = new BackendWindow();
+    const input = createInput(win as unknown as Window);
+    const pad = { ...makePad(0), timestamp: 0 };
+    win.pads[0] = pad;
+    win.clock = 1000;
+    input.update(0);
+    let p = 0;
+    for (let t = 1004; t <= 1048; t += 4) {
+      // The backend polls every 8 ms, at 1001, 1009, 1017, ..., and the stick holds still to 1025.
+      if (t % 8 === 4) {
+        pad.timestamp = 1001 + 8 * p++;
+        pad.axes[3] = Math.max(0, (pad.timestamp - 1025) / 50);
+      }
+      win.clock = t;
+      win.tick!();
+    }
+    win.clock = 1050;
+    input.update(0.05);
+    const k = (input.device('pad0').swingInput() as TimedSwingInput).sticks!;
+    expect(padInfo(input, 'pad0')!.dating).toBe('poll');
+    const times = k.map((r) => r.atMs);
+    expect(new Set(times).size).toBe(times.length);
+    // One reading per new poll, at the poll; the frame's own read saw nothing new. Until the pad had
+    // shown two polls with nothing new (1009), a read that saw no change counted as the stick still
+    // being there (1008).
+    expect(times).toEqual([1001, 1008, 1009, 1017, 1025, 1033, 1041]);
+    expect(k[6].ry).toBeCloseTo(-(1041 - 1025) / 50, 9);
+  });
+});
+
+describe('hold-off after a change of stage', () => {
+  function two() {
+    const { win, input, frame } = setup();
+    win.pads[0] = makePad(0);
+    win.pads[1] = makePad(1);
+    frame();
+    const tap = (i: number, b: number) => {
+      setButton(win.pads[i]!, b, true);
+      frame();
+      const got = input.device(i === 0 ? 'pad0' : 'pad1').pressed('back');
+      setButton(win.pads[i]!, b, false);
+      frame();
+      return got;
+    };
+    return { win, input, frame, tap };
+  }
+
+  it('a player mashing B through the change cannot close the next screen; a quiet one can', () => {
+    const { input, frame, tap } = two();
+    // pad0 mashes B about 8 times a second; the last of them ends the outcome.
+    for (let k = 0; k < 3; k++) {
+      expect(tap(0, PAD.B)).toBe(true);
+      for (let f = 0; f < 5; f++) frame();
+    }
+    holdOffPresses(input);
+    expect(padInfo(input, 'pad0')!.heldOff).toBe(true);
+    expect(padInfo(input, 'pad1')!.heldOff).toBe(false);
+    // Still mashing at the same rate for a second: every press is swallowed, including by any().
+    let through = 0;
+    for (let k = 0; k < 8; k++) {
+      if (tap(0, PAD.B)) through++;
+      if (input.any().pressed('back')) through++;
+      for (let f = 0; f < 5; f++) frame();
+    }
+    expect(through).toBe(0);
+    // The other player was not pressing, so their first press counts at once.
+    expect(tap(1, PAD.B)).toBe(true);
+  });
+
+  it('ends a beat after the mashing stops, and never lasts past the cap', () => {
+    const { win, input, frame, tap } = two();
+    expect(tap(0, PAD.B)).toBe(true);
+    holdOffPresses(input);
+    // Quiet for the quiet span and past the minimum: the next press is the player's own.
+    const t0 = win.clock;
+    while (win.clock - t0 < 1000 * Math.max(INPUT_CONFIG.holdOffMinS, INPUT_CONFIG.holdOffQuietS) + 20) frame();
+    expect(tap(0, PAD.B)).toBe(true);
+
+    // Mashing without a pause, every 100 ms, is let through once the cap is reached.
+    holdOffPresses(input);
+    const t1 = win.clock;
+    let firstThrough = NaN;
+    while (Number.isNaN(firstThrough) && win.clock - t1 < 3000) {
+      const at = win.clock - t1;
+      if (tap(0, PAD.B)) firstThrough = at;
+      for (let f = 0; f < 4; f++) frame();
+    }
+    expect(firstThrough).toBeGreaterThanOrEqual(INPUT_CONFIG.holdOffMaxS * 1000 - 34);
+    expect(firstThrough).toBeLessThanOrEqual(INPUT_CONFIG.holdOffMaxS * 1000 + 100);
+  });
+
+  it('the keyboard is held off the same way, and an input from elsewhere is left alone', () => {
+    const { win, input, frame } = setup();
+    win.key('keydown', 'Enter');
+    frame();
+    expect(input.device('kbm').pressed('confirm')).toBe(true);
+    win.key('keyup', 'Enter');
+    holdOffPresses(input);
+    win.key('keydown', 'Enter');
+    frame();
+    expect(input.device('kbm').pressed('confirm')).toBe(false);
+    expect(input.device('kbm').held('confirm')).toBe(true);
+    // A manager that is not ours: nothing happens, nothing throws.
+    expect(() => holdOffPresses({} as InputManager)).not.toThrow();
+    expect(padInfo({} as InputManager, 'pad0')).toBeNull();
+  });
+});
+
+describe('pads without the standard layout', () => {
+  /** A generic USB pad on Chrome for Windows: 12 numbered buttons, axes by HID usage, the hat on 9. */
+  function genericPad(rest: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 9 / 7]) {
+    return {
+      ...makePad(0, 'USB Gamepad (Vendor: 0079 Product: 0006)'),
+      mapping: '',
+      buttons: Array.from({ length: 12 }, () => ({ pressed: false, value: 0 })),
+      axes: [...rest],
+    };
+  }
+
+  it('gets a clear label, numbered glyphs, and works its buttons, sticks, and hat', () => {
+    const { win, input, frame } = setup();
+    const pad = genericPad();
+    win.pads[0] = pad;
+    frame();
+    const p0 = input.device('pad0');
+    expect(p0.label).toBe('USB Gamepad (non-standard)');
+    const info = padInfo(input, 'pad0')!;
+    expect(info.standard).toBe(false);
+    expect(info.family).toBe('generic');
+    expect(info.mapping).toBe('');
+    // Its buttons are printed with numbers, so hints name them that way instead of as A and B.
+    expect(input.glyph('confirm', 'pad0')).toBe('1');
+    expect(input.glyph('back', 'pad0')).toBe('2');
+    expect(input.glyph('tabPrev', 'pad0')).toBe('5');
+    expect(actionGlyphs('menuUp', 'gamepad', 'generic')).toContain('D↑');
+
+    setButton(pad, 0, true);
+    frame();
+    expect(p0.pressed('confirm')).toBe(true);
+    expect(p0.pressed('swing')).toBe(true);
+    setButton(pad, 0, false);
+    frame();
+
+    // The hat drives the D-pad: up, then down-left, then rest.
+    pad.axes[9] = -1;
+    frame();
+    expect(p0.held('menuUp')).toBe(true);
+    pad.axes[9] = 3 / 7;
+    frame();
+    expect(p0.held('menuDown')).toBe(true);
+    expect(p0.held('menuLeft')).toBe(true);
+    expect(p0.held('menuUp')).toBe(false);
+    pad.axes[9] = 9 / 7;
+    frame();
+    expect(p0.held('menuDown') || p0.held('menuLeft')).toBe(false);
+
+    // Left stick on X and Y; the right stick on Z and Rz.
+    pad.axes[0] = 1;
+    pad.axes[5] = 1;
+    frame();
+    expect(p0.axis('aimX')).toBeCloseTo(1, 9);
+    expect(p0.axis('swingY')).toBeCloseTo(-1, 9);
+  });
+
+  it('an axis that rests far off center is a trigger, not a stick that is always held', () => {
+    const { win, input, frame } = setup();
+    // Rz rests at −1 on this pad: reading it as the right stick would hold a swing pulled back.
+    win.pads[0] = genericPad([0, 0, 0, 0, 0, -1, 0, 0, 0, 9 / 7]);
+    frame();
+    frame();
+    const p0 = input.device('pad0');
+    expect(Math.abs(p0.axis('swingY'))).toBe(0);
+    // LB taps are not spoiled by it either.
+    setButton(win.pads[0]!, 4, true);
+    frame();
+    setButton(win.pads[0]!, 4, false);
+    frame();
+    expect(p0.pressed('discPrev')).toBe(true);
+  });
+
+  it('a pad whose browser leaves out the mapping is read as standard', () => {
+    const { win, input, frame } = setup();
+    const pad = makePad(0) as Partial<FakePad>;
+    delete pad.mapping;
+    win.pads[0] = pad as FakePad;
+    frame();
+    expect(padInfo(input, 'pad0')!.standard).toBe(true);
+    expect(input.glyph('confirm', 'pad0')).toBe('A');
   });
 });

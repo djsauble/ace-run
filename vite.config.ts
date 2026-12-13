@@ -17,7 +17,7 @@ function rootProbe(): Plugin {
 }
 
 /** What tools/golfer-face.swift writes into public/golfers/<id>/ for a golfer added from a photo. */
-const PHOTO_FILES = ['face.jpg', 'face.json', 'portrait.jpg'];
+const PHOTO_FILES = ['face.jpg', 'face.json', 'portrait.jpg', 'face-bake.json', 'face-bake.png'];
 
 /**
  * A build with VITE_FRIEND_PHOTOS=0 never asks for a friend's photo (src/data/friends.ts), but Vite

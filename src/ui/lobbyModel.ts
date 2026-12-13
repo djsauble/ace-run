@@ -3,7 +3,8 @@
  *
  * Four slots. A device claims a slot by pressing confirm, and from then on every press on that
  * device moves only its own slot, so everyone picks at once. One device may hold several slots
- * (pass-and-play); it drives the newest of them that is not ready. The screen turns each device's
+ * (pass-and-play); it drives the newest of them that is not ready, and Back walks back through
+ * them (see `backTarget`). The screen turns each device's
  * presses into a `LobbyPress`, calls `applyPress`, and acts on the effects (rumble, name entry, start).
  */
 import { PLAYER_COLORS } from '../core/constants';
@@ -43,8 +44,14 @@ export interface LobbySlot extends SlotPrefs {
   device: DeviceId | null;
   /** The device that dropped, while the slot waits for a press to reclaim it. */
   droppedFrom: DeviceId | null;
-  /** Join order. A shared device drives its newest slot that is not ready. */
+  /** Join order. Back on a shared device un-readies its newest ready slot first. */
   seq: number;
+  /**
+   * When its device last turned to this slot: on joining, and when Back un-readied it. A shared
+   * device drives its not-ready slot with the latest turn, so Back can reach an older player
+   * without removing the newer ones.
+   */
+  turn: number;
   ready: boolean;
   /** Index into slotRows(slot). Zero is the golfer; past it, the options are open. */
   cursor: number;
@@ -153,7 +160,7 @@ export function createLobby(mode: GameMode, prefs: readonly SlotPrefs[], golfers
   const slots: LobbySlot[] = [];
   for (let i = 0; i < SLOT_COUNT; i++) {
     const p = prefs[i] ?? defaultPrefs(golfers)[i];
-    slots.push({ ...p, index: i, device: null, droppedFrom: null, seq: 0, ready: false, cursor: 0 });
+    slots.push({ ...p, index: i, device: null, droppedFrom: null, seq: 0, turn: 0, ready: false, cursor: 0 });
   }
   return { mode, slots, order: golferOrder(golfers).map((g) => g.id), seq: 0, exitArmed: false };
 }
@@ -179,16 +186,45 @@ export function slotsOf(s: LobbyState, device: DeviceId): LobbySlot[] {
   return s.slots.filter((x) => x.device === device);
 }
 
-/** The slot a device drives: its newest that is not ready, else its newest. */
+/** The slot a device drives: the not-ready one it turned to last, else its newest. */
 export function activeSlot(s: LobbyState, device: DeviceId): LobbySlot | null {
   let best: LobbySlot | null = null;
   let bestReady: LobbySlot | null = null;
   for (const x of s.slots) {
     if (x.device !== device) continue;
-    if (!x.ready && (!best || x.seq > best.seq)) best = x;
+    if (!x.ready && (!best || x.turn > best.turn)) best = x;
     if (!bestReady || x.seq > bestReady.seq) bestReady = x;
   }
   return best ?? bestReady;
+}
+
+export type BackAct = 'close' | 'unready' | 'leave';
+
+/**
+ * What Back does next on a device, and to whom. Back walks back through the device's players in
+ * join order: open options close first; a ready player it drives is un-readied; then the nearest
+ * older player who is ready is un-readied and handed the controller; only when no older player is
+ * ready does the one it drives leave. So on a shared pad with two ready players, Back, Back reaches
+ * the older one without removing the newer one. Null when the device has no players.
+ */
+export function backTarget(s: LobbyState, device: DeviceId): { slot: LobbySlot; act: BackAct } | null {
+  const driven = activeSlot(s, device);
+  if (!driven) return null;
+  if (driven.ready) return { slot: driven, act: 'unready' };
+  if (driven.cursor > 0) return { slot: driven, act: 'close' };
+  let older: LobbySlot | null = null;
+  for (const x of s.slots) {
+    if (x.device === device && x.ready && x.seq < driven.seq && (!older || x.seq > older.seq)) older = x;
+  }
+  if (older) return { slot: older, act: 'unready' };
+  return { slot: driven, act: 'leave' };
+}
+
+/** Un-ready a slot and turn its device to it. */
+export function unready(s: LobbyState, slot: LobbySlot): void {
+  slot.ready = false;
+  slot.cursor = 0;
+  slot.turn = ++s.seq;
 }
 
 export function isShared(s: LobbyState, slot: LobbySlot): boolean {
@@ -217,6 +253,7 @@ export function claim(s: LobbyState, device: DeviceId, prefer?: number): { slot:
     x.ready = false;
     x.cursor = 0;
     x.seq = ++s.seq;
+    x.turn = x.seq;
   }
   return { slot, reclaimed };
 }
@@ -308,20 +345,20 @@ export function applyPress(s: LobbyState, p: Readonly<LobbyPress>, couldStart: b
   }
   // The second button: one more player on a device that already has one.
   if (p.add) return join();
-  const slot = activeSlot(s, p.device)!;
   if (p.back) {
-    if (slot.ready) {
-      slot.ready = false;
-      return [{ kind: 'unready', slot: slot.index }];
+    const t = backTarget(s, p.device)!;
+    if (t.act === 'unready') {
+      unready(s, t.slot);
+      return [{ kind: 'unready', slot: t.slot.index }];
     }
-    if (slot.cursor > 0) {
-      slot.cursor = 0;
-      return [{ kind: 'changed', slot: slot.index }];
+    if (t.act === 'close') {
+      t.slot.cursor = 0;
+      return [{ kind: 'changed', slot: t.slot.index }];
     }
-    const device = slot.device!;
-    leave(slot);
-    return [{ kind: 'left', slot: slot.index, device }];
+    leave(t.slot);
+    return [{ kind: 'left', slot: t.slot.index, device: p.device }];
   }
+  const slot = activeSlot(s, p.device)!;
   if (p.join) {
     if (!slot.ready) {
       if (slotRows(slot)[slot.cursor] === 'name') return [{ kind: 'editName', slot: slot.index }];

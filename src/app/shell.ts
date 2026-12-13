@@ -9,7 +9,7 @@ import { COURSES, courseById } from '../courses';
 import { DISCS, GOLFERS } from '../data';
 import { createInput } from '../input';
 import { createAudio, musicLevel } from '../audio';
-import { createUI, SETTINGS_KEY } from '../ui';
+import { createUI, perfOverlay, SETTINGS_KEY } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, RoundOptions } from './api';
 import { createPortraitSource } from './portraits';
 import { createErrorPanel } from './shellErrors';
@@ -80,6 +80,7 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
       .then((m) => m.createGameRenderer(canvas, settings))
       .then((gr) => {
         rendererCreated = true;
+        perf?.setRenderer(gr, canvas);
         return gr;
       })
       .catch((err) => {
@@ -103,6 +104,9 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
       drawHoleMap(ctx, world, { width: mapCanvas.width, height: mapCanvas.height, teeUp: true, units: settings.units });
     },
   });
+
+  // F3 or ?perf=1: frame times and render size, for reports from machines we cannot measure.
+  const perf = perfOverlay(ui);
 
   const errors = createErrorPanel(root, { toMenu: () => leaveRound() });
   window.addEventListener('error', (e) => errors.report(e.error ?? e.message, 'a script'));
@@ -276,6 +280,7 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
     const dt = lastT < 0 ? 1 / 60 : Math.min(MAX_DT, Math.max(0, (now - lastT) / 1000));
     lastT = now;
     try {
+      perf?.frame(now);
       input.update(dt);
       if (!unlocked && input.devices().some((d) => d.kind === 'gamepad' && d.pressed('confirm'))) {
         unlocked = true;

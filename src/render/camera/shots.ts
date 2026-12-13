@@ -4,10 +4,12 @@
  */
 import { Vector3 } from 'three';
 import { degToRad, dirToHeading, headingToDir } from '../../core/math';
-import type { CameraShot, HoleWorld, Vec3 } from '../../core/types';
+import type { CameraShot, HoleWorld, TreeInstance, Vec3 } from '../../core/types';
 import { smootherstep } from './blend';
+import { crownCover, rayCrowns, treesAround } from './canopy';
+import { clutterCost, gatherClutter, type Blob } from './clutter';
 import { CAM } from './config';
-import { leafSightClear, surfaceY } from './constrain';
+import { insideTree, surfaceY, trunkSightFraction } from './constrain';
 import { discAt, flightPlan, sampleAt, type FlightPlan } from './flightPlan';
 import { railPoint, type HolePlan } from './holePlan';
 
@@ -51,6 +53,10 @@ export interface ShotState {
   /** Orbit start bearing and time in the orbit. */
   orbitAngle0: number;
   orbitTime: number;
+  /** How far the orbit's view turns right of its target (rad), so the target sits off center. */
+  orbitFrame: number;
+  /** The target view's spot, chosen once per landing and line. */
+  target?: { key: string; up: number; back: number; turn: number };
 }
 
 const v1 = new Vector3();
@@ -126,38 +132,92 @@ export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
 
 /**
  * High over the landing, looking down the aim line. A short throw gets a lower, nearer view. When
- * leaves hide the landing from up there, as from a lie in the woods, the view comes down and in
- * until the landing shows, under the crowns if it must.
+ * leaves fill the view from up there, as from a lie in the woods, the view comes down under the
+ * crowns, or round to a side where the landing zone shows (targetChoice).
  */
 export function targetPose(st: ShotState, shot: Extract<CameraShot, { kind: 'target' }>, out: Pose): Pose {
   const T = CAM.target;
-  const dir = headingToDir(shot.heading, p3);
   const L = shot.landing;
   const g = groundAt(st.world, L.x, L.z, L.y);
   const span = Math.hypot(L.x - shot.lie.x, L.z - shot.lie.z);
   const k = Math.min(1, Math.max(T.minScale, span / T.fullAt));
   out.subject!.set(L.x, g + 0.5, L.z);
-  let up = T.up * k;
-  targetSpot(st, L, dir, g, up, T.back * k, out.pos);
-  const world = st.world;
-  if (world && !leafSightClear(world, out.pos, out.subject!)) {
-    for (const [u, b] of T.under) {
-      if (u >= up) continue;
-      targetSpot(st, L, dir, g, u, b, out.pos);
-      if (leafSightClear(world, out.pos, out.subject!)) break;
-    }
-    up = Math.min(up, out.pos.y - g);
-  }
-  // A low view looks along the ground: aim a little past the landing, not at the far fairway.
+  const c = targetChoice(st, shot, g, k, out.subject!);
+  const dir = headingToDir(shot.heading + c.turn, p3);
+  targetSpot(st, L, dir, g, c.up, c.back, out.pos);
+  targetLook(st, L, dir, k, Math.min(c.up, out.pos.y - g), out.look);
+  out.fov = T.fov;
+  out.heading = shot.heading + c.turn;
+  // The landing is the subject, so the camera keeps it in sight.
+  out.hasSubject = true;
+  return out;
+}
+
+/** A low view looks along the ground: aim a little past the landing, not at the far fairway. */
+function targetLook(st: ShotState, L: Vec3, dir: Vec3, k: number, up: number, out: Vector3): Vector3 {
+  const T = CAM.target;
   const ahead = T.ahead * k * Math.min(1, up / (T.up * k));
   const ax = L.x + dir.x * ahead;
   const az = L.z + dir.z * ahead;
-  out.look.set(ax, groundAt(st.world, ax, az, L.y), az);
-  out.fov = T.fov;
-  out.heading = shot.heading;
-  // The landing is the subject, so the camera slides down the sight line out of any crowns.
-  out.hasSubject = true;
-  return out;
+  return out.set(ax, groundAt(st.world, ax, az, L.y), az);
+}
+
+const crowns: TreeInstance[] = [];
+const blobs: Blob[] = [];
+const subjectPts: Vector3[] = [];
+const tSpot = new Vector3();
+const tLook = new Vector3();
+const tRay = new Vector3();
+
+/**
+ * Where the target view stands for this landing and line: the high view when it is clear,
+ * otherwise the lower, nearer, or turned spot whose frame holds the fewest leaves and still sees
+ * the landing. Chosen once per landing, since the shot holds still while it is up.
+ */
+function targetChoice(st: ShotState, shot: Extract<CameraShot, { kind: 'target' }>, g: number, k: number, subject: Vector3): { up: number; back: number; turn: number } {
+  const T = CAM.target;
+  const world = st.world;
+  const up0 = T.up * k, back0 = T.back * k;
+  if (!world) return { up: up0, back: back0, turn: 0 };
+  const L = shot.landing;
+  const key = `${L.x.toFixed(2)} ${L.z.toFixed(2)} ${shot.heading.toFixed(4)} ${world.courseId} ${world.number} ${st.aspect.toFixed(2)}`;
+  if (st.target?.key === key) return st.target;
+  treesAround(world, L.x, L.z, back0 + 4, crowns);
+  const aspect = st.aspect > 0 ? st.aspect : 16 / 9;
+  let best = { key, up: up0, back: back0, turn: 0 };
+  let bestScore = Infinity;
+  const tryAt = (up: number, back: number, turnDeg: number, pref: number) => {
+    if (pref >= bestScore) return;
+    const turn = degToRad(turnDeg);
+    const dir = headingToDir(shot.heading + turn, p4);
+    targetSpot(st, L, dir, g, up, back, tSpot);
+    targetLook(st, L, dir, k, Math.min(up, tSpot.y - g), tLook);
+    const dist = tSpot.distanceTo(subject);
+    let score = pref + T.coverWeight * crownCover(crowns, tSpot, tLook, T.fov, aspect, g, dist + 15);
+    tRay.subVectors(subject, tSpot).divideScalar(Math.max(1e-6, dist));
+    if (rayCrowns(crowns, tSpot, tRay, dist - 1.5) < dist - 1.5) score += T.hiddenWeight;
+    else if (trunkSightFraction(world, tSpot, subject) < 1) score += T.hiddenWeight * 0.5;
+    if (insideTree(world, tSpot.x, tSpot.y, tSpot.z, 0.5, false)) score += T.hiddenWeight;
+    // Shrubs and rocks near a low spot fill its frame as leaves overhead do.
+    const reach = Math.min(CAM.clutter.reachMax, dist * CAM.clutter.reachFrac);
+    gatherClutter(world, tSpot.x, tSpot.z, reach, blobs);
+    subjectPts[0] = subject;
+    score += clutterCost(blobs, { pos: tSpot, look: tLook, fov: T.fov, aspect, points: subjectPts, reach });
+    if (score < bestScore) {
+      bestScore = score;
+      best = { key, up, back, turn };
+    }
+  };
+  tryAt(up0, back0, 0, 0);
+  // Clear from up high: the usual view.
+  if (bestScore > T.clearEnough) {
+    T.under.forEach(([u, b], i) => {
+      if (u >= up0) return;
+      for (const turn of T.turns) tryAt(u, Math.min(b, back0 + 2), turn, T.lowerCost * (i + 1) + (Math.abs(turn) / 60) * T.turnCost);
+    });
+  }
+  st.target = best;
+  return best;
 }
 
 /** The target camera `back` meters short of the landing along `dir`, `up` over the higher ground. */
@@ -258,9 +318,15 @@ export function orbitPose(st: ShotState, shot: Extract<CameraShot, { kind: 'orbi
   const d = headingToDir(h, p3);
   const t = shot.target;
   out.pos.set(t.x - d.x * shot.distance, t.y + shot.height, t.z - d.z * shot.distance);
-  out.look.set(t.x, t.y, t.z);
+  if (st.orbitFrame !== 0) {
+    // Turned about the camera, so the target sits off center and the orbit still circles it.
+    const f = headingToDir(h + st.orbitFrame, p4);
+    out.look.set(out.pos.x + f.x * shot.distance, t.y, out.pos.z + f.z * shot.distance);
+  } else {
+    out.look.set(t.x, t.y, t.z);
+  }
   out.fov = CAM.orbit.fov;
-  out.heading = h;
+  out.heading = h + st.orbitFrame;
   out.hasSubject = true;
   out.subject!.set(t.x, t.y, t.z);
   return out;

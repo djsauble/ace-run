@@ -24,17 +24,21 @@ export const saltgrassLinks: CourseDef = {
   holes: [
     {
       number: 1, name: 'First Light', par: 4, seed: 2101,
+      // At 170 m almost every drive set up a birdie. This length leaves a real approach.
       path: [
         { x: 0, z: 0, w: 15 },
-        { x: 0, z: -60, w: 19, y: -1 },
-        { x: 4, z: -120, w: 20, y: -2.5 },
-        { x: 8, z: -170, w: 16, y: -3 },
+        { x: 0, z: -75, w: 17, y: -1 },
+        { x: 6, z: -150, w: 16, y: -2.5 },
+        { x: 14, z: -214, w: 15, y: -3.5 },
       ],
       amTeeAt: 0.18,
-      terrain: { roughness: 0.8, features: [{ kind: 'mound', x: -42, z: -85, radius: 22, height: 2.5 }] },
+      terrain: { roughness: 0.8, features: [{ kind: 'mound', x: -44, z: -105, radius: 22, height: 2.5 }] },
       vegetation: { density: 0.15, mix: MIX, shrubs: 3 },
-      sand: [{ x: 16, z: -104, radius: 3 }, { x: -15, z: -132, radius: 3.5 }, { x: 22, z: -160, radius: 3 }],
-      tip: 'Wide open and downhill. Let the wind pick the disc. Stay out of the fescue.',
+      sand: [
+        { x: 20, z: -130, radius: 3 }, { x: -12, z: -160, radius: 3.5 },
+        { x: 25, z: -205, radius: 3 }, { x: 3, z: -222, radius: 2.8 },
+      ],
+      tip: 'Wide open and downhill. Let the wind pick the disc. Two pots guard the green.',
     },
     {
       number: 2, name: 'Pot Luck', par: 3, seed: 2102,
@@ -47,12 +51,13 @@ export const saltgrassLinks: CourseDef = {
       greenRadius: 8,
       terrain: { roughness: 0.9, features: [{ kind: 'plateau', x: -3, z: -92, radius: 11, height: 1.6, edge: 11 }] },
       vegetation: { density: 0.1, mix: MIX, shrubs: 3 },
+      // A true ring, 11 m out from the pin: just off the green, where a short or long tee shot settles.
       sand: [
-        { x: 2, z: -73, radius: 2.5 },
-        { x: -16, z: -86, radius: 2.8 },
-        { x: 10, z: -85, radius: 2.8 },
-        { x: -13, z: -104, radius: 2.5 },
-        { x: 8, z: -104, radius: 2.6 },
+        { x: -2, z: -81, radius: 2.6 },
+        { x: -13.5, z: -88, radius: 2.8 },
+        { x: 7, z: -87, radius: 2.8 },
+        { x: -11, z: -100, radius: 2.5 },
+        { x: 4.5, z: -100.5, radius: 2.6 },
       ],
       tip: 'A small green, up on a shelf. Short rolls back into the pots. Be past the pin.',
     },
@@ -82,7 +87,11 @@ export const saltgrassLinks: CourseDef = {
       vegetation: { density: 0.05, mix: MIX, shrubs: 2 },
       water: [{
         kind: 'sea', depth: 1,
-        polygon: [{ x: 52, z: 120 }, { x: 600, z: 120 }, { x: 600, z: -600 }, { x: 48, z: -600 }, { x: 46, z: -200 }, { x: 52, z: -100 }, { x: 50, z: 0 }],
+        // The shore bulges in beside the green, so the beach runs to its right edge and a push finds the water.
+        polygon: [
+          { x: 50, z: 120 }, { x: 600, z: 120 }, { x: 600, z: -600 }, { x: 46, z: -600 }, { x: 44, z: -200 },
+          { x: 40, z: -128 }, { x: 40, z: -96 }, { x: 46, z: -40 }, { x: 48, z: 0 },
+        ],
       }],
       sand: [{ x: 0, z: -104, radius: 2.8 }],
       exposure: 1,
@@ -90,26 +99,28 @@ export const saltgrassLinks: CourseDef = {
     },
     {
       number: 5, name: 'Seawall', par: 5, seed: 2105,
+      // A true three-shotter: at 304 m an ordinary second left a short pitch and an easy birdie.
       path: [
         { x: 0, z: 0, w: 16, bank: 0.02 },
-        { x: -4, z: -100, w: 20, y: 1, bank: 0.03 },
-        { x: -20, z: -195, w: 18, y: 1, bank: 0.03 },
-        { x: -48, z: -265, w: 15, y: 1, bank: 0.02 },
-        { x: -60, z: -295, w: 13, y: 0.5 },
+        { x: -4, z: -100, w: 17, y: 1, bank: 0.03 },
+        { x: -20, z: -195, w: 16, y: 1, bank: 0.03 },
+        { x: -50, z: -275, w: 15, y: 1, bank: 0.02 },
+        { x: -64, z: -325, w: 13, y: 0.5 },
       ],
       amTeeAt: 0.18,
       terrain: { roughness: 0.9 },
       vegetation: { density: 0.1, mix: MIX, shrubs: 3 },
       water: [{
         kind: 'sea', depth: 1,
+        // The beach closes in along the second shot and the green, so a pulled lay-up or approach can find the sea.
         polygon: [
-          { x: -52, z: 120 }, { x: -50, z: -60 }, { x: -62, z: -160 }, { x: -92, z: -250 }, { x: -112, z: -310 }, { x: -122, z: -600 },
-          { x: -600, z: -600 }, { x: -600, z: 120 },
+          { x: -52, z: 120 }, { x: -50, z: -60 }, { x: -58, z: -160 }, { x: -76, z: -245 }, { x: -88, z: -310 },
+          { x: -98, z: -360 }, { x: -116, z: -600 }, { x: -600, z: -600 }, { x: -600, z: 120 },
         ],
       }],
-      sand: [{ x: -6, z: -182, radius: 3 }, { x: -28, z: -212, radius: 3.5 }, { x: -44, z: -308, radius: 3 }],
+      sand: [{ x: -6, z: -182, radius: 3 }, { x: -28, z: -212, radius: 3.5 }, { x: -50, z: -322, radius: 3 }],
       exposure: 1,
-      tip: 'Big arms can get home in two. The beach takes the greedy ones. Lean right and let it fade.',
+      tip: 'Three good ones get you home. The beach takes the greedy ones. Lean right and let it fade.',
     },
     {
       number: 6, name: 'Thimble', par: 3, seed: 2106,
@@ -135,7 +146,8 @@ export const saltgrassLinks: CourseDef = {
       ],
       amTeeAt: 0.2,
       terrain: { roughness: 0.8 },
-      vegetation: { density: 0.1, mix: MIX, shrubs: 3 },
+      // The clearing keeps two big pines off the right of the tee, where they hid the inlet from the pad.
+      vegetation: { density: 0.1, mix: MIX, shrubs: 3, clearings: [{ x: 24, z: -32, radius: 9 }] },
       water: [{
         kind: 'sea', depth: 1,
         polygon: [
@@ -186,19 +198,23 @@ export const saltgrassLinks: CourseDef = {
     },
     {
       number: 10, name: 'Rail Line', par: 4, seed: 2110,
+      // Long enough to need two real throws, with the rail close enough that a drive which turns over pays.
       path: [
         { x: 0, z: 0, w: 15 },
-        { x: 4, z: -100, w: 17, y: -1 },
-        { x: -24, z: -196, w: 14, y: -2 },
+        { x: 4, z: -105, w: 17, y: -1 },
+        { x: -28, z: -220, w: 14, y: -2 },
       ],
       amTeeAt: 0.18,
       terrain: { roughness: 0.9 },
       vegetation: {
         density: 0.1, mix: MIX, shrubs: 4,
-        groves: [{ x: 27, z: -45, radius: 14, density: 12, mix: GORSE }, { x: 28, z: -140, radius: 16, density: 12, mix: GORSE }],
+        groves: [{ x: 26, z: -45, radius: 12, density: 12, mix: GORSE }, { x: 25, z: -140, radius: 13, density: 12, mix: GORSE }],
       },
-      ob: [{ kind: 'ob', label: 'Rail line', polygon: [{ x: 38, z: 80 }, { x: 300, z: 80 }, { x: 300, z: -330 }, { x: 30, z: -330 }, { x: 34, z: -120 }] }],
-      sand: [{ x: -20, z: -110, radius: 3 }, { x: -6, z: -206, radius: 2.8 }],
+      ob: [{
+        kind: 'ob', label: 'Rail line',
+        polygon: [{ x: 36, z: 80 }, { x: 300, z: 80 }, { x: 300, z: -350 }, { x: 18, z: -350 }, { x: 22, z: -200 }, { x: 26, z: -125 }, { x: 31, z: -60 }],
+      }],
+      sand: [{ x: -20, z: -115, radius: 3 }, { x: -9, z: -230, radius: 2.8 }],
       tip: 'Out of bounds right, all the way down. Fade it away from the rail.',
     },
     {
@@ -219,17 +235,19 @@ export const saltgrassLinks: CourseDef = {
       number: 12, name: 'The Burn', par: 4, seed: 2112,
       path: [
         { x: 0, z: 0, w: 15 },
-        { x: 3, z: -80, w: 18, y: -0.5 },
-        { x: 12, z: -165, w: 14, y: -1 },
+        { x: 3, z: -85, w: 18, y: -0.5 },
+        { x: 14, z: -185, w: 14, y: -1 },
       ],
       amTeeAt: 0.2,
       terrain: { roughness: 0.7, features: [{ kind: 'tilt', heading: -Math.PI / 2, grade: 0.015 }] },
       vegetation: { density: 0.1, mix: MIX, shrubs: 3 },
+      // The burn crosses where an ordinary full drive comes down. Most lay up and pitch 60 m over it;
+      // a big arm can carry it and be left a short one.
       water: [{
         kind: 'creek', width: 3.5, depth: 0.7,
-        path: [{ x: -170, z: -103 }, { x: -70, z: -119 }, { x: 0, z: -128 }, { x: 60, z: -133 }, { x: 180, z: -151 }],
+        path: [{ x: -170, z: -107 }, { x: -70, z: -123 }, { x: 0, z: -132 }, { x: 60, z: -137 }, { x: 180, z: -155 }],
       }],
-      sand: [{ x: 26, z: -160, radius: 3 }, { x: -10, z: -88, radius: 3 }],
+      sand: [{ x: 28, z: -180, radius: 3 }, { x: -10, z: -92, radius: 3 }, { x: 6, z: -176, radius: 2.6 }],
       tip: 'Short, with a burn in front. Lay up and pitch on, or carry it and putt for birdie.',
     },
     {
@@ -258,8 +276,8 @@ export const saltgrassLinks: CourseDef = {
       number: 14, name: 'Headland', par: 4, seed: 2114,
       path: [
         { x: 0, z: 0, w: 16 },
-        { x: 0, z: -95, w: 18, y: 2 },
-        { x: 18, z: -172, w: 17, y: 4 },
+        { x: 0, z: -95, w: 16, y: 2 },
+        { x: 18, z: -172, w: 15, y: 4 },
         { x: 45, z: -228, w: 14, y: 5 },
       ],
       amTeeAt: 0.2,
@@ -301,48 +319,53 @@ export const saltgrassLinks: CourseDef = {
     },
     {
       number: 16, name: 'Saltmarsh', par: 4, seed: 2116,
+      // A long second leg, so the lay-up leaves a full approach and the carry over the marsh saves a real throw.
       path: [
         { x: 0, z: 0, w: 15 },
-        { x: 0, z: -95, w: 18 },
-        { x: -35, z: -150, w: 16, y: 0.5 },
-        { x: -78, z: -168, w: 13, y: 0.5 },
+        { x: 0, z: -95, w: 16 },
+        { x: -35, z: -150, w: 15, y: 0.5 },
+        { x: -98, z: -176, w: 13, y: 0.5 },
       ],
       amTeeAt: 0.2,
       terrain: { roughness: 0.8 },
       vegetation: { density: 0.1, mix: MIX, shrubs: 3 },
       ob: [{ kind: 'hazard', label: 'Saltmarsh', polygon: [
         { x: -26, z: -46 }, { x: -44, z: -40 }, { x: -60, z: -50 }, { x: -74, z: -48 }, { x: -84, z: -70 }, { x: -80, z: -92 },
-        { x: -90, z: -112 }, { x: -70, z: -128 }, { x: -54, z: -132 }, { x: -40, z: -118 }, { x: -28, z: -112 }, { x: -31, z: -90 }, { x: -24, z: -68 },
+        { x: -90, z: -112 }, { x: -102, z: -134 }, { x: -88, z: -146 }, { x: -70, z: -134 }, { x: -54, z: -132 }, { x: -40, z: -118 },
+        { x: -28, z: -112 }, { x: -31, z: -90 }, { x: -24, z: -68 },
       ] }],
-      sand: [{ x: -70, z: -184, radius: 3 }],
+      sand: [{ x: -86, z: -187, radius: 3 }, { x: -106, z: -164, radius: 2.6 }],
       tip: 'Lay up short of the marsh, or hyzer over the corner and save a throw. The marsh plays where it lies.',
     },
     {
       number: 17, name: 'Spindrift', par: 3, seed: 2117,
+      // Short enough that an average arm can go at the green, which has a broad top: at 135 m most
+      // laid up under the bank and chipped back and forth across a small crown.
       path: [
         { x: 0, z: 0, w: 13, bank: 0.02 },
-        { x: -3, z: -70, w: 15, y: 1, bank: 0.03 },
-        { x: -12, z: -134, w: 12, y: 2 },
+        { x: -3, z: -66, w: 15, y: 1, bank: 0.03 },
+        { x: -11, z: -127, w: 12, y: 2 },
       ],
       amTeeAt: 0.2,
-      terrain: { roughness: 0.9, features: [{ kind: 'plateau', x: -12, z: -134, radius: 12, height: 1.5, edge: 11 }] },
+      terrain: { roughness: 0.9, features: [{ kind: 'plateau', x: -11, z: -127, radius: 15, height: 1.5, edge: 13 }] },
       vegetation: { density: 0.05, mix: MIX, shrubs: 2 },
       water: [{
         kind: 'sea', depth: 1,
-        polygon: [{ x: -52, z: 120 }, { x: -50, z: -40 }, { x: -54, z: -130 }, { x: -50, z: -600 }, { x: -600, z: -600 }, { x: -600, z: 120 }],
+        polygon: [{ x: -52, z: 120 }, { x: -50, z: -40 }, { x: -47, z: -125 }, { x: -50, z: -600 }, { x: -600, z: -600 }, { x: -600, z: 120 }],
       }],
-      sand: [{ x: 8, z: -124, radius: 3 }, { x: 2, z: -110, radius: 2.5 }],
+      sand: [{ x: 3, z: -118, radius: 3 }, { x: -3, z: -106, radius: 2.5 }],
       exposure: 1,
       tip: 'The green sits up on the dune, and the sea is left. The fade wants to go there. Aim right and trust it.',
     },
     {
       number: 18, name: 'Homeward', par: 5, seed: 2118,
+      // The last leg swings back toward the shore, so the beach and the sea sit left of the green.
       path: [
         { x: 0, z: 0, w: 17 },
-        { x: -8, z: -120, w: 20, y: 1 },
-        { x: 10, z: -230, w: 18, y: 0 },
-        { x: -5, z: -310, w: 15, y: -1 },
-        { x: -10, z: -345, w: 13, y: -1.5 },
+        { x: -8, z: -120, w: 17, y: 1 },
+        { x: 8, z: -230, w: 16, y: 0 },
+        { x: -14, z: -310, w: 15, y: -1 },
+        { x: -22, z: -345, w: 13, y: -1.5 },
       ],
       amTeeAt: 0.2,
       terrain: { roughness: 0.8, features: [{ kind: 'tilt', heading: Math.PI / 2, grade: 0.012 }] },
@@ -350,7 +373,10 @@ export const saltgrassLinks: CourseDef = {
       water: [
         {
           kind: 'sea', depth: 1,
-          polygon: [{ x: -60, z: 120 }, { x: -58, z: -150 }, { x: -64, z: -250 }, { x: -70, z: -400 }, { x: -60, z: -600 }, { x: -600, z: -600 }, { x: -600, z: 120 }],
+          polygon: [
+            { x: -60, z: 120 }, { x: -56, z: -150 }, { x: -54, z: -250 }, { x: -50, z: -330 }, { x: -56, z: -400 },
+            { x: -60, z: -600 }, { x: -600, z: -600 }, { x: -600, z: 120 },
+          ],
         },
         {
           kind: 'creek', width: 3.5, depth: 0.7,
@@ -358,7 +384,7 @@ export const saltgrassLinks: CourseDef = {
         },
       ],
       ob: [{ kind: 'ob', label: 'Clubhouse', polygon: [{ x: -50, z: -378 }, { x: 60, z: -378 }, { x: 60, z: -460 }, { x: -50, z: -460 }] }],
-      sand: [{ x: 22, z: -212, radius: 3.5 }, { x: -6, z: -248, radius: 3 }, { x: 8, z: -352, radius: 3 }],
+      sand: [{ x: 22, z: -212, radius: 3.5 }, { x: -6, z: -248, radius: 3 }, { x: -9, z: -355, radius: 3 }],
       exposure: 1,
       tip: 'Three to get home. The sea is left the whole way. Mind the burn on the last.',
     },

@@ -5,7 +5,7 @@
  * takes its weights from the shell it sits on, so it moves with the garment.
  */
 import { PANEL } from './clothes-material';
-import { addVertex, blendWeights, boundaryLoops, clip, computeNormals, emptySurf, surfCount, type Surf } from './clothes-mesh';
+import { addVertex, blendWeights, boundaryLoops, clip, computeNormals, emptySurf, subdivide, surfCount, type Surf } from './clothes-mesh';
 import { C, K, locate, rims, type SurfPoint } from './clothes-shell';
 
 type V3 = [number, number, number];
@@ -286,15 +286,16 @@ export function buildButtons(points: SurfPoint[], radius: number, thick: number)
  * by lift(distance inside the border, v) along the panel's normals, with a rolled border. Its e0
  * channel holds the distance to its border, for stitching.
  */
-export function liftPatch(panel: Surf, f: (u: number, v: number) => number, lift: (inside: number, v: number) => number, rimThick: number): Surf {
+export function liftPatch(panel: Surf, f: (u: number, v: number) => number, lift: (inside: number, v: number, up: number) => number, rimThick: number, subdivisions = 0): Surf {
   const n = surfCount(panel);
   const vals = new Float32Array(n);
   for (let i = 0; i < n; i++) vals[i] = f(panel.ch[i * K + C.u], panel.ch[i * K + C.v]);
-  const s = clip(panel, vals);
+  let s = clip(panel, vals);
+  for (let k = 0; k < subdivisions; k++) s = subdivide(s);
   for (let i = 0; i < surfCount(s); i++) {
     const u = s.ch[i * K + C.u], v = s.ch[i * K + C.v];
     const d = Math.max(0, f(u, v));
-    const h = lift(d, v);
+    const h = lift(d, v, s.nrm[i * 3 + 1]);
     for (let c = 0; c < 3; c++) s.pos[i * 3 + c] += s.nrm[i * 3 + c] * h;
     s.ch[i * K + C.e0] = d;
     s.ch[i * K + C.e1] = 0.5;

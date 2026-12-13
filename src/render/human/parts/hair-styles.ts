@@ -49,6 +49,11 @@ export interface HairRecipe {
   edit?(ctx: PartContext, a: HairArrays): HairArrays | void;
   /** Raise (+) or lower the painted hairline at the forehead, meters. */
   hairline?: number;
+  /**
+   * Thin the sideburns out over their lowest this much (canonical meters), so they end in skin and
+   * beard rather than in the strand map's cut wedge.
+   */
+  sideburnFade?: number;
   /** Paint parted rows on the scalp (cornrows under braids). */
   rows?: boolean;
 }
@@ -108,7 +113,7 @@ function takeUp(depth: number) {
 
 export const HAIR_STYLES: Record<Exclude<HairStyle, 'bald'>, (fem: boolean) => HairRecipe | null> = {
   buzz: () => null,
-  short: () => ({ key: 'hair/short02', depth: 0.01 }),
+  short: () => ({ key: 'hair/short02', depth: 0.01, sideburnFade: 0.06 }),
   medium: (fem) => (fem ? { key: 'hair/bob02', depth: 0.014 } : { key: 'hair/long01', edit: takeUp(0.19), depth: 0.014, detail: 500 }),
   long: () => ({
     key: 'hair/long01', follow: 0.85, collide: true, margin: 0.008, depth: 0.016, detail: 500,

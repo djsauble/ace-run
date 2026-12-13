@@ -60,6 +60,8 @@ uniform float uRockSide;  // array layer for cliff faces
 uniform vec4 uWindG;      // dir x, dir z, strength 0..1, time
 uniform float uFogScale;  // haze thinning for open country
 uniform float uGrassOn;   // 1 when grass blades are drawn near the camera
+uniform vec3 uShoreTint;  // the damp, rank fringe along ponds and creeks
+uniform float uShore;     // how far the fringe pulls toward it at the waterline
 float aceRoughness;
 float aceWet;
 float aceSubmerged;
@@ -281,6 +283,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	float grassy = 0.0;
 	float tall = 0.0;
 	float fairW = 0.0;
+	float hTex = 0.0;
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) {
 		if ( w[ i ] <= 0.0 ) continue;
 		float wi = w[ i ] / wSum;
@@ -325,6 +328,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		grassy += wi * uSlotTurf[ i ];
 		tall += i == S_OFF || i == S_OFFALT ? wi : i == S_ROUGH ? 0.45 * wi : 0.0;
 		fairW += i == S_FAIRWAY ? wi : 0.0;
+		hTex += det[ i ].b * wi;
 	}
 
 	// Color drift over tens of meters, and patches of lush and dry turf on grass.
@@ -347,6 +351,13 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		float hollow = smoothstep( -0.05, -0.45, relN + 0.25 * relB );
 	#endif
 	#ifdef ACE_LINKS
+	{
+		// Mowing stripes down the fairway, along the line from the tee: the plainest sign of short
+		// grass from far up the hole.
+		float mow = dot( xz - uTee[ 0 ].xy, vec2( - uTee[ 0 ].w, uTee[ 0 ].z ) ) * ( 1.0 / 5.5 );
+		float band = smoothstep( -0.25, 0.25, sin( mow * 3.14159 ) ) - 0.5;
+		alb *= 1.0 + 0.11 * band * fairW;
+	}
 	{
 		// Fescue combed by the wind: streaks along it, and gusts rolling through as broad pale bands
 		// where bent blades show their undersides.
@@ -389,6 +400,17 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		// Soils change across the country: red over the shales, buff where the sandstone weathers.
 		float buff = smoothstep( 0.45, 0.7, texture2D( tGroundNoise, xz * ( 1.0 / 260.0 ) + vec2( 0.11, 0.83 ) ).r );
 		alb *= mix( vec3( 1.0 ), vec3( 1.18, 1.32, 1.42 ), 0.55 * buff * offW );
+	#endif
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+	{
+		// Ponds and burns sit below their banks, so from up the hole the surface itself is hidden.
+		// What shows is the bank: damp and rank, darker than the land around it. Sand there is wet
+		// sand, not turf.
+		float shore = sC.b * inB;
+		vec3 rank = uShoreTint * ( 0.6 + 0.8 * hTex ) * ( 0.8 + 0.4 * nzF.a );
+		vec3 shoreC = mix( rank, alb * vec3( 0.34, 0.35, 0.3 ), w[ S_SAND ] / wSum );
+		alb = mix( alb, shoreC, uShore * shore );
+	}
 	#endif
 
 	// Under canopies: less sky, and a darker, damper floor.

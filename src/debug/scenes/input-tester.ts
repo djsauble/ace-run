@@ -2,10 +2,14 @@
  * Input tester: live devices, every action, the axes, and both swing meters.
  * Plug in a pad and press things. Space, a left click, or A runs the 3-click meter. Pull the
  * right stick back and push it, or left-drag down and flick up, for the analog meter.
+ *
+ * "Pad timing" shows, per pad, how its presses are dated and why: what its timestamp was seen to
+ * do (see src/input/padClock.ts), how often we read it, how often it polls itself, and how long
+ * before we saw it the last press is thought to have happened. Press a few buttons and read it off.
  */
 import type { DebugScene, DeviceId, DeviceState, InputAction, SwingContext, SwingController } from '../../core/types';
 import { DIFFICULTIES } from '../../data/difficulty';
-import { ACTIONS, AXES, actionGlyphs, axisGlyph, createInput, createSwingController, padFamily } from '../../input';
+import { ACTIONS, AXES, actionGlyphs, axisGlyph, createInput, createSwingController, padInfo, type PadInfo } from '../../input';
 import { TUNING } from '../../tuning';
 
 const INK = '#343231';
@@ -123,6 +127,11 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   const legend = el('p', `font-size:14px;color:${DIM};margin-top:8px`);
   legend.textContent = 'Filled with a dot: held. White edge: just pressed. Keys show for the active device.';
   mid.append(legend);
+  const timingHead = heading('Pad timing');
+  timingHead.style.marginTop = '14px';
+  mid.append(timingHead);
+  const timingBox = el('div', 'font-size:13px;line-height:1.4;white-space:pre-wrap;font-variant-numeric:tabular-nums lining-nums');
+  mid.append(timingBox);
   panel.append(mid);
 
   // Right: the meters are drawn on the canvas behind this column.
@@ -143,6 +152,7 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   let frames = 0;
   let clock = 0;
   let lastFamilyKey = '';
+  let timingAt = 0;
 
   const frame = (now: number) => {
     const dt = Math.min(0.1, Math.max(0, (now - lastT) / 1000));
@@ -164,7 +174,7 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
     }
 
     // Glyph text only changes with the active device.
-    const fam = active.kind === 'gamepad' ? padFamily(active.label) : 'xbox';
+    const fam = active.kind === 'gamepad' ? padInfo(input, activeId)?.family ?? 'xbox' : 'xbox';
     const famKey = `${activeId}:${fam}`;
     if (famKey !== lastFamilyKey) {
       lastFamilyKey = famKey;
@@ -188,6 +198,18 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
       r.fill.style.width = `${Math.abs(v) * 50}%`;
       r.num.textContent = v.toFixed(2);
     }
+    // A few times a second: fast enough to follow a press, slow enough to read.
+    if (clock >= timingAt) {
+      timingAt = clock + 0.25;
+      const lines: string[] = [];
+      for (const id of IDS) {
+        const info = id === 'kbm' ? null : padInfo(input, id);
+        if (info) lines.push(...timingLines(info));
+      }
+      const text = lines.length ? lines.join('\n') : 'No pad yet. Press a button on one.';
+      if (timingBox.textContent !== text) timingBox.textContent = text;
+    }
+
     const p = input.device('kbm').pointer!;
     pointerLine.textContent = `Pointer ${p.x.toFixed(0)}, ${p.y.toFixed(0)}  ${p.left ? 'L ' : ''}${p.right ? 'R ' : ''}wheel ${p.wheel}`;
 
@@ -341,6 +363,26 @@ function drawAnalog(g: CanvasRenderingContext2D, r: DOMRect, ctl: SwingControlle
   label(g, `Tempo · ${phaseLabel(s.phase)}`, tx0, ty - 6);
   label(g, 'Lazy', tx0, ty + 42);
   label(g, 'Rushed', tx0 + tw - 48, ty + 42);
+}
+
+const DATING: Record<PadInfo['dating'], string> = {
+  stamp: 'by its stamp (marks changes)',
+  poll: 'between polls (stamp marks polls)',
+  sample: 'between our reads (no usable stamp)',
+};
+
+function ms(v: number): string {
+  return Number.isFinite(v) ? `${v.toFixed(1)} ms` : '\u2013';
+}
+
+/** The pad timing readout for one pad: three short lines, so four pads fit. */
+function timingLines(i: PadInfo): string[] {
+  const p = i.lastPress;
+  return [
+    `${i.id} \u00b7 ${i.label} \u00b7 ${i.standard ? 'standard' : `mapping "${i.mapping}"`}, ${i.buttons} buttons, ${i.axes} axes`,
+    `   Dated ${DATING[i.dating]} \u00b7 read every ${ms(i.readGapMs)} \u00b7 pad polls ${ms(i.pollMs)} \u00b7 lag ${ms(i.lagMs)}`,
+    `   Last press ${p ? `${ms(p.ageMs)} before seen, \u00b1${ms(p.spreadMs)}, button ${p.button}` : 'none yet'}`,
+  ];
 }
 
 function phaseLabel(p: string): string {

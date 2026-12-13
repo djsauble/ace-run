@@ -39,6 +39,8 @@ export interface HumanView extends CharacterView {
   readonly ready: Promise<void>;
   /** What each part returned, by name; parts that failed or were skipped are absent. */
   readonly parts: Partial<Record<PartName, PartResult>>;
+  /** Synchronous build time of the body and of each part, ms (for build budgets). */
+  readonly buildMs: Readonly<Partial<Record<PartName | 'body', number>>>;
   /** Triangles drawn: the body after hiding, eyes, brows, lashes, and every part mesh. */
   triangles(): number;
 }
@@ -134,13 +136,16 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
   // Parts, in a fixed order, from one shared context. A failing part is left out, loudly.
   const ctx = createPartContext(asset, def, build, bones, dq, depthMat);
   const parts: Partial<Record<PartName, PartResult>> = {};
+  const buildMs: Partial<Record<PartName | 'body', number>> = { body: build.ms };
   for (const p of PARTS) {
     if (opts.bare && CLOTHING_PARTS.has(p.name)) continue;
+    const t0 = performance.now();
     try {
       parts[p.name] = p.build(ctx);
     } catch (err) {
       console.error(`human part ${p.name} failed for ${def.id}`, err);
     }
+    buildMs[p.name] = performance.now() - t0;
   }
   const built = Object.values(parts) as PartResult[];
   for (const b of opts.debugParts ?? []) built.push(b(ctx));
@@ -333,8 +338,10 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
     heldMesh.visible = !released;
   };
 
+  // The throw's motion, looked up when the style or shot changes, not every frame (its key is a string).
+  let motion = throwMotion(throwStyle, throwShot);
   const poseThrow = () => {
-    const m = throwMotion(throwStyle, throwShot);
+    const m = motion;
     solveMotion(m, uFor(throwPhase, throwT), scale, solver, spec, solvedR);
     if (throwPhase === 'forward' && lastBackT < 0.97) {
       solveMotion(m, lastBackT, scale, solver, specB, solvedM);
@@ -395,6 +402,7 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
     object,
     ready,
     parts,
+    buildMs,
     triangles() {
       let n = 0;
       object.traverse((o) => {
@@ -411,6 +419,7 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
       const changed = style !== throwStyle || shot !== throwShot;
       throwStyle = style;
       throwShot = shot;
+      if (changed) motion = throwMotion(style, shot);
       if (phase === 'backswing') lastBackT = clamp01(t);
       else if (phase === 'address') lastBackT = 1;
       throwPhase = phase;
@@ -460,7 +469,7 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
       }
     },
     update(dt: number) {
-      for (const r of built) r.update?.(dt);
+      for (let i = 0; i < built.length; i++) built[i].update?.(dt);
       if (mode !== 'clip') return;
       clipTime += dt;
       const m = CLIPS[clip];

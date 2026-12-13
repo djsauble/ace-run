@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createRng } from '../../core/rng';
 import { peakAbs } from '../dsp';
-import { RECIPES, VOICE_CAP } from '../sfx';
+import { createAudioEngine, registeredSounds, registerSound, soundEntry } from '../engine';
+import { RECIPES } from '../sfx';
+import { asContext, audible, FakeContext } from './fakeContext';
 import { registerWildlifeSounds, renderWildlife, WILDLIFE_SOUNDS } from '../wildlife';
 
 const SR = 48000;
@@ -27,17 +29,38 @@ describe('wildlife sounds', () => {
     expect(Array.from(a.slice(0, 2000))).toEqual(Array.from(b.slice(0, 2000)));
   });
 
-  it('register under their own ids, once, beside the built-in set', () => {
+  it('register through the engine, leaving the built-in tables alone', () => {
     const before = Object.keys(RECIPES).length;
     registerWildlifeSounds();
     registerWildlifeSounds();
-    const table = RECIPES as Record<string, unknown>;
-    const caps = VOICE_CAP as Record<string, number>;
     for (const id of WILDLIFE_SOUNDS) {
-      expect(typeof table[id], id).toBe('function');
-      expect(caps[id], id).toBe(2);
+      expect(typeof soundEntry(id)?.recipe, id).toBe('function');
+      expect(soundEntry(id)?.cap, id).toBe(2);
     }
-    expect(Object.keys(RECIPES).length).toBe(before + WILDLIFE_SOUNDS.length);
-    expect(typeof table.chains).toBe('function');
+    expect(registeredSounds()).toEqual(expect.arrayContaining([...WILDLIFE_SOUNDS]));
+    expect(Object.keys(RECIPES).length).toBe(before);
+    expect(() => registerSound('chains', () => {})).toThrow();
+  });
+
+  it('every registered id plays something, and an unknown id plays nothing', () => {
+    registerWildlifeSounds();
+    const ctx = new FakeContext(SR);
+    const engine = createAudioEngine({ context: asContext(ctx), seed: 5, tracks: [] });
+    engine.setVolumes(1, 1, 1, 0);
+    engine.unlock();
+    const ids = registeredSounds();
+    expect(ids.length).toBeGreaterThanOrEqual(WILDLIFE_SOUNDS.length);
+    for (const id of ids) {
+      for (const intensity of [0.05, 1]) {
+        const from = ctx.started.length;
+        engine.play(id, { intensity });
+        const started = ctx.started.slice(from);
+        expect(started.some(audible), `${id} at ${intensity}`).toBe(true);
+      }
+    }
+    const from = ctx.started.length;
+    expect(() => engine.play('noSuchSound')).not.toThrow();
+    expect(() => engine.play('toString')).not.toThrow();
+    expect(ctx.started.length).toBe(from);
   });
 });

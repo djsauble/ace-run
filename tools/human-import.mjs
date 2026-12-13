@@ -80,7 +80,9 @@ function targetSpecs() {
   for (const c of ['min', 'max']) {
     specs[`breast/${c}cup`] = [[t(`breast/female-young-averagemuscle-averageweight-${c}cup-averagefirmness`), 1]];
   }
-  for (const m of ['shoulder-dist', 'hips-circ', 'bust-circ', 'waist-circ', 'upperarm-circ', 'thigh-circ']) {
+  // Arm lengths: MakeHuman's feminine macro gives an arm span near 0.96 of height, short of a real
+  // woman's and of the throw's reach (src/render/human/shape.ts lengthens it).
+  for (const m of ['shoulder-dist', 'hips-circ', 'bust-circ', 'waist-circ', 'upperarm-circ', 'thigh-circ', 'upperarm-length', 'lowerarm-length']) {
     for (const d of ['decr', 'incr']) specs[`measure/${m}-${d}`] = [[t(`measure/measure-${m}-${d}`), 1]];
   }
   for (const d of ['decr', 'incr']) specs[`torso/vshape-${d}`] = [[t(`torso/torso-vshape-${d}`), 1]];

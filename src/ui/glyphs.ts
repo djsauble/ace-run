@@ -93,9 +93,12 @@ export function hintRow(input: InputManager, items: { action: InputAction | Inpu
   return row;
 }
 
-/** Rows for the Controls screen, as in DESIGN §15. */
+/**
+ * Rows for the Controls screen, as in DESIGN §15. Non-breaking spaces keep a pair of arrows
+ * together, so a narrow column never leaves one alone on a line.
+ */
 export const CONTROL_ROWS: { action: string; kbm: string; pad: string }[] = [
-  { action: 'Aim left and right', kbm: 'A and D, or ← and →', pad: 'Left stick' },
+  { action: 'Aim left and right', kbm: 'A and D, or ←\u00a0and\u00a0→', pad: 'Left stick' },
   { action: 'Fine adjust', kbm: 'Hold Shift', pad: 'Hold LT' },
   { action: 'Look around', kbm: 'Right-drag', pad: 'Right stick with LB held' },
   { action: 'Next and previous disc', kbm: 'E and Q, or the wheel', pad: 'RB and LB, tapped' },
@@ -103,14 +106,14 @@ export const CONTROL_ROWS: { action: string; kbm: string; pad: string }[] = [
   { action: 'Shot type', kbm: 'T', pad: 'Y' },
   { action: 'Hyzer more and less', kbm: '] and [', pad: 'D-pad → and ←' },
   { action: 'Launch up and down', kbm: '↑ and ↓', pad: 'D-pad ↑ and ↓' },
-  { action: 'Nose up and down', kbm: '. and ,', pad: 'LT with D-pad ↑ and ↓' },
+  { action: 'Nose up and down', kbm: '. and ,', pad: 'LT with D-pad ↑\u00a0and\u00a0↓' },
   { action: 'Target view, held', kbm: 'V', pad: 'RT' },
   { action: 'Hole map', kbm: 'M', pad: 'View' },
   { action: 'Scorecard, held', kbm: 'Tab', pad: 'Left stick click' },
   { action: 'Caddie reset', kbm: 'C', pad: 'Right stick click' },
   { action: 'Swing, 3-click', kbm: 'Space or left click', pad: 'A' },
   { action: 'Swing, analog', kbm: 'Left-drag down, flick up', pad: 'Right stick down, then up' },
-  { action: 'Next, skip, or fast-forward (held)', kbm: 'Enter, or click Next', pad: 'B' },
+  { action: 'Next or skip; hold to hurry', kbm: 'Enter, or click Next', pad: 'B' },
   { action: 'Retry, in practice', kbm: 'R', pad: 'View, held' },
   { action: 'Pause', kbm: 'Esc', pad: 'Menu' },
   { action: 'Menus', kbm: 'Arrows or WASD, Enter, Esc', pad: 'D-pad or left stick, A, B' },

@@ -114,6 +114,11 @@ export function scorecardScreen(ctx: UiCtx): Screen {
   body.append(panel);
 
   let from: string = 'none';
+  /**
+   * Between holes the card closes only on its button. Back is B, the same button players mash to
+   * hurry the last putt along, and a stray B here would also skip the next hole's flyover.
+   */
+  const betweenHoles = () => ctx.returnTo() === 'holeSummary';
   const leave = () => {
     const back = ctx.returnTo();
     if (back === 'pause' || back === 'holeSummary' || back === 'results') ctx.show(back);
@@ -141,8 +146,10 @@ export function scorecardScreen(ctx: UiCtx): Screen {
       }
       nav.focus(close.item);
     },
-    back: leave,
-    hints: () => [{ action: 'back', label: 'Close' }],
+    back() {
+      if (!betweenHoles()) leave();
+    },
+    hints: () => [{ action: betweenHoles() ? 'confirm' : 'back', label: 'Close' }],
   };
 }
 
@@ -201,8 +208,8 @@ export function holeSummaryScreen(ctx: UiCtx): Screen {
       else nav.ensure();
     },
     back() {
-      ctx.show('none');
-      ctx.emit('dismissed', 'holeSummary');
+      // Only confirm or a click moves on: B is what players mash to hurry the last putt, and it
+      // would run on through this and the next hole's flyover.
     },
     hints: () => [
       { action: ['menuLeft', 'menuRight'], label: 'Move' },

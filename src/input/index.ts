@@ -2,9 +2,11 @@
  * Input: devices, bindings, and swing controllers (DESIGN §7, §15).
  * The swing controllers and helpers are pure and safe to import in Node; createInput needs a window.
  */
-export { createInput } from './devices';
+export { createInput, holdOffPresses, padInfo } from './devices';
+export type { PadInfo, PadPressInfo } from './devices';
+export type { PadDating } from './padClock';
 export { createSwingController, createMeterSwingController } from './swing';
-export type { TimedSwingInput, ScaledSwingState, MeterKey, MeterTimeline, MeterSwingController } from './swing';
+export type { TimedSwingInput, DragSample, StickSample, ScaledSwingState, MeterKey, MeterTimeline, MeterSwingController } from './swing';
 export {
   powerAt, powerCurve, timeToPower, releaseRunS, timingWindowsMs, timingMsFor, threeClickQuality,
   tempoWindowMs, tempoFromMs, tempoMsFor, analogQuality, evalKeys, powerKeys, runKeys, runScale, tempoKeys,

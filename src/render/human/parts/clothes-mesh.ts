@@ -190,6 +190,33 @@ export function clip(s: Surf, f: ArrayLike<number>): Surf {
   return dropDegenerate(out);
 }
 
+/**
+ * Each triangle split into four at its edges' midpoints (shared edges share them), channels and
+ * weights interpolated. For trims shaped by a field finer than the body's triangles.
+ */
+export function subdivide(s: Surf): Surf {
+  const out = emptySurf(s.k);
+  const n = surfCount(s);
+  for (let v = 0; v < n; v++) copyVertex(s, v, out);
+  const mid = new Map<number, number>();
+  const at = (a: number, b: number) => {
+    const key = a < b ? a * n + b : b * n + a;
+    let i = mid.get(key);
+    if (i === undefined) {
+      i = lerpVertex(s, a, b, 0.5, out);
+      mid.set(key, i);
+    }
+    return i;
+  };
+  const I = s.index;
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t], b = I[t + 1], c = I[t + 2];
+    const ab = at(a, b), bc = at(b, c), ca = at(c, a);
+    out.index.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+  }
+  return out;
+}
+
 /** Remove zero-area triangles left where a cut passes through a vertex. */
 function dropDegenerate(s: Surf): Surf {
   const I = s.index, P = s.pos;

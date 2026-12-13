@@ -144,10 +144,20 @@ export function settingsScreen(ctx: UiCtx): Screen {
     slider(nav, 'Ambience volume', () => s().ambienceVolume, (v) => set({ ambienceVolume: v }), pct),
     // Older saves lack it; they read as the default, as the audio engine does.
     slider(nav, 'Music volume', () => s().musicVolume ?? DEFAULT_MUSIC_VOLUME, (v) => set({ musicVolume: v }), pct),
-    toggle('Rumble', 'rumble', 'Your turn, chains, trunks, and perfect swings.'),
+    toggle('Rumble', 'rumble', 'Joining, your turn, chains, trunks, and perfect swings.'),
     toggle('Camera shake', 'cameraShake', 'On hard hits.'),
     toggle('Flight trail', 'showTrail', 'A ribbon behind the disc.'),
     toggle('Fast play', 'fastPlay', 'Skips flyovers and celebrations.'),
+    // Kept apart from Settings: it is a tool for reports, and F3 flips it anywhere.
+    choice(nav, {
+      label: 'Performance',
+      value: () => onOff(ctx.perf.on),
+      adjust: () => {
+        ctx.perf.set(!ctx.perf.on);
+        for (const r of rows) r.refresh();
+      },
+      note: () => 'Frame times and render size. F3 also shows it.',
+    }),
   );
   const list = h('div', 'rows rows--settings');
   for (const r of rows) list.append(r.el);
@@ -161,6 +171,9 @@ export function settingsScreen(ctx: UiCtx): Screen {
     enter() {
       for (const r of rows) r.refresh();
       nav.focusFirst();
+    },
+    refresh() {
+      for (const r of rows) r.refresh();
     },
     back() {
       ctx.show(ctx.returnTo());

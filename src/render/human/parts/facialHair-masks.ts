@@ -67,9 +67,10 @@ export function beardMask(code: number, L: number, d: number, a: number, paint =
   }
   if (code === 4) {
     // Chin strap: along the jaw's edge, up the back of the jaw to the sideburn, and the point of the chin.
+    // Soft on every side: a short strap thins into the cheek's stubble rather than stopping at a line.
     const w = 0.55 + 0.6 * L + grow;
-    const jaw = (1 - sm(w * 0.6, w, Math.abs(d - (9.8 + 0.25 * sm(0, 7, aa))))) * (1 - sm(9.2, 9.8, aa));
-    const ramus = sm(8.7 - grow, 9.2 - grow, aa) * sm(-0.8, 0, d) * (1 - sm(10.2, 10.8, d));
+    const jaw = (1 - sm(w * 0.35, w * 1.25, Math.abs(d - (9.8 + 0.25 * sm(0, 7, aa))))) * (1 - sm(9.2, 9.8, aa));
+    const ramus = sm(7.8 - grow, 9.3 - grow, aa) * sm(-1.2, 0.4, d) * (1 - sm(10.2, 10.8, d));
     const chin = 1 - sm(0.8, 1.1, Math.hypot((d - 9.2) / 1.4, a / (1.8 + 0.8 * L)));
     return Math.max(jaw, ramus, chin) * ear * lips;
   }
@@ -105,8 +106,8 @@ float fhMask(int code, float L, float d, float a, float grow) {
   }
   if (code == 4) {
     float w = 0.55 + 0.6 * L + grow;
-    float jaw = (1.0 - smoothstep(w * 0.6, w, abs(d - (9.8 + 0.25 * smoothstep(0.0, 7.0, aa))))) * (1.0 - smoothstep(9.2, 9.8, aa));
-    float ramus = smoothstep(8.7 - grow, 9.2 - grow, aa) * smoothstep(-0.8, 0.0, d) * (1.0 - smoothstep(10.2, 10.8, d));
+    float jaw = (1.0 - smoothstep(w * 0.35, w * 1.25, abs(d - (9.8 + 0.25 * smoothstep(0.0, 7.0, aa))))) * (1.0 - smoothstep(9.2, 9.8, aa));
+    float ramus = smoothstep(7.8 - grow, 9.3 - grow, aa) * smoothstep(-1.2, 0.4, d) * (1.0 - smoothstep(10.2, 10.8, d));
     float chin = 1.0 - smoothstep(0.8, 1.1, length(vec2((d - 9.2) / 1.4, a / (1.8 + 0.8 * L))));
     return max(max(jaw, ramus), chin) * ear * lips;
   }

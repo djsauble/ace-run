@@ -6,7 +6,7 @@
  *     name=Text, drop (its device dropped), or free (leave the slot open). &lit=pad0 holds pad0's stick
  *     a little (kbm holds Shift), so that slot shows lit. &pads=N plugs in N fake standard pads,
  *     driven through window.__pads.
- *   &friends=1 puts friends on the mock scorecard.
+ *   &friends=1 puts friends on the mock scorecard. &rumble=0 starts with Settings → Rumble off.
  * Exposes window.__ui for flows: { events, current(), setupState(), lobby(), input }.
  */
 import type { DebugScene, DeviceId, GameMode, PlayerStats, RoundConfig, ScreenId, UiEvents } from '../../core/types';
@@ -55,6 +55,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
 
   const { input, real } = debugInput(params.get('shim') === '1');
   const deps = mockDeps(input);
+  if (params.get('rumble') === '0') deps.settings.rumble = false;
   const ui = createUI(root, deps);
   const events: { name: keyof UiEvents; payload: unknown; errors?: string[] }[] = [];
   const names: (keyof UiEvents)[] = ['startRound', 'resume', 'quitToMenu', 'restartRound', 'settingsChanged', 'dismissed'];

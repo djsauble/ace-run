@@ -92,6 +92,8 @@ export function setHairCut(ctx: PartContext, cut: HairCut | null): void {
 const PARS = /* glsl */ `
 uniform vec3 hairScalpColor;
 uniform float hairScalpBuzz, hairScalpLine, hairScalpRows;
+/* How far down the sideburn a point lies: 0 at the temple's hairline, 1 at its tip. */
+float gHairSideburn = 0.0;
 /* Signed height above the hairline in meters, on a head scaled by uHuHeadK; fades off the head. */
 float hairScalpField(vec3 q, float head) {
   vec3 u = (q - uHuEye) / uHuHeadK;
@@ -100,7 +102,9 @@ float hairScalpField(vec3 q, float head) {
   float temple = smoothstep(0.03, 0.06, ax) * (1.0 - back);
   float line = (0.062 + hairScalpLine) * (1.0 - back) - 0.085 * back - 0.02 * temple;
   // Sideburns reach down in front of the ear.
-  line -= 0.03 * smoothstep(0.062, 0.07, ax) * smoothstep(0.035, 0.055, u.z) * huUnder(0.065, 0.085, u.z);
+  float side = 0.03 * smoothstep(0.062, 0.07, ax) * smoothstep(0.035, 0.055, u.z) * huUnder(0.065, 0.085, u.z);
+  gHairSideburn = side > 0.001 ? clamp((line - u.y) / side, 0.0, 1.0) : 0.0;
+  line -= side;
   float f = u.y - line;
   float ear = min(min(ax - 0.064, 0.034 - abs(u.y + 0.021)), 0.026 - abs(u.z - 0.072));
   f = min(f, -ear * 1.5);
@@ -113,9 +117,13 @@ const MAIN = /* glsl */ `
   float g = huNoise(p.rest * 520.0);
   float fine = huNoise(p.rest * 2300.0);
   float hf = hairScalpField(p.rest, p.region.z) + (g - 0.5) * 0.003;
-  float a = smoothstep(-0.003, 0.005, hf);
+  // A sideburn thins toward its tip into single hairs, with a wider, broken edge, as a real one does;
+  // painted dense to its point it read as a dark wedge below a hat.
+  float tip = smoothstep(0.1, 0.95, gHairSideburn);
+  float a = smoothstep(-0.003 - 0.005 * tip, 0.005 + 0.005 * tip, hf + (g - 0.5) * 0.006 * tip);
   // A buzz cut shows scalp between short stubs; under a mesh the scalp is dense and dark.
   float dens = mix(0.97, 0.62 + 0.3 * fine, hairScalpBuzz) * smoothstep(-0.003, 0.004 + 0.004 * hairScalpBuzz, hf);
+  dens *= mix(1.0, 0.12 + 0.6 * smoothstep(0.3, 0.8, fine), tip);
   vec3 c = hairScalpColor * mix(0.55 + 0.35 * g, 0.75 + 0.5 * fine, hairScalpBuzz);
   if (hairScalpRows > 0.5) {
     // Cornrow parts under braids: thin lines of scalp between rows running front to back.
@@ -325,9 +333,10 @@ function shading(ctx: PartContext, a: HairArrays, depth: number, axis: 'u' | 'v'
 
 /**
  * 1 inside the hair, falling toward 0 on the mesh's own edge where it meets the face and the
- * temples: the hairline thins out over a few millimeters instead of ending in a cut.
+ * temples: the hairline thins out over a few millimeters instead of ending in a cut. With
+ * `sideburnFade`, it falls on to -1 at the sideburns' tips, where the strands are gone.
  */
-function hairlineEdge(ctx: PartContext, a: HairArrays): Float32Array {
+function hairlineEdge(ctx: PartContext, a: HairArrays, sideburnFade = 0): Float32Array {
   const n = a.pos.length / 3;
   const edgeCount = new Map<number, number>();
   const idx = a.index;
@@ -366,7 +375,36 @@ function hairlineEdge(ctx: PartContext, a: HairArrays): Float32Array {
     f.toCanonical(qv.set(a.pos[v * 3], a.pos[v * 3 + 1], a.pos[v * 3 + 2]), qv);
     if (d < 0.015 && qv.z < 0.06 && qv.y > -0.06) out[v] = 0;
   }
+  if (sideburnFade > 0) {
+    // Sideburns: hair on the side of the head in front of the ear (the painted scalp's frame: meters
+    // from the eyes over the head's size; the ear sits near z = 0.072), below the temples. Each side
+    // thins from its lowest point up over `sideburnFade`.
+    const m = ctx.marks;
+    const c = new Float32Array(n * 3);
+    const low = [Infinity, Infinity];
+    const inZone = (x: number, y: number, z: number) => Math.abs(x) > 0.055 && z > 0.0 && z < 0.07 && y < 0.03;
+    for (let v = 0; v < n; v++) {
+      const x = (a.pos[v * 3] - m.eye.x) / m.headK, y = (a.pos[v * 3 + 1] - m.eye.y) / m.headK, z = (a.pos[v * 3 + 2] - m.eye.z) / m.headK;
+      c[v * 3] = x; c[v * 3 + 1] = y; c[v * 3 + 2] = z;
+      if (inZone(x, y, z)) low[x > 0 ? 0 : 1] = Math.min(low[x > 0 ? 0 : 1], y);
+    }
+    for (let v = 0; v < n; v++) {
+      const x = c[v * 3], y = c[v * 3 + 1], z = c[v * 3 + 2];
+      const y0 = low[x > 0 ? 0 : 1];
+      if (!Number.isFinite(y0)) continue;
+      // Soft at the zone's sides too, so the fade leaves no seam in the cards.
+      const w = smoothstep01((Math.abs(x) - 0.05) / 0.01) * smoothstep01((0.08 - z) / 0.015) * smoothstep01((z + 0.01) / 0.015);
+      if (w <= 0) continue;
+      // -1 at the tip (no strands left) up to 1 (untouched); 0..1 is the hairline's own thinning.
+      out[v] = Math.min(out[v], 1 - 2 * w * (1 - smoothstep01((y - y0) / sideburnFade)));
+    }
+  }
   return out;
+}
+
+function smoothstep01(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * (3 - 2 * u);
 }
 
 /** Weights by height: the head above the nape, blending to neck and upper back below it. */
@@ -435,6 +473,10 @@ export function buildHairMesh(ctx: PartContext, recipe: HairRecipe, color: strin
   if (recipe.follow) followWeights(ctx, a, (v) => followAt(a.pos[v * 3 + 1]) * recipe.follow!);
   if (recipe.hang) recipe.hang(ctx, a, hang);
   if (recipe.collide) for (let v = 0; v < n; v++) collide[v] = smooth(m.eye.y - 0.02, m.eye.y - 0.08, a.pos[v * 3 + 1]);
+  // Hair resting on the back rests on the shirt: its colliders are measured on the skin, and a
+  // loose top's drape stood through long hair in mid-swing.
+  const top = ctx.app.top.style;
+  const clothAllowance = top === 'hoodie' ? 0.012 : top === 'longSleeve' || top === 'buttonUp' ? 0.007 : 0.004;
   const info = new Float32Array(n * 4);
   // Strands collide by their axis: tubes by their centerline (recipe), cards by themselves.
   const axis = a.axis ?? a.pos;
@@ -442,10 +484,10 @@ export function buildHairMesh(ctx: PartContext, recipe: HairRecipe, color: strin
     info[v * 4] = sh.ao[v];
     info[v * 4 + 1] = hang[v];
     info[v * 4 + 2] = collide[v];
-    info[v * 4 + 3] = a.axis ? Math.hypot(a.pos[v * 3] - axis[v * 3], a.pos[v * 3 + 1] - axis[v * 3 + 1], a.pos[v * 3 + 2] - axis[v * 3 + 2]) : recipe.margin ?? 0.002;
+    info[v * 4 + 3] = a.axis ? Math.hypot(a.pos[v * 3] - axis[v * 3], a.pos[v * 3 + 1] - axis[v * 3 + 1], a.pos[v * 3 + 2] - axis[v * 3 + 2]) : recipe.margin === undefined ? 0.002 : recipe.margin + clothAllowance;
   }
   const geo = skinnedGeometry(ctx, { position: a.pos, normal: sh.normal, uv: a.uv, index: a.index, bones: a.bones, weights: a.weights });
-  geo.setAttribute('aEdge', new THREE.BufferAttribute(hairlineEdge(ctx, a), 1));
+  geo.setAttribute('aEdge', new THREE.BufferAttribute(hairlineEdge(ctx, a, recipe.sideburnFade), 1));
   geo.setAttribute('aStrand', new THREE.BufferAttribute(sh.strand, 3));
   geo.setAttribute('aHair', new THREE.BufferAttribute(info, 4));
   geo.setAttribute('aRoot', new THREE.BufferAttribute(a.root, 3));

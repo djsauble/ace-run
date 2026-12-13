@@ -78,7 +78,7 @@ function input(over: Partial<ReleaseInput> = {}): ReleaseInput {
   return { golfer: bo, disc: tempest, setup: setup(), swing: swing(), lie: lie(), difficulty: ZERO, seed: 1, ...over };
 }
 
-const f = (t: number) => Math.sign(t) * Math.pow(Math.abs(t), 1.6);
+const f = (t: number) => Math.sign(t) * Math.pow(Math.abs(t), T.timingExponent);
 
 /* ───────────────────────────── Speed ───────────────────────────── */
 
@@ -328,15 +328,15 @@ describe('errors', () => {
     for (const timing of [-1.2, -0.4, 0.3, 1]) {
       const e = err({ swing: swing({ timing, quality: 'poor' }), difficulty: AIMED });
       // RHBH: −spinSign = +1. Bo's accuracy and control are 75: scale 1.
-      expect(e.headingDeg).toBeCloseTo(7 * f(timing), 10);
-      expect(e.hyzerDeg).toBeCloseTo(3.5 * f(timing), 10);
+      expect(e.headingDeg).toBeCloseTo(T.headingTimingDeg * f(timing), 10);
+      expect(e.hyzerDeg).toBeCloseTo(T.hyzerTimingDeg * f(timing), 10);
       expect(e.launchDeg).toBeCloseTo(0, 12);
       expect(e.noseDeg).toBeCloseTo(0, 12);
     }
     const p = err({ swing: swing({ path: 0.5, quality: 'ok' }), difficulty: AIMED });
-    expect(p.headingDeg).toBeCloseTo(3.5, 10);
+    expect(p.headingDeg).toBeCloseTo(T.headingPathDeg * 0.5, 10);
     const tempo = err({ swing: swing({ mechanic: 'analog', tempo: 0.5, quality: 'ok' }), difficulty: AIMED });
-    expect(tempo.noseDeg).toBeCloseTo(1, 10);
+    expect(tempo.noseDeg).toBeCloseTo(T.noseTempoDeg * 0.5, 10);
   });
 
   it('heading scales with accuracy; hyzer, launch, nose, and speed with control', () => {
@@ -371,18 +371,19 @@ describe('errors', () => {
       sums.speed += e.speed ** 2;
     }
     const sd = (v: number) => Math.sqrt(v / n);
-    expect(sd(sums.heading)).toBeCloseTo(1.3, 1);
-    expect(sd(sums.hyzer)).toBeCloseTo(2.0, 1);
-    expect(sd(sums.launch)).toBeCloseTo(0.8, 1);
-    expect(sd(sums.nose)).toBeCloseTo(0.8, 1);
-    expect(sd(sums.speed)).toBeCloseTo(0.012, 3);
+    // The table's sizes are tuning (TUNING.throw); the balance pass owns them.
+    expect(sd(sums.heading)).toBeCloseTo(T.headingNoiseDeg, 1);
+    expect(sd(sums.hyzer)).toBeCloseTo(T.hyzerNoiseDeg, 1);
+    expect(sd(sums.launch)).toBeCloseTo(T.launchNoiseDeg, 1);
+    expect(sd(sums.nose)).toBeCloseTo(T.noseNoiseDeg, 1);
+    expect(sd(sums.speed)).toBeCloseTo(T.speedNoise, 3);
   });
 
   it('putts use the putting attribute and their own table', () => {
     const putt = (putting: number, over: Partial<ReleaseInput>) =>
       err({ golfer: golfer({ putting }), disc: anchor, setup: setup({ shot: 'putt', discId: 'anchor' }), ...over });
     const timed = putt(75, { swing: swing({ timing: 0.8, quality: 'poor' }), difficulty: AIMED });
-    expect(timed.headingDeg).toBeCloseTo(2.6 * f(0.8), 10);
+    expect(timed.headingDeg).toBeCloseTo(P.headingTimingDeg * f(0.8), 10);
     expect(timed.hyzerDeg).toBeCloseTo(0, 12);
     expect(timed.noseDeg).toBeCloseTo(0, 12);
     const good = putt(95, { swing: swing({ timing: 0.8, quality: 'poor' }), difficulty: AIMED });
@@ -396,11 +397,11 @@ describe('errors', () => {
       const e = putt(75, { difficulty: NOISE, seed: s });
       h += e.headingDeg ** 2; hy += e.hyzerDeg ** 2; l += e.launchDeg ** 2; no += e.noseDeg ** 2; sp += e.speed ** 2;
     }
-    expect(Math.sqrt(h / n)).toBeCloseTo(0.75, 1);
-    expect(Math.sqrt(hy / n)).toBeCloseTo(1.5, 1);
-    expect(Math.sqrt(l / n)).toBeCloseTo(0.6, 1);
-    expect(Math.sqrt(no / n)).toBeCloseTo(0.5, 1);
-    expect(Math.sqrt(sp / n)).toBeCloseTo(0.02, 2);
+    expect(Math.sqrt(h / n)).toBeCloseTo(P.headingNoiseDeg, 1);
+    expect(Math.sqrt(hy / n)).toBeCloseTo(P.hyzerNoiseDeg, 1);
+    expect(Math.sqrt(l / n)).toBeCloseTo(P.launchNoiseDeg, 1);
+    expect(Math.sqrt(no / n)).toBeCloseTo(P.noseNoiseDeg, 1);
+    expect(Math.sqrt(sp / n)).toBeCloseTo(P.speedNoise, 2);
   });
 
   it('difficulty scales aimed errors by errorScale and spread by noiseScale', () => {
@@ -411,10 +412,11 @@ describe('errors', () => {
     // Heading = E·7f(t) + N·1.3g: check each part separately.
     const aimed = (d: DifficultyDef) => err({ swing: t, difficulty: { ...d, noiseScale: 0 } }).headingDeg;
     const spread = (d: DifficultyDef) => err({ difficulty: { ...d, errorScale: 0 }, seed: 4 }).launchDeg;
-    expect(aimed(DIFFICULTIES.tour) / aimed(DIFFICULTIES.amateur)).toBeCloseTo(1.6, 10);
-    expect(aimed(DIFFICULTIES.rookie) / aimed(DIFFICULTIES.amateur)).toBeCloseTo(0.55, 10);
-    expect(spread(DIFFICULTIES.tour) / spread(DIFFICULTIES.amateur)).toBeCloseTo(1.3, 10);
-    expect(spread(DIFFICULTIES.rookie) / spread(DIFFICULTIES.amateur)).toBeCloseTo(0.6, 10);
+    const { rookie: R, amateur: A, tour: X } = DIFFICULTIES;
+    expect(aimed(X) / aimed(A)).toBeCloseTo(X.errorScale / A.errorScale, 10);
+    expect(aimed(R) / aimed(A)).toBeCloseTo(R.errorScale / A.errorScale, 10);
+    expect(spread(X) / spread(A)).toBeCloseTo(X.noiseScale / A.noiseScale, 10);
+    expect(spread(R) / spread(A)).toBeCloseTo(R.noiseScale / A.noiseScale, 10);
     expect(Math.abs(tour.headingDeg)).toBeGreaterThan(Math.abs(base.headingDeg));
     expect(Math.abs(rookie.headingDeg)).toBeLessThan(Math.abs(base.headingDeg));
   });
@@ -429,13 +431,14 @@ describe('errors', () => {
     expect(rough.speed / clean.speed).toBeCloseTo(1.35, 10);
   });
 
-  it('forehands multiply errors by 1.6 − 0.6 × forehand / 100', () => {
+  it('forehands multiply errors by forehandErrBase − forehandErrSpan × forehand / 100', () => {
     const t = swing({ timing: 0.6, quality: 'poor' });
     const bh = err({ swing: t, difficulty: AIMED });
     const fh = err({ golfer: golfer({ forehand: 50 }), setup: setup({ style: 'forehand' }), swing: t, difficulty: AIMED });
     // Forehand spin +1 flips the heading sign.
-    expect(fh.headingDeg / bh.headingDeg).toBeCloseTo(-(1.6 - 0.3), 10);
-    expect(fh.hyzerDeg / bh.hyzerDeg).toBeCloseTo(1.3, 10);
+    const k = T.forehandErrBase - T.forehandErrSpan * 0.5;
+    expect(fh.headingDeg / bh.headingDeg).toBeCloseTo(-k, 10);
+    expect(fh.hyzerDeg / bh.hyzerDeg).toBeCloseTo(k, 10);
   });
 
   it('wobble grows with timing and tempo, and is off for a perfect swing', () => {

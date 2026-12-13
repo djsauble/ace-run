@@ -275,6 +275,8 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     uWindG: { value: new Vector4(1, 0, 0.3, 0) },
     uFogScale: { value: look.fogScale },
     uGrassOn: { value: 1 },
+    uShoreTint: { value: new Vector3(...look.shore.tint) },
+    uShore: { value: look.shore.amount },
   };
   if (uniforms.uSlotLayer.value.length !== SLOT_COUNT) throw new Error('slot table mismatch');
 

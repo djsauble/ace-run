@@ -16,7 +16,7 @@ export const MODE_LABEL: Record<GameMode, string> = {
 
 export const MODE_BLURB: Record<GameMode, string> = {
   stroke: 'Every throw counts. Low total wins.',
-  match: 'Win holes, not strokes. Two or more players.',
+  match: 'Win holes, not strokes. Two players.',
   skins: 'One skin a hole. Ties carry over.',
   practice: 'One player. Retry any throw.',
 };

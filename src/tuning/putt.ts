@@ -49,7 +49,8 @@ export const puttTuning: PuttTuning = {
   spinRatio: 0.42,
   // Balance pass: a little less from the press and a little more from the golfer, so a shaky
   // first-timer is not punished twice while casual putting stays in its 65-80% band in circle 1.
-  headingTimingDeg: 1.8,
+  // Pass 2 takes a little more off the press, so a first-timer's late release misses by less.
+  headingTimingDeg: 1.4,
   headingNoiseDeg: 1.4,
   hyzerNoiseDeg: 1.5,
   launchNoiseDeg: 0.6,
@@ -61,8 +62,10 @@ export const puttTuning: PuttTuning = {
   // A casual 45 ms power-press miss on the slower putt meter (1.25 s / 1.6 s of 0.045), as the bots press it.
   chancePowerSd: 0.035,
   aimHeightM: 1.12,
-  loftBaseDeg: 9,
-  loftPerM: 0.25,
+  // Balance pass 2: flatter putts. A lofted putt drops so far that a small power miss lands in
+  // the cage or over the band: circle 2 fell under 18%, and a firm 3 m putt sailed the chains.
+  loftBaseDeg: 8,
+  loftPerM: 0.15,
   loftPerHeadwind: 1.2,
   loftMinDeg: 3,
   loftMaxDeg: 35,

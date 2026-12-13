@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createRng } from '../../core/rng';
 import { analyzeSound, loopSeamRatio } from '../analysis';
-import { addGlide, grainCurve, makeNoise, normalize, renderModes } from '../dsp';
+import { addGlide, grainCurve, makeNoise, NoiseFill, normalize, renderModes, ShotCache } from '../dsp';
+import { SHOTS } from '../sfx';
+import { asContext, FakeContext } from './fakeContext';
 import { defaultSettings } from '../../core/storage';
 import { createAudio, createAudioEngine, DEFAULT_MUSIC_VOLUME, musicLevel, PAUSED_MUSIC } from '../index';
 
@@ -43,6 +45,36 @@ describe('dsp', () => {
       expect(Math.sqrt(ss / n.length)).toBeLessThan(0.3);
       expect(loopSeamRatio(n)).toBeLessThan(1);
     }
+  });
+
+  it('fills noise in slices exactly as in one go', () => {
+    for (const color of ['white', 'pink', 'brown'] as const) {
+      const whole = makeNoise(color, 20000, createRng(8));
+      const sliced = new Float32Array(20000);
+      const fill = new NoiseFill(color, sliced, createRng(8));
+      let steps = 0;
+      while (!fill.step(777)) steps++;
+      expect(steps).toBeGreaterThan(40);
+      expect(Array.from(sliced)).toEqual(Array.from(whole));
+    }
+  });
+
+  it('renders every one-shot ahead, each variant non-silent and finite', () => {
+    const cache = new ShotCache(asContext(new FakeContext(SR)), createRng(4), SHOTS);
+    let steps = 0;
+    while (!cache.step()) steps++;
+    expect(cache.done).toBe(true);
+    for (const [id, def] of Object.entries(SHOTS)) {
+      const list = cache.get(id);
+      expect(list.length, id).toBe(def.variants);
+      for (const b of list) {
+        const m = analyzeSound([b.getChannelData(0)], SR);
+        expect(m.nonFinite, id).toBe(0);
+        expect(m.peak, id).toBeGreaterThan(0.05);
+        expect(m.peak, id).toBeLessThanOrEqual(1.0001);
+      }
+    }
+    expect(steps + 1).toBe(Object.values(SHOTS).reduce((n, d) => n + d.variants, 0));
   });
 
   it('grain curves end at rest', () => {
