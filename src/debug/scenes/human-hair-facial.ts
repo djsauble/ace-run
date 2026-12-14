@@ -3,7 +3,8 @@
  * three-quarter (`&views=`). `?golfer=tomas` (default) any golfer as the head; `&color=dark|blond|
  * red|gray|#hex`; `&styles=beard,goatee`; `&lengths=0.1,0.9` the rows' facialHair.length;
  * `&hair=short` the scalp hair; `&ruler=1` paints a face-UV ruler (1 cm steps) for tuning masks;
- * `&dist=` camera distance, `&ty=` meters to lower the camera's aim; `&bare=1` no clothes (debug).
+ * `&dist=` camera distance, `&ty=` meters to lower the camera's aim; `&bare=1` no clothes (debug);
+ * `&hide=facialHair` hides meshes by name (the beard shells, to see the paint alone).
  */
 import * as THREE from 'three';
 import type { DebugScene, FacialHair, GolferDef } from '../../core/types';
@@ -77,6 +78,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     studio.scene.add(v.object);
     return v;
   });
+  // &hide=facialHair hides meshes by name once built, to tell the shells from the painted growth.
+  const hide = new Set((params.get('hide') ?? '').split(',').filter(Boolean));
+  if (hide.size) await Promise.all(views.map((v) => v.ready)).then(() => views.forEach((v) => v.object.traverse((o) => { if (hide.has(o.name)) o.visible = false; })));
   const W = r.domElement.width, Hpx = r.domElement.height;
   const rows = lengths.length * angles.length;
   const cw = Math.floor(W / styles.length), ch = Math.floor(Hpx / rows);

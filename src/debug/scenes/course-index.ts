@@ -2,7 +2,7 @@
  * Index of every course and hole with links to the course scenes. Also holds small helpers the
  * other course-* scenes share.
  */
-import { stressCourse } from '../../course';
+import { STRESS_THEMES, stressCourse } from '../../course';
 import type { CourseDef, DebugScene } from '../../core/types';
 import { COURSES } from '../../courses';
 
@@ -11,8 +11,11 @@ export const INK = '#343231';
 export const PAPER = '#FAF9F6';
 export const LIME = '#32CD32';
 
+// Made once: worlds are cached per course object.
+const STRESS = STRESS_THEMES.map((t) => stressCourse(t));
+
 export function allCourses(): CourseDef[] {
-  return [...COURSES, stressCourse('forest'), stressCourse('links'), stressCourse('desert')];
+  return [...COURSES, ...STRESS];
 }
 
 export function findCourse(id: string | null): CourseDef {
