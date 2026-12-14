@@ -15,9 +15,10 @@ import { castFor, spawnWildlife } from '../spawn';
 const WIND: WindState = { heading: 1.2, speed: 5, gust: 0.3 };
 const H = 1 / 60;
 
-/** A hole of each theme, a pond, and a sea hole with a creek. */
+/** A hole of each theme, a pond, a sea hole with a creek, a park pond, brick ruins, and dry-stone walls on the moor. */
 const HOLES: [string, number][] = [
   ['cedar-hollow', 2], ['cedar-hollow', 16], ['saltgrass-links', 4], ['saltgrass-links', 18], ['copper-mesa', 7], ['copper-mesa', 17],
+  ['foundry-park', 8], ['foundry-park', 10], ['stag-moor', 1], ['stag-moor', 13],
 ];
 
 const worlds = new Map<string, HoleWorld>();
@@ -41,7 +42,7 @@ const isWaterBird = (a: Animal) => a.kind.id === 'drake' || a.kind.id === 'hen' 
 const flying = (a: Animal) => a.air;
 
 describe('placement', () => {
-  it('is the same every time for a hole and seed, and differs with the seed', { timeout: 60_000 }, () => {
+  it('is the same every time for a hole and seed, and differs with the seed', { timeout: 120_000 }, () => {
     for (const [c, h] of HOLES) {
       const a = make(c, h).animals.map((x) => [x.kind.id, x.x, x.y, x.z, x.mode]);
       const b = make(c, h).animals.map((x) => [x.kind.id, x.x, x.y, x.z, x.mode]);
@@ -51,7 +52,7 @@ describe('placement', () => {
     }
   });
 
-  it('puts nothing in water (bar water birds), in a trunk, on a tee, on the green, or on the fairway in front of the tee', { timeout: 60_000 }, () => {
+  it('puts nothing in water (bar water birds), in a trunk, on a tee, on the green, or on the fairway in front of the tee', { timeout: 120_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
       const w = sim.world;
@@ -61,10 +62,11 @@ describe('placement', () => {
         expect(Number.isFinite(a.x + a.y + a.z), where).toBe(true);
         if (flying(a)) continue;
         if (a.perch) {
-          // On a perch: feet at the top of a snag or conifer, or on the outside of a crown.
+          // On a perch: feet at the top of a snag, a conifer, a wall, or a standing stone, or on the outside of a crown.
           const t = a.perch.tree;
-          if (a.perch.kind === 'top') expect(a.y, `${where} sunk into a treetop`).toBeGreaterThanOrEqual(t.y + t.height);
-          else expect(Math.hypot(a.x - t.x, a.z - t.z), `${where} inside a crown`).toBeGreaterThan(t.canopyRadius * 0.5);
+          if (a.perch.kind === 'wall') expect(a.y, `${where} sunk into a wall`).toBeGreaterThanOrEqual(a.perch.y);
+          else if (a.perch.kind === 'top') expect(a.y, `${where} sunk into a treetop`).toBeGreaterThanOrEqual(t!.y + t!.height);
+          else expect(Math.hypot(a.x - t!.x, a.z - t!.z), `${where} inside a crown`).toBeGreaterThan(t!.canopyRadius * 0.5);
           continue;
         }
         const wet = w.waterLevelAt(a.x, a.z) > w.heightAt(a.x, a.z) + 0.05;
@@ -173,23 +175,34 @@ describe('batches', () => {
 });
 
 describe('quality tiers', () => {
-  it('scale the counts and drop the many-small kinds on Low', { timeout: 60_000 }, () => {
-    for (const theme of ['forest', 'links', 'desert'] as const) {
+  it('scale the counts and drop the many-small kinds on Low', { timeout: 240_000 }, () => {
+    for (const theme of ['forest', 'links', 'desert', 'urban', 'highlands'] as const) {
       const sum = (q: GraphicsQuality) => Object.values(castFor(theme, q)).reduce((x, y) => x + y, 0);
-      expect(sum('low')).toBeLessThan(sum('medium'));
-      expect(sum('medium')).toBeLessThan(sum('high'));
-      expect(sum('high')).toBeLessThanOrEqual(sum('ultra'));
+      expect(sum('low'), theme).toBeLessThan(sum('medium'));
+      expect(sum('medium'), theme).toBeLessThan(sum('high'));
+      expect(sum('high'), theme).toBeLessThanOrEqual(sum('ultra'));
+      if (theme === 'urban' || theme === 'highlands') expect(sum('high'), theme).toBeLessThan(sum('ultra'));
       const low = castFor(theme, 'low');
-      for (const costly of ['junco', 'sanderling', 'lizard', 'pelFish']) expect(low[costly] ?? 0).toBe(0);
-      // Deer: one at most on Low, a pair on Medium, two or three above; none on the links.
-      const deer = theme === 'forest' ? 'deer' : theme === 'desert' ? 'muledeer' : null;
+      for (const costly of ['junco', 'sparrow', 'sanderling', 'lizard', 'pelFish']) expect(low[costly] ?? 0).toBe(0);
+      // Deer: one at most on Low, a pair on Medium, two or three above; none on the links or in the park.
+      const deer = ({ forest: 'deer', desert: 'muledeer', highlands: 'reddeer', links: null, urban: null } as const)[theme];
       if (deer) expect((['low', 'medium', 'high', 'ultra'] as const).map((q) => castFor(theme, q)[deer])).toEqual([1, 2, 3, 3]);
-      else expect(castFor(theme, 'ultra').deer ?? castFor(theme, 'ultra').muledeer ?? 0).toBe(0);
+      else for (const d of ['deer', 'muledeer', 'reddeer']) expect(castFor(theme, 'ultra')[d] ?? 0, `${theme} ${d}`).toBe(0);
     }
+    // The park has more squirrels than the woods, rising by tier.
+    expect((['low', 'medium', 'high', 'ultra'] as const).map((q) => castFor('urban', q).squirrel)).toEqual([3, 4, 5, 6]);
     for (const [c, h] of HOLES) {
       const n = (q: GraphicsQuality) => make(c, h, q).animals.length;
       expect(n('low'), `${c} ${h}`).toBeLessThan(n('high'));
       expect(n('ultra'), `${c} ${h}`).toBeLessThanOrEqual(36);
+    }
+    // Every hole of the two new courses, every tier: never more than 36.
+    for (const c of ['foundry-park', 'stag-moor']) {
+      for (const hole of courseById(c).holes) {
+        const n = (['low', 'medium', 'high', 'ultra'] as const).map((q) => make(c, hole.number, q).animals.length);
+        expect(n[0], `${c} ${hole.number} low < high`).toBeLessThan(n[2]);
+        expect(Math.max(...n), `${c} ${hole.number}`).toBeLessThanOrEqual(36);
+      }
     }
   });
 });
@@ -235,7 +248,7 @@ function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, spe
 }
 
 describe('reactions', () => {
-  it('every animal near a passing disc leaves its spot, and none is ever within half a meter of it', { timeout: 120_000 }, () => {
+  it('every animal near a passing disc leaves its spot, and none is ever within half a meter of it', { timeout: 240_000 }, () => {
     let tried = 0;
     for (const [c, h] of HOLES) {
       const base = make(c, h, 'ultra');
@@ -260,7 +273,7 @@ describe('reactions', () => {
   });
 
   for (const pace of [4, 8]) {
-    it(`none is ever within half a meter of a disc played back at ${pace}x, nor shoved far in one frame`, { timeout: 120_000 }, () => {
+    it(`none is ever within half a meter of a disc played back at ${pace}x, nor shoved far in one frame`, { timeout: 240_000 }, () => {
       let tried = 0;
       for (const [c, h] of HOLES) {
         const base = make(c, h, 'ultra');
@@ -293,7 +306,7 @@ describe('reactions', () => {
     expect(target.alarm).toBeLessThan(0.3);
   });
 
-  it('they calm down and settle again afterwards', { timeout: 120_000 }, () => {
+  it('they calm down and settle again afterwards', { timeout: 240_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'high');
       for (let k = 0; k < 60; k++) sim.update(H, WIND);
@@ -310,7 +323,7 @@ describe('reactions', () => {
     }
   });
 
-  it('keeps clear of the golfer and the aim line', { timeout: 120_000 }, () => {
+  it('keeps clear of the golfer and the aim line', { timeout: 240_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
       const w = sim.world;
@@ -332,7 +345,7 @@ describe('reactions', () => {
 });
 
 describe('the line of play', () => {
-  it('stays clear down the fairway from the golfer, not only toward the basket', { timeout: 120_000 }, () => {
+  it('stays clear down the fairway from the golfer, not only toward the basket', { timeout: 240_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
       const w = sim.world;
@@ -404,7 +417,7 @@ describe('cost', () => {
     }
   });
 
-  it('poses stay finite in every mode', { timeout: 120_000 }, () => {
+  it('poses stay finite in every mode', { timeout: 240_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
       // A golfer walking down the hole and a disc now and then put the deer through every mode.

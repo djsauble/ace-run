@@ -13,8 +13,8 @@
  * cols, zoom. mode=1 prints the mode in each label. Results in window.__PROPS__.frames.
  */
 import { BoxGeometry, CylinderGeometry, Mesh, MeshStandardMaterial } from 'three';
-import type { DebugScene } from '../../core/types';
-import { buildHoleWorld } from '../../course';
+import type { DebugScene, ThemeId } from '../../core/types';
+import { buildHoleWorld, STRESS_THEMES, stressCourse } from '../../course';
 import { courseById } from '../../courses';
 import { setupPropsScene } from '../../render/props/debugKit';
 import { POSE } from '../../render/wildlife/animal';
@@ -44,7 +44,9 @@ const scene: DebugScene = async (ctx) => {
   const p = ctx.params;
   const courseId = p.get('course') ?? 'cedar-hollow';
   const kindId = p.get('kind') ?? 'squirrel';
-  const course = courseById(courseId);
+  // A stress hole too: stress, or stress-<theme>.
+  const st = courseId === 'stress' ? 'forest' : courseId.startsWith('stress-') ? courseId.slice(7) : null;
+  const course = st && (STRESS_THEMES as string[]).includes(st) ? stressCourse(st as ThemeId) : courseById(courseId);
   const world = buildHoleWorld(course, Number(p.get('hole') ?? 2));
   const sim = new WildlifeSim(world, { quality: 'ultra', seed: Number(p.get('seed') ?? 0) });
   spawnWildlife(sim);

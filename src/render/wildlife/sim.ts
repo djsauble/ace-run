@@ -10,13 +10,14 @@
  * the game tells (setPace).
  */
 import { createRng, hashSeed, type Rng } from '../../core/rng';
-import type { GraphicsQuality, HoleWorld, TreeInstance, Vec3, WindState } from '../../core/types';
+import type { GraphicsQuality, HoleWorld, TreeInstance, Vec3, WallBox, WindState } from '../../core/types';
+import { wallBoxDistance } from '../../course/walls';
 import {
   clamp, ease, len2, POSE, R_LOOK, R_MILD, R_NONE, R_STRONG, turnToward, wrap, B_FLAP, B_FOLD, B_TIP, B_TUCK, B_LEGP, B_TAIL, B_STEPA,
   type Animal, type Group,
 } from './animal';
-import { F_DRY, F_NEAR, F_OPEN, F_SEA, F_WATER, Habitat, type Perch } from './habitat';
-import type { KindDef } from './kinds';
+import { F_DRY, F_NEAR, F_OPEN, F_SEA, F_WATER, Habitat, KEEP_DEER, KEEP_FOOT, KEEP_SPARE, span, THEME_LIFE, WALL_PAD, wallSpan, type Perch } from './habitat';
+import { reach, type KindDef } from './kinds';
 
 /** How far ahead the disc's path is projected (s). */
 const LOOKAHEAD = 1.6;
@@ -33,6 +34,21 @@ const SUBSTEPS = 4;
 /** A velocity taken at once (a kick) counts as this settled (s), and the bend is read from this on. */
 const SETTLE_T = 0.05;
 const BEND_T = 0.115;
+/** runClear's sweep: how many ways, how far out (m) in steps of (m), and what a way turned right round costs (m). */
+const RUN_DIRS = 32;
+const RUN_FAR = 30;
+const RUN_STEP = 0.5;
+const RUN_TURN = 6;
+/** Past the keep-out a runClear spot lies (m): a run ends within a stride of its mark. */
+const RUN_SPARE = 1;
+
+/** The underside of a wall box: none for one standing on the ground, as it is solid on down into a slope. */
+function wallFloor(b: WallBox): number {
+  return b.bottom > 0 ? b.y + b.bottom : -Infinity;
+}
+
+/** How an animal gets to a spot: walking, running from trouble, or flying over walls (or placed there). */
+export type Way = 'walk' | 'run' | 'air';
 
 export interface WildlifeSound {
   id: string;
@@ -60,6 +76,8 @@ export class WildlifeSim {
   readonly brains: Brain[] = [];
   readonly quality: GraphicsQuality;
   readonly rng: Rng;
+  /** The share of its wild distance from a golfer an animal here keeps (THEME_LIFE). */
+  readonly tame: number;
   time = 0;
   windX = 0;
   windZ = 0;
@@ -141,7 +159,23 @@ export class WildlifeSim {
   /** The same for the wary kinds (deer) alone. */
   nudgeMaxWary = 0;
 
+  /** How often the wall rule cut a move short, and stepped an animal out of a wall (for tests and debug). */
+  wallCuts = 0;
+  wallOuts = 0;
+
   private readonly queue: WildlifeSound[] = [];
+  private readonly airWalls: WallBox[] = [];
+  private readonly moveWalls: WallBox[] = [];
+  /** Where each animal was before this step's brains ran (x, y, z), for the wall rule; NaN where no move is checked. */
+  private from: Float64Array = new Float64Array(0);
+  /** The way out of the wall a move last stopped at (see slide). */
+  private wnx = 0;
+  private wnz = 0;
+  /** The way out from a wall that pickOutWay last found. */
+  outX = 0;
+  outZ = 0;
+  /** The wall firstHit last found. */
+  private hitBox: WallBox | null = null;
   private qHead = 0;
   private qLen = 0;
   private lastSoundT = -99;
@@ -151,12 +185,14 @@ export class WildlifeSim {
     this.quality = opts.quality;
     this.rng = createRng(hashSeed('wildlife', world.courseId, world.number, opts.seed ?? 0));
     this.habitat = new Habitat(world);
+    this.tame = THEME_LIFE[world.theme].tame;
     for (let i = 0; i < 16; i++) this.queue.push({ id: '', x: 0, y: 0, z: 0, intensity: 0 });
   }
 
   /** Called once by spawn after every animal is added. */
   allocate(): void {
     this.poses = new Float32Array(this.animals.length * POSE);
+    this.from = new Float64Array(this.animals.length * 3);
   }
 
   setDisc(p: Vec3 | null): void {
@@ -295,7 +331,10 @@ export class WildlifeSim {
       }
       this.time += step;
       this.frame++;
+      const walled = this.habitat.walled;
+      if (walled) this.markFrom();
       for (let i = 0; i < list.length; i++) this.brains[i](this, list[i], step);
+      if (walled) this.guardWalls();
       if (this.discOn) this.keepClear(step);
       for (let i = 0; i < this.groups.length; i++) {
         const g = this.groups[i];
@@ -435,6 +474,8 @@ export class WildlifeSim {
       if (need <= 0) continue;
       a.x += (rx / h) * need;
       a.z += (rz / h) * need;
+      // The disc first, as in the open; the one thing a wall still asks is not to be stood in.
+      if (this.habitat.walled && this.onFoot(a)) this.stepOut(a, a.rch);
       this.nudges++;
       this.nudged += need;
       a.nudge += need;
@@ -518,6 +559,7 @@ export class WildlifeSim {
     if (push <= 0) return;
     a.x += px * push;
     a.z += pz * push;
+    if (this.habitat.walled && this.onFoot(a)) this.stepOut(a, a.rch);
     this.nudges++;
     this.nudged += push;
     a.nudge += push;
@@ -633,12 +675,16 @@ export class WildlifeSim {
     return danger ? R_STRONG + 1 : level;
   }
 
-  /** True inside the golfer's space or in front of them on the aim line. Sets the escape direction. */
+  /**
+   * True inside the golfer's space (`clear` m, less where animals are tame) or in front of them on
+   * the aim line, which is kept clear everywhere.
+   */
   golferZone(x: number, z: number, clear: number): boolean {
     if (!this.golferOn) return false;
     const dx = x - this.gx;
     const dz = z - this.gz;
-    if (dx * dx + dz * dz < clear * clear) return true;
+    const c = clear * this.tame;
+    if (dx * dx + dz * dz < c * c) return true;
     return this.inWedge(dx, dz, this.gdx, this.gdz) || this.inWedge(dx, dz, this.gfx, this.gfz);
   }
 
@@ -672,15 +718,60 @@ export class WildlifeSim {
 
   /* ───────────────────────────── Places ───────────────────────────── */
 
-  /** Ground an animal may go to: the flags it needs, clear of trunks, rocks, golfer, and a resting disc. */
+  /** How near a wall (m) an animal of kind k lives: nowhere it stands or walks to is nearer. */
+  keep(k: KindDef): number {
+    return k.wary ? KEEP_DEER : KEEP_FOOT;
+  }
+
+  /** On its feet inside its keep-out of a wall: somewhere it may run through, not stay. */
+  inKeep(a: Animal): boolean {
+    return this.habitat.walled && this.onFoot(a) && !this.habitat.clearOfWalls(a.x, a.z, this.keep(a.kind));
+  }
+
+  /** Ground an animal may go to: the flags it needs, off paving, clear of trunks, rocks, walls, golfer, and a resting disc. */
   groundOk(x: number, z: number, need: number, k: KindDef, pad: number): boolean {
-    const f = this.habitat.at(x, z);
+    const h = this.habitat;
+    const f = h.at(x, z);
     if ((f & (F_DRY | F_OPEN | F_NEAR)) !== (F_DRY | F_OPEN | F_NEAR)) return false;
     if (need && !(f & need)) return false;
+    // Its keep-out of a wall, with room to spare for where it settles (a landing ends near the
+    // spot, not on it), and room for its whole body whichever way it turns.
+    if (h.walled && !h.clearOfWalls(x, z, Math.max(this.keep(k) + KEEP_SPARE, pad + WALL_PAD + reach(k.spec) * (k.size ?? 1)))) return false;
+    if (h.paved && h.onPaving(x, z)) return false;
     if (this.golferZone(x, z, k.golferClear)) return false;
     if (this.restOn && (x - this.restX) ** 2 + (z - this.restZ) ** 2 < 2.5 * 2.5) return false;
     if (this.wet(x, z)) return false;
     return this.habitat.clearOfObstacles(x, z, pad);
+  }
+
+  /**
+   * A step on foot from (a.x, a.z) to (x1, z1) that keeps off paving and out of its keep-out of a
+   * wall, or at least gets no further into it. On a run only the room its body needs counts.
+   * Always true on a hole with neither.
+   */
+  stepOk(a: Animal, x1: number, z1: number, run: boolean): boolean {
+    const h = this.habitat;
+    if (h.paved && h.onPaving(x1, z1) && !h.onPaving(a.x, a.z)) return false;
+    if (h.walled) {
+      const pad = run ? WALL_PAD + a.rch : this.keep(a.kind);
+      const g = h.wallGap(x1, z1, pad);
+      if (g < pad && g < h.wallGap(a.x, a.z, pad)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The straight way from where a stands to (x, z) for a walk (keeping its keep-out of every wall)
+   * or a run (keeping room for its body): never nearer a wall than that, or than it is already.
+   */
+  wayOk(a: Animal, x: number, z: number, run: boolean): boolean {
+    return this.habitat.wayClear(a.x, a.z, x, z, run ? WALL_PAD + a.rch : this.keep(a.kind));
+  }
+
+  /** Where a perched bird's feet are moved by the wind this frame: with its tree, or not at all on a wall. */
+  perchSway(p: Perch, out: { x: number; z: number }): void {
+    if (p.tree) this.sway(p.tree, p.h, out);
+    else out.x = out.z = 0;
   }
 
   /** Water at this exact point (the raster is 2 m; shorelines are finer). */
@@ -690,10 +781,11 @@ export class WildlifeSim {
   }
 
   /**
-   * A ground spot between rMin and rMax from (cx, cz), biased along (bx, bz) when given. Writes
-   * a.tx/ty/tz. False when nothing fits after a few tries.
+   * A ground spot between rMin and rMax from (cx, cz), biased along (bx, bz) when given, that `a`
+   * gets to by `way`: on foot at a walk or a run (straight, by wayOk), or by air or set down there
+   * (any way). Writes a.tx/ty/tz. False when nothing fits after a few tries.
    */
-  pickGround(a: Animal, cx: number, cz: number, rMin: number, rMax: number, need: number, bx = 0, bz = 0, pad = 0.3): boolean {
+  pickGround(a: Animal, cx: number, cz: number, rMin: number, rMax: number, need: number, bx = 0, bz = 0, pad = 0.3, way: Way = 'walk'): boolean {
     const rng = a.rng;
     for (let i = 0; i < 18; i++) {
       let ang = rng.range(0, Math.PI * 2);
@@ -702,12 +794,79 @@ export class WildlifeSim {
       const x = cx + Math.cos(ang) * r;
       const z = cz + Math.sin(ang) * r;
       if (!this.groundOk(x, z, need, a.kind, pad)) continue;
+      if (way !== 'air' && this.habitat.walled && !this.wayOk(a, x, z, way === 'run')) continue;
       a.tx = x;
       a.tz = z;
       a.ty = this.habitat.groundY(x, z);
       return true;
     }
     return false;
+  }
+
+  /** The way out from the wall nearest a, within its keep-out, into outX, outZ. False with none there. */
+  pickOutWay(a: Animal): boolean {
+    const near = this.world.wallsNear(a.x, a.z, this.keep(a.kind), this.moveWalls);
+    let g = Infinity;
+    for (let i = 0; i < near.length; i++) {
+      const d = wallBoxDistance(near[i], a.x, a.z);
+      if (d < g) {
+        g = d;
+        this.outOf(near[i], a.x, a.z);
+        this.outX = this.wnx;
+        this.outZ = this.wnz;
+      }
+    }
+    return g < Infinity;
+  }
+
+  /** A spot clear of a's keep-out to run on to, away from the wall it is by. Writes a.tx/ty/tz. */
+  pickOut(a: Animal): boolean {
+    if (!this.pickOutWay(a)) return false;
+    const r = this.keep(a.kind);
+    return this.pickGround(a, a.x, a.z, r * 0.5, r * 3, 0, this.outX, this.outZ, 0.3, 'run') || this.pickGround(a, a.x, a.z, r * 0.5, r * 5, 0, 0, 0, 0.3, 'run');
+  }
+
+  /**
+   * The last resort when no spot it would choose will do (the only open side is the golfer's, say):
+   * the nearest spot clear of a's keep-out that a straight run from where it stands reaches, at
+   * least rMin away and turned as little as it can from (bx, bz) when given. Every way is swept, so
+   * only walls closing it in all round leave nothing. Its way keeps `m` m off every wall (or comes no
+   * nearer than it is), over dry ground, onto paving only from paving, and by `ok` when given. The
+   * golfer's ground and the green count against a spot, not out. Writes a.tx/ty/tz.
+   */
+  runClear(a: Animal, rMin: number, bx: number, bz: number, m: number, ok: ((sim: WildlifeSim, x: number, z: number) => boolean) | null): boolean {
+    const h = this.habitat;
+    const clear = this.keep(a.kind) + RUN_SPARE;
+    const pave = h.paved && !h.onPaving(a.x, a.z);
+    const bl = len2(bx, bz);
+    let best = Infinity;
+    let tx = 0;
+    let tz = 0;
+    for (let i = 0; i < RUN_DIRS; i++) {
+      const ang = (i / RUN_DIRS) * Math.PI * 2;
+      const ux = Math.cos(ang);
+      const uz = Math.sin(ang);
+      const turn = bl > 0 ? (1 - (ux * bx + uz * bz) / bl) * RUN_TURN : 0;
+      for (let r = RUN_STEP; r <= RUN_FAR && r + turn < best; r += RUN_STEP) {
+        const x = a.x + ux * r;
+        const z = a.z + uz * r;
+        if (!(h.at(x, z) & F_DRY) || this.wet(x, z) || (pave && h.onPaving(x, z)) || (ok !== null && !ok(this, x, z))) break;
+        if (r < rMin || !h.clearOfWalls(x, z, clear)) continue;
+        if (!h.wayClear(a.x, a.z, x, z, m)) break;
+        const s = r + turn + (this.golferZone(x, z, a.kind.golferClear) ? 25 : 0) + ((h.at(x, z) & (F_OPEN | F_NEAR)) !== (F_OPEN | F_NEAR) ? 10 : 0);
+        if (s < best) {
+          best = s;
+          tx = x;
+          tz = z;
+        }
+        break;
+      }
+    }
+    if (best === Infinity) return false;
+    a.tx = tx;
+    a.tz = tz;
+    a.ty = h.groundY(tx, tz);
+    return true;
   }
 
   /** A spot on water (any, or the sea) between rMin and rMax away. */
@@ -737,8 +896,8 @@ export class WildlifeSim {
   }
 
   /**
-   * A perch between rMin and rMax from (cx, cz), of the allowed kinds, preferring the direction
-   * (bx, bz) when given. Never at the tee, the basket, or the golfer.
+   * A perch between rMin and rMax from (cx, cz), of the allowed kinds (`tops` takes in walls too),
+   * preferring the direction (bx, bz) when given. Never at the tee, the basket, or the golfer.
    */
   pickPerch(a: Animal, cx: number, cz: number, rMin: number, rMax: number, tops: boolean, crowns: boolean, shrubs: boolean, bx = 0, bz = 0, maxH = 60): Perch | null {
     const list = this.habitat.perches;
@@ -749,7 +908,8 @@ export class WildlifeSim {
     const b = this.world.basket;
     for (let i = 0; i < 40; i++) {
       const p = list[rng.int(list.length)];
-      if (p.kind === 'top' ? !tops : p.kind === 'crown' ? !crowns : !shrubs) continue;
+      // A wall, a post, or a standing stone is a top: where a crow or a raven sits, not a songbird.
+      if (p.kind === 'top' || p.kind === 'wall' ? !tops : p.kind === 'crown' ? !crowns : !shrubs) continue;
       const dx = p.x - cx;
       const dz = p.z - cz;
       const d = len2(dx, dz);
@@ -791,7 +951,8 @@ export class WildlifeSim {
       // A trunk on the threat's side of the animal counts as farther away.
       const toward = bx !== 0 || bz !== 0 ? Math.max(0, -(dx * bx + dz * bz) / (d || 1)) : 0;
       const score = d * (1 + toward * 1.5);
-      if (score < bestD) {
+      // Not one across a wall, or by one: the run there would end at the wall.
+      if (score < bestD && !(this.habitat.walled && !this.habitat.wayClear(x, z, t.x, t.z, 0.6))) {
         bestD = score;
         best = t;
       }
@@ -839,10 +1000,17 @@ export class WildlifeSim {
     // Big birds roll slowly into a bank; a quick roll on a pelican or a gull looks like a wobble.
     a.roll += (bank - a.roll) * (1 - Math.exp(-(a.rch > 0.5 ? 1.4 : 3) * dt));
     const dh = len2(dx, dz);
-    const vyWant = clamp((ty - a.y) * (dh < 8 ? 1.2 : 0.5), -Math.max(2, k.climb * 1.6), k.climb);
+    let vyWant = clamp((ty - a.y) * (dh < 8 ? 1.2 : 0.5), -Math.max(2, k.climb * 1.6), k.climb);
+    // Up and over a wall ahead, starting about a second out.
+    if (this.habitat.walled && this.wallAhead(a.x, a.z, Math.sin(a.yaw), Math.cos(a.yaw), 2 + a.spd) + 0.3 * a.s > a.y) {
+      vyWant = Math.max(vyWant, k.climb * 1.5);
+    }
     a.vy += (vyWant - a.vy) * (1 - Math.exp(-2.5 * dt));
     const floor0 = this.airFloor(a.x, a.z);
     const wf = a.y - floor0 > 3 ? 0.55 : 0.25;
+    const x0 = a.x;
+    const y0 = a.y;
+    const z0 = a.z;
     a.x += (Math.sin(a.yaw) * a.spd + this.windX * wf + a.dvx) * dt;
     a.z += (Math.cos(a.yaw) * a.spd + this.windZ * wf + a.dvz) * dt;
     a.y += a.vy * dt;
@@ -855,6 +1023,7 @@ export class WildlifeSim {
       a.y = floor;
       if (a.vy < 0) a.vy = 0;
     }
+    this.wallStop(a, x0, y0, z0);
   }
 
   /**
@@ -868,11 +1037,309 @@ export class WildlifeSim {
     return this.floorAt(x, z);
   }
 
-  /** Ground or water surface, whichever is higher. */
+  /** Ground or water, whichever is higher. Walls are kept out of by wallStop and wallAhead instead. */
   floorAt(x: number, z: number): number {
     const g = this.habitat.groundY(x, z);
     const w = this.world.waterLevelAt(x, z);
     return w > g ? w : g;
+  }
+
+  /** The highest wall top within 0.3 m of the line `look` m from (x, z) along (hx, hz), or -Infinity. */
+  wallAhead(x: number, z: number, hx: number, hz: number, look: number): number {
+    const list = this.habitat.wallsAlong(x, z, x + hx * look, z + hz * look, 0.3, this.airWalls);
+    let top = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b.y + b.top > top) top = b.y + b.top;
+    }
+    return top;
+  }
+
+  /**
+   * A bird in the air never passes into a wall. After a step from (x0, y0, z0): flying at the side
+   * of one, it stays where it was (to climb on, as wallAhead tells it); come down onto one from
+   * above, it rests on the top; under a lintel, it keeps under.
+   */
+  wallStop(a: Animal, x0: number, y0: number, z0: number): void {
+    if (!this.habitat.walled) return;
+    const r = 0.5 * a.rch;
+    // Across one within the step: a railing is thinner than a small bird's step at a low frame rate.
+    const mx = a.x - x0;
+    const mz = a.z - z0;
+    if (mx * mx + mz * mz > 1e-12) {
+      const list = this.habitat.wallsAlong(x0, z0, a.x, a.z, 0, this.moveWalls);
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        // Into one or out of one is for the tests below.
+        if (wallBoxDistance(b, x0, z0) <= 0 || wallBoxDistance(b, a.x, a.z) <= 0 || !wallSpan(b, x0, z0, mx, mz, 0)) continue;
+        const ya = y0 + (a.y - y0) * span.t0;
+        const yb = y0 + (a.y - y0) * span.t1;
+        if ((ya < yb ? ya : yb) >= b.y + b.top || (ya > yb ? ya : yb) + r < wallFloor(b)) continue;
+        a.x = x0;
+        a.z = z0;
+        a.spd = Math.min(a.spd, 1);
+        a.dvx = a.dvz = 0;
+        break;
+      }
+    }
+    let near = this.world.wallsNear(a.x, a.z, r, this.airWalls);
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      if (a.y >= b.y + b.top || a.y + r < wallFloor(b)) continue;
+      // Beside it: no nearer. Moving off is always allowed.
+      const d0 = wallBoxDistance(b, x0, z0);
+      if (d0 > 0 && wallBoxDistance(b, a.x, a.z) < d0) {
+        a.x = x0;
+        a.z = z0;
+        a.spd = Math.min(a.spd, 1);
+        a.dvx = a.dvz = 0;
+        near = this.world.wallsNear(a.x, a.z, 0, this.airWalls);
+        break;
+      }
+    }
+    // Over one: above its top, or under a lintel.
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      const top = b.y + b.top;
+      const bot = wallFloor(b);
+      if (a.y >= top || a.y + r < bot || wallBoxDistance(b, a.x, a.z) > 0) continue;
+      if (y0 + r < bot + 0.01) {
+        a.y = bot - r;
+        if (a.vy > 0) a.vy = 0;
+      } else {
+        a.y = top;
+        if (a.vy < 0) a.vy = 0;
+      }
+    }
+  }
+
+  /* ───────────────────────────── Walls ───────────────────────────── */
+
+  /*
+   * One rule for every animal and every way it moves (a walk, a run, a hop, a group's spacing step,
+   * a landing, the disc's nudge): no move ends with the body in a wall or passes through one below
+   * its top. A move that would is cut short at the wall and carries on along it. Brains keep well
+   * clear of walls on their own (no animal lives within its keep-out of one); this is the floor
+   * under all of them.
+   */
+
+  /** On its feet on the ground: not flying, perched, on a trunk, or afloat. */
+  private onFoot(a: Animal): boolean {
+    return !a.air && !a.perch && !a.basis && !(a.lvl > -Infinity);
+  }
+
+  /** Box b stands in a's way at its height: all of it for an animal on its feet, short of a lintel overhead. */
+  private inTheWay(a: Animal, b: WallBox): boolean {
+    if (a.y + 0.5 * a.rch <= wallFloor(b)) return false;
+    return this.onFoot(a) || a.y < b.y + b.top;
+  }
+
+  private markFrom(): void {
+    const list = this.animals;
+    const f = this.from;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      const j = i * 3;
+      if (a.hidden || (a.perch && !a.air) || a.basis || a.lvl > -Infinity) {
+        f[j] = NaN;
+        continue;
+      }
+      f[j] = a.x;
+      f[j + 1] = a.y;
+      f[j + 2] = a.z;
+    }
+  }
+
+  /** The rule applied to what the brains did this step. */
+  private guardWalls(): void {
+    const list = this.animals;
+    const f = this.from;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.hidden || (a.perch && !a.air) || a.basis || a.lvl > -Infinity) continue;
+      const j = i * 3;
+      const known = f[j] === f[j];
+      if (a.air) {
+        if (known) this.wallStop(a, f[j], f[j + 1], f[j + 2]);
+        else this.wallStop(a, a.x, a.y, a.z);
+        continue;
+      }
+      if (known) this.slide(a, f[j], f[j + 2], a.rch);
+      this.stepOut(a, a.rch);
+    }
+  }
+
+  /**
+   * The move from (x0, z0) to (a.x, a.z) stops `m` m short of a wall in the way and carries on
+   * along it (see firstHit for one it is already too near). True when a wall cut it;
+   * the way out of that wall is then in wnx, wnz.
+   */
+  private slide(a: Animal, x0: number, z0: number, m: number): boolean {
+    let px = x0;
+    let pz = z0;
+    let dx = a.x - x0;
+    let dz = a.z - z0;
+    let cut = false;
+    let hx = 0;
+    let hz = 0;
+    for (let it = 0; it < 3; it++) {
+      const l = len2(dx, dz);
+      if (l < 1e-9) break;
+      const hitT = this.firstHit(a, px, pz, dx, dz, m);
+      const hit = this.hitBox;
+      if (!hit) break;
+      cut = true;
+      const t = Math.max(0, hitT - 1e-3 / l);
+      px += dx * t;
+      pz += dz * t;
+      this.outOf(hit, px, pz);
+      hx = this.wnx;
+      hz = this.wnz;
+      dx *= 1 - t;
+      dz *= 1 - t;
+      const into = dx * hx + dz * hz;
+      if (into < 0) {
+        dx -= into * hx;
+        dz -= into * hz;
+      }
+      if (it === 2) dx = dz = 0;
+    }
+    if (!cut) return false;
+    a.x = px + dx;
+    a.z = pz + dz;
+    this.wnx = hx;
+    this.wnz = hz;
+    this.wallCuts++;
+    return true;
+  }
+
+  /**
+   * The share of the move from (px, pz) along (dx, dz) at which it first comes within `m` m of a wall
+   * in a's way, or 2 when it never does; the wall in hitBox. A move off or along one it is already
+   * nearer than `m` is free, so long as it comes no nearer: past a corner, along can swing in.
+   */
+  private firstHit(a: Animal, px: number, pz: number, dx: number, dz: number, m: number): number {
+    const l = len2(dx, dz);
+    const list = this.world.wallsNear(px + dx * 0.5, pz + dz * 0.5, l * 0.5 + m, this.moveWalls);
+    let hitT = 2;
+    this.hitBox = null;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!this.inTheWay(a, b) || !wallSpan(b, px, pz, dx, dz, m)) continue;
+      let t = span.t0;
+      if (t <= 0) {
+        this.outOf(b, px, pz);
+        if (dx * this.wnx + dz * this.wnz >= 0) {
+          // Already this near (in the box's own square measure, as wallSpan pads): no nearer.
+          const sx = Math.sin(b.heading);
+          const sz = -Math.cos(b.heading);
+          const ox = px - b.x;
+          const oz = pz - b.z;
+          const q = Math.max(Math.abs(ox * sx + oz * sz) - b.halfLength, Math.abs(-ox * sz + oz * sx) - b.halfThickness);
+          if (q <= 1e-4 || !wallSpan(b, px, pz, dx, dz, q - 1e-4) || span.t0 <= 0) continue;
+          t = span.t0;
+        } else t = 0;
+      }
+      if (t < hitT) {
+        hitT = t;
+        this.hitBox = b;
+      }
+    }
+    return hitT;
+  }
+
+  /** The way out of box b's footprint at (x, z), on the ground plane, into wnx, wnz. */
+  private outOf(b: WallBox, x: number, z: number): void {
+    const sx = Math.sin(b.heading);
+    const sz = -Math.cos(b.heading);
+    const ox = x - b.x;
+    const oz = z - b.z;
+    const al = ox * sx + oz * sz;
+    const ac = -ox * sz + oz * sx;
+    const qa = Math.abs(al) - b.halfLength;
+    const qc = Math.abs(ac) - b.halfThickness;
+    // The face of the box widened square, as wallSpan widens it: off a corner the rounded way out
+    // would leave a slide still cutting into the square.
+    let la = 0;
+    let lc = 0;
+    if (qc > qa) lc = ac < 0 ? -1 : 1;
+    else la = al < 0 ? -1 : 1;
+    // Along the run is (sx, sz), across it (-sz, sx).
+    this.wnx = la * sx - lc * sz;
+    this.wnz = la * sz + lc * sx;
+  }
+
+  /**
+   * The backstop: an animal on its feet found with its body in a wall (whatever put it there) steps
+   * out at once, to the nearer side that is clear of every wall.
+   */
+  private stepOut(a: Animal, m: number): void {
+    for (let it = 0; it < 3; it++) {
+      const list = this.world.wallsNear(a.x, a.z, m - 1e-3, this.moveWalls);
+      let worst: WallBox | null = null;
+      let gap = m - 1e-3;
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!this.inTheWay(a, b)) continue;
+        const g = wallBoxDistance(b, a.x, a.z);
+        if (g < gap) {
+          gap = g;
+          worst = b;
+        }
+      }
+      if (!worst) return;
+      this.wallOuts++;
+      // Out across the wall either way, or past either end: the nearest spot clear of every wall.
+      const b = worst;
+      const sx = Math.sin(b.heading);
+      const sz = -Math.cos(b.heading);
+      const ox = a.x - b.x;
+      const oz = a.z - b.z;
+      const al = ox * sx + oz * sz;
+      const ac = -ox * sz + oz * sx;
+      const pad = m + 0.01;
+      let bestS = Infinity;
+      let bestX = 0;
+      let bestZ = 0;
+      let anyS = Infinity;
+      let anyX = 0;
+      let anyZ = 0;
+      for (let k = 0; k < 4; k++) {
+        const across = k < 2;
+        const sg = k % 2 === 0 ? 1 : -1;
+        const c = across ? ac : al;
+        const s = (across ? b.halfThickness : b.halfLength) + pad - sg * c;
+        if (!(s > 0)) continue;
+        const ux = across ? -sz * sg : sx * sg;
+        const uz = across ? sx * sg : sz * sg;
+        const x = a.x + ux * s;
+        const z = a.z + uz * s;
+        if (s < anyS) {
+          anyS = s;
+          anyX = x;
+          anyZ = z;
+        }
+        if (s < bestS && this.clearAt(a, x, z, m)) {
+          bestS = s;
+          bestX = x;
+          bestZ = z;
+        }
+      }
+      if (bestS < Infinity) {
+        a.x = bestX;
+        a.z = bestZ;
+        return;
+      }
+      a.x = anyX;
+      a.z = anyZ;
+    }
+  }
+
+  /** No wall in a's way within `m` m of (x, z). */
+  private clearAt(a: Animal, x: number, z: number, m: number): boolean {
+    const list = this.world.wallsNear(x, z, m, this.moveWalls);
+    for (let i = 0; i < list.length; i++) if (this.inTheWay(a, list[i])) return false;
+    return true;
   }
 
   /**
@@ -982,4 +1449,3 @@ export class WildlifeSim {
     a.gsl = (h.groundY(a.x + fx, a.z + fz) - h.groundY(a.x - fx, a.z - fz)) / (2 * reach);
   }
 }
-

@@ -7,12 +7,19 @@
  * one pose; the label under it names it, and a strip of ground lies where its feet should be.
  * figure=1 stands a 1.8 m figure at the left for scale. far=1 shows the cheap far shape, buck=1 a
  * deer's antlers, ground=0 hides the strips. Results in window.__PROPS__.
+ *
+ *   /?scene=wildlife-rig&kinds=deer,reddeer&turn=6&buck=1
+ *
+ * kinds: a turntable instead: one row per kind, standing, turned through `turn` headings, each at
+ * its kind's own size, so a re-dressed kind can be checked against the kind it is made from.
+ * pose=<label> picks another of the kind's poses.
  */
 import { BoxGeometry, Mesh, MeshStandardMaterial } from 'three';
 import type { DebugScene } from '../../core/types';
 import { scaleFigure, setupPropsScene } from '../../render/props/debugKit';
 import { createAnimalBatch } from '../../render/wildlife/batch';
-import { KIND_SPECS } from '../../render/wildlife/kinds';
+import { KIND_SPECS, KINDS, type KindId } from '../../render/wildlife/kinds';
+import type { Spec } from '../../render/wildlife/shapes';
 
 interface Pose {
   label: string;
@@ -65,15 +72,82 @@ const DEER_POSES: Pose[] = [
   { label: 'stot top', pose: [3.6, 1, -0.2, 0, 2.0, 0, 0.3, 0, 1, 0, 0.25, 0], lift: 0.45 },
 ];
 
+function posesFor(spec: Spec): Pose[] {
+  return spec.rig === 'bird' ? BIRD_POSES : spec.rig === 'mammal' && spec.gait === 'walk' ? DEER_POSES : MAMMAL_POSES;
+}
+
+/** Several kinds side by side, each turned through a full circle, at their own sizes. */
+const turntable: DebugScene = async (ctx) => {
+  const p = ctx.params;
+  const ids = p.get('kinds')!.split(',') as KindId[];
+  for (const id of ids) if (!KINDS[id]) throw new Error(`Unknown kind ${id}. Known: ${Object.keys(KINDS).join(', ')}`);
+  const s = await setupPropsScene(ctx, { theme: (p.get('theme') as never) ?? 'links', time: (p.get('time') as never) ?? 'midday', ground: '#7d8a52' });
+  const turn = Number(p.get('turn') ?? 6);
+  const label = p.get('pose') ?? 'stand';
+  const rows = ids.map((id) => {
+    const k = KINDS[id];
+    const batch = createAnimalBatch(k.spec, turn, `wl-turn-${id}`, p.get('far') === '1');
+    s.ace.scene.add(batch.mesh);
+    const pose = posesFor(k.spec).find((ps) => ps.label === label) ?? posesFor(k.spec)[0];
+    return { id, k, batch, pose, size: k.size ?? 1 };
+  });
+  const R = Math.max(...rows.map((r) => r.batch.rig.radius * r.size));
+  const gx = R * 2.1;
+  const gy = R * 1.7;
+  const base = R * 2 + 1;
+  const arr = new Float32Array(12);
+  const groundMat = new MeshStandardMaterial({ color: '#6b6a52', roughness: 0.95 });
+  rows.forEach((r, row) => {
+    const y = base + (rows.length - 1 - row) * gy;
+    const pitch = r.pose.pitch ?? 0;
+    for (let i = 0; i < turn; i++) {
+      for (let k = 0; k < 12; k++) arr[k] = r.pose.pose[k] ?? 0;
+      const x = (i - (turn - 1) / 2) * gx;
+      const yaw = (i / turn) * Math.PI * 2;
+      const c = Math.cos(yaw);
+      const sn = Math.sin(yaw);
+      const fy = -Math.sin(pitch);
+      const fz = Math.cos(pitch);
+      const uy = Math.cos(pitch);
+      const uz = Math.sin(pitch);
+      const lift = (r.pose.lift ?? 0) * r.batch.rig.radius * r.size;
+      r.batch.set(i, x, y + lift, 0, fz * sn, fy, fz * c, uz * sn, uy, uz * c, r.size, arr, 0, 0, p.get('buck') === '1');
+      if (p.get('ground') !== '0') {
+        const strip = new Mesh(new BoxGeometry(gx * 0.9, R * 0.01, gx * 0.9), groundMat);
+        strip.position.set(x, y - r.batch.rig.stand * r.size - R * 0.005, 0);
+        strip.receiveShadow = true;
+        s.ace.scene.add(strip);
+      }
+    }
+    r.batch.commit(turn);
+    s.label(`${r.id}${r.k.base !== r.id ? ` (${r.k.base} re-dressed)` : ''}`, -((turn - 1) / 2) * gx - gx * 0.9, y, 0);
+  });
+  const cam = s.camera;
+  cam.fov = 30;
+  const w = (turn + 1) * gx;
+  const h = rows.length * gy;
+  const tanH = Math.tan((cam.fov * Math.PI) / 360);
+  const d = (Math.max(w / (2 * tanH * cam.aspect), h / (2 * tanH)) * 1.08 + R) / Number(p.get('zoom') ?? 1);
+  const cy = base + ((rows.length - 1) * gy) / 2;
+  cam.position.set(-gx * 0.4, cy + d * Number(p.get('elev') ?? 0.15), d);
+  cam.lookAt(-gx * 0.4, cy, 0);
+  cam.updateProjectionMatrix();
+  s.out.kinds = rows.map((r) => ({ id: r.id, base: r.k.base, size: r.size, radius: r.batch.rig.radius, triangles: r.batch.rig.triangles }));
+  s.hud(rows.map((r) => `${r.id} x${r.size}`).join('   '));
+  await s.frames(4);
+  ctx.ready();
+};
+
 const scene: DebugScene = async (ctx) => {
   const p = ctx.params;
+  if (p.get('kinds')) return turntable(ctx);
   const kind = p.get('kind') ?? 'pelican';
   const spec = KIND_SPECS[kind];
   if (!spec) throw new Error(`Unknown kind ${kind}. Known: ${Object.keys(KIND_SPECS).join(', ')}`);
   const s = await setupPropsScene(ctx, { theme: (p.get('theme') as never) ?? 'links', time: (p.get('time') as never) ?? 'midday', ground: '#7d8a52' });
-  let poses = spec.rig === 'bird' ? BIRD_POSES : spec.rig === 'mammal' && spec.gait === 'walk' ? DEER_POSES : MAMMAL_POSES;
-  // A jackrabbit at rest, and sat up, holds its tail down, as its brain has it.
-  if (kind === 'jackrabbit') poses = poses.map((ps) => (ps.label === 'stand' || ps.label === 'graze' || ps.label === 'sit' ? { ...ps, pose: ps.pose.map((v, i) => (i === 4 ? -1.1 : v)) } : ps));
+  let poses = posesFor(spec);
+  // A jackrabbit (or a hare) at rest, and sat up, holds its tail down, as its brain has it.
+  if (KINDS[kind as KindId]?.base === 'jackrabbit') poses = poses.map((ps) => (ps.label === 'stand' || ps.label === 'graze' || ps.label === 'sit' ? { ...ps, pose: ps.pose.map((v, i) => (i === 4 ? -1.1 : v)) } : ps));
   const only = p.get('only');
   let list = only ? only.split(',').map(Number).map((i) => poses[i]).filter(Boolean) : poses;
   // pose=label:v0,v1,...,v11:pitch:lift;label2:... tries poses without editing this file (lift in m).

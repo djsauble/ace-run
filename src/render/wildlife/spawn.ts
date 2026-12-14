@@ -1,20 +1,20 @@
 /**
  * Who lives on a hole, and where they start. Each theme has its cast; the quality tier sets how
- * many (Low drops the many-small kinds: sandpipers, juncos, lizards, and the fishing pelican).
- * Placement is deterministic for a hole and seed.
+ * many (Low drops the many-small kinds: sandpipers, juncos and sparrows, lizards, and the fishing
+ * pelican). Placement is deterministic for a hole and seed.
  */
 import { createRng, hashSeed } from '../../core/rng';
-import type { GraphicsQuality, ThemeId, TreeInstance } from '../../core/types';
+import type { GraphicsQuality, ThemeId, TreeInstance, WallBox, WaterBody } from '../../core/types';
 import {
   B_FOLD, B_HEADP, B_NECK, B_RETRACT, B_TUCK, makeAnimal, makeGroup, M_TAIL, POSE, setMode,
   type Animal, type Group,
 } from './animal';
 import { birdBrain, GROUND, HANG, LINE, nextLeg, P_FISH, P_FLOAT, P_LEAD, P_LINE, P_STAND, PERCH, SOAR, SWIM } from './birds';
-import { D_GRAZE, D_LOOK, deerBrain, deerGround, ROLE_BUCK } from './deer';
-import { crownAt, F_DEEP, F_DIRT, F_DRY, F_FAIR, F_FOREST, F_NEAR, F_OPEN, F_ROCK, F_ROUGH, F_SAND, F_SEA, F_SHORE, F_WATER, F_WET } from './habitat';
+import { D_GRAZE, D_LOOK, deerBrain, deerGround, roomFor, ROLE_BUCK } from './deer';
+import { crownAt, F_DEEP, F_DIRT, F_DRY, F_FAIR, F_FOREST, F_NEAR, F_OPEN, F_ROCK, F_ROUGH, F_SAND, F_SEA, F_SHORE, F_WATER, F_WET, inPond, span, THEME_LIFE, wallSpan } from './habitat';
 
 const F_OPEN_NEAR = F_OPEN | F_NEAR;
-import { floatY, KINDS, reach, standY, type KindId } from './kinds';
+import { floatY, KINDS, reach, standY, type KindDef, type KindId } from './kinds';
 import { L_BASK, lizardBrain, R_GRAZE, rabbitBrain, S_CLING, S_FORAGE, squirrelBrain } from './mammals';
 import type { WildlifeSim } from './sim';
 
@@ -48,16 +48,49 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
     jackrabbit: [1, 1, 1, 1],
     muledeer: [1, 2, 3, 3],
   },
-  // Placeholder: borrowed from forest until the urban look is built.
-  get urban(): Partial<Record<string, Tier>> { return CAST.forest; },
-  // Placeholder: borrowed from desert until the highlands look is built.
-  get highlands(): Partial<Record<string, Tier>> { return CAST.desert; },
+  // The park: more squirrels than the woods, sparrows round the paths, mallards on a pond, a
+  // rabbit or two at the edge of the lawns, and no deer.
+  urban: {
+    squirrel: [3, 4, 5, 6],
+    robin: [2, 2, 3, 3],
+    sparrow: [0, 3, 4, 5],
+    crow: [2, 2, 2, 3],
+    ducks: [1, 1, 1, 1],
+    rabbit: [1, 1, 2, 2],
+  },
+  // The moor: red deer, a hare, a covey of grouse in the heather, ravens, and a buzzard overhead.
+  highlands: {
+    buzzard: [1, 1, 1, 1],
+    raven: [2, 2, 2, 2],
+    grouse: [3, 4, 5, 6],
+    hare: [1, 1, 1, 2],
+    reddeer: [1, 2, 3, 3],
+  },
 };
 
 const TIER: Record<GraphicsQuality, number> = { low: 0, medium: 1, high: 2, ultra: 3 };
 
 /** Of a course's 18 holes, how many have deer. */
 const DEER_HOLES = 12;
+
+/** The least a pond measures across, both ways, for a pair of mallards to live on it (m). */
+export const DUCK_POND_M = 8;
+
+/** A pond a pair of ducks can live on. */
+export function duckPond(b: WaterBody): boolean {
+  if (b.kind !== 'pond') return false;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  for (const p of b.polygon) {
+    if (p.x < x0) x0 = p.x;
+    if (p.x > x1) x1 = p.x;
+    if (p.z < z0) z0 = p.z;
+    if (p.z > z1) z1 = p.z;
+  }
+  return x1 - x0 >= DUCK_POND_M && z1 - z0 >= DUCK_POND_M;
+}
 
 /**
  * Whether a hole has deer: its hash ranked among the course's 18, so it is the same every time and
@@ -88,11 +121,13 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
     const k = KINDS[id];
     const a = makeAnimal(sim.animals.length, k, sim.rng.fork(`a${sim.animals.length}`), sim.animals.length * POSE);
     a.s = 1 + a.rng.range(-k.jitter, k.jitter);
+    if (k.size !== undefined) a.s *= k.size;
     a.rch = reach(k.spec) * a.s;
     a.yaw = a.rng.range(-Math.PI, Math.PI);
     sim.animals.push(a);
+    const b = k.base;
     sim.brains.push(
-      id === 'squirrel' ? squirrelBrain : id === 'rabbit' || id === 'jackrabbit' ? rabbitBrain : id === 'lizard' ? lizardBrain : KINDS[id].wary ? deerBrain : birdBrain,
+      b === 'squirrel' ? squirrelBrain : b === 'rabbit' || b === 'jackrabbit' ? rabbitBrain : b === 'lizard' ? lizardBrain : k.wary ? deerBrain : birdBrain,
     );
     return a;
   };
@@ -109,14 +144,16 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
     a.pitch = a.kind.standPitch;
   };
   /** One small group of deer on about two holes in three, chosen by the hole so it is the same every time. */
-  const deer = (id: 'deer' | 'muledeer') => {
+  const deer = (id: 'deer' | 'muledeer' | 'reddeer') => {
     const n = want(id);
     if (n <= 0) return;
     if (!deerHole(w.courseId, w.number)) return;
     const pr = createRng(hashSeed('deer-group', w.courseId, w.number));
     const size = sim.quality === 'high' ? (pr.next() < 0.5 ? 2 : 3) : n;
     const buck = size >= 2 && (sim.quality === 'high' || sim.quality === 'ultra') && pr.next() < 0.5;
-    if (!spots.deer(rng)) return;
+    if (!spots.deer(rng, KINDS[id])) return;
+    // A bigger kind stands further apart.
+    const sz = KINDS[id].size ?? 1;
     const g = group();
     g.cx = spots.x;
     g.cz = spots.z;
@@ -129,11 +166,13 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         let ok = false;
         for (let t = 0; t < 40 && !ok; t++) {
           const ang = a.rng.range(0, Math.PI * 2);
-          const r = a.rng.range(3.6, 6.5);
+          const r = a.rng.range(3.6 * sz, 6.5 * sz);
           x = g.cx + Math.cos(ang) * r;
           z = g.cz + Math.sin(ang) * r;
           // Seen from where the group was placed to be seen, while that can be had.
-          ok = deerGround(sim, a.kind, x, z, 0.7) && g.members.every((b) => Math.hypot(b.x - x, b.z - z) > 3.4) && (t >= 30 || spots.inView(x, z));
+          ok = deerGround(sim, a.kind, x, z, 0.7) && g.members.every((b) => Math.hypot(b.x - x, b.z - z) > 3.4 * sz) && (t >= 30 || spots.inView(x, z));
+          // By a wall, room to walk clear of one that comes to stand inside it; else a smaller group.
+          if (ok && sim.habitat.walled) ok = roomFor(sim, a.kind, x, z);
         }
         if (!ok) {
           sim.animals.pop();
@@ -160,14 +199,14 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
       a.st = a.rng.range(0, 6);
     }
   };
-
-  if (w.theme === 'forest') {
+  /** Squirrels, each by a climbable trunk near the fairway; some start up it. */
+  const squirrels = () => {
     for (let i = 0; i < want('squirrel'); i++) {
       const t = spots.climbTree(rng);
       if (!t) break;
       const a = add('squirrel');
       a.tree = t;
-      if (!sim.pickGround(a, t.x, t.z, 1.2, 5, F_FOREST | F_ROUGH | F_DIRT, 0, 0, 0.35)) {
+      if (!sim.pickGround(a, t.x, t.z, 1.2, 5, F_FOREST | F_ROUGH | F_DIRT, 0, 0, 0.35, 'air')) {
         sim.animals.pop();
         sim.brains.pop();
         continue;
@@ -183,11 +222,15 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         a.sub = rng.next() < 0.5 ? 1 : -1;
       }
     }
-    for (const id of ['robin', 'junco'] as const) {
+  };
+  /** A flock of each small songbird at the fairway's edge: a thrush on the grass, finches by the cover. */
+  const songbirds = (ids: readonly ('robin' | 'junco' | 'sparrow')[]) => {
+    for (const id of ids) {
       const n = want(id);
       if (n === 0) continue;
-      const need = id === 'robin' ? F_FAIR | F_ROUGH : F_FOREST | F_ROUGH;
-      if (!spots.edge(rng, need, spots.from(25), 0.92, id === 'robin' ? -2 : 1, id === 'robin' ? 4 : 9)) continue;
+      const thrush = KINDS[id].base === 'robin';
+      const need = thrush ? F_FAIR | F_ROUGH : F_FOREST | F_ROUGH;
+      if (!spots.edge(rng, need, spots.from(25), 0.92, thrush ? -2 : 1, thrush ? 4 : 9)) continue;
       const g = group();
       g.cx = spots.x;
       g.cz = spots.z;
@@ -195,7 +238,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         const a = add(id);
         a.group = g;
         g.members.push(a);
-        if (!sim.pickGround(a, g.cx, g.cz, 0, 4, need) && !sim.pickGround(a, g.cx, g.cz, 0, 6, 0)) {
+        if (!sim.pickGround(a, g.cx, g.cz, 0, 4, need, 0, 0, 0.3, 'air') && !sim.pickGround(a, g.cx, g.cz, 0, 6, 0, 0, 0, 0.3, 'air')) {
           a.tx = g.cx;
           a.tz = g.cz;
         }
@@ -204,52 +247,167 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         a.st = a.rng.range(0, 2);
       }
     }
-    if (want('crow') > 0 && spots.edge(rng, F_FAIR | F_ROUGH, Math.max(0.35, spots.from(40)), 0.8, -8, 2)) {
-      const g = group();
-      g.cx = spots.x;
-      g.cz = spots.z;
-      for (let i = 0; i < want('crow'); i++) {
-        const a = add('crow');
-        a.group = g;
-        g.members.push(a);
-        if (!sim.pickGround(a, g.cx, g.cz, 0.5, 5, 0)) {
-          a.tx = g.cx + i;
-          a.tz = g.cz;
-        }
-        onGround(a, a.tx, a.tz);
-        setMode(a, GROUND, a.rng.range(15, 50));
-        const p = rng.next() < 0.4 ? sim.pickPerch(a, g.cx, g.cz, 3, 35, true, false, false) : null;
-        if (p) {
-          a.perch = p;
-          a.x = p.x;
-          a.y = p.y;
-          a.z = p.z;
-          setMode(a, PERCH, a.rng.range(10, 40));
-        }
+  };
+  /**
+   * Crows or ravens: a group on the ground beside the fairway, some up on a treetop, a wall, or a
+   * standing stone. `edge` is where along and past the fairway the group starts (as Spot.edge).
+   */
+  const corvids = (id: 'crow' | 'raven', need: number, edge: [a0: number, a1: number, o0: number, o1: number], spread: number, perch: number, perchFar: number) => {
+    if (!(want(id) > 0 && spots.edge(rng, need, edge[0], edge[1], edge[2], edge[3]))) return;
+    const g = group();
+    g.cx = spots.x;
+    g.cz = spots.z;
+    for (let i = 0; i < want(id); i++) {
+      const a = add(id);
+      a.group = g;
+      g.members.push(a);
+      if (!sim.pickGround(a, g.cx, g.cz, spread, 5, 0, 0, 0, 0.3, 'air')) {
+        a.tx = g.cx + i;
+        a.tz = g.cz;
+        // Never by a wall: the group's own spot is clear of them.
+        if (!sim.habitat.clearOfWalls(a.tx, a.tz, sim.keep(a.kind))) a.tx = g.cx;
+      }
+      onGround(a, a.tx, a.tz);
+      setMode(a, GROUND, a.rng.range(15, 50));
+      const p = rng.next() < perch ? sim.pickPerch(a, g.cx, g.cz, 3, perchFar, true, false, false) : null;
+      if (p) {
+        a.perch = p;
+        a.x = p.x;
+        a.y = p.y;
+        a.z = p.z;
+        setMode(a, PERCH, a.rng.range(10, 40));
       }
     }
-    if (want('ducks') > 0 && spots.water(rng, false)) {
-      const g = group();
-      g.cx = spots.x;
-      g.cz = spots.z;
-      for (const id of ['drake', 'hen'] as const) {
-        const a = add(id);
-        a.group = g;
-        g.members.push(a);
-        a.lvl = w.waterLevelAt(g.cx, g.cz);
-        if (!sim.pickWater(a, g.cx, g.cz, 0, 4, false)) {
-          a.tx = g.cx;
-          a.tz = g.cz;
-        }
-        a.x = a.hx = a.tx;
-        a.z = a.hz = a.tz;
-        a.lvl = w.waterLevelAt(a.x, a.z);
-        a.y = a.hy = a.lvl + floatY(a.kind.spec) * a.s;
-        setMode(a, SWIM, a.rng.range(20, 60));
+  };
+  /**
+   * A drake and a hen afloat on a pond or a creek in sight of the fairway; `pond`: a pond only, and
+   * one at least DUCK_POND_M across (a fountain's basin is not a duck pond).
+   */
+  const ducks = (pond: boolean) => {
+    if (!(want('ducks') > 0 && spots.water(rng, false, pond))) return;
+    const g = group();
+    g.cx = spots.x;
+    g.cz = spots.z;
+    for (const id of ['drake', 'hen'] as const) {
+      const a = add(id);
+      a.group = g;
+      g.members.push(a);
+      a.lvl = w.waterLevelAt(g.cx, g.cz);
+      if (!sim.pickWater(a, g.cx, g.cz, 0, 4, false)) {
+        a.tx = g.cx;
+        a.tz = g.cz;
       }
+      a.x = a.hx = a.tx;
+      a.z = a.hz = a.tz;
+      a.lvl = w.waterLevelAt(a.x, a.z);
+      a.y = a.hy = a.lvl + floatY(a.kind.spec) * a.s;
+      setMode(a, SWIM, a.rng.range(20, 60));
     }
-    deer('deer');
-  } else if (w.theme === 'links') {
+  };
+  /** A hawk or a buzzard soaring in circles over the back half of the hole. */
+  const soarers = (id: 'hawk' | 'buzzard') => {
+    for (let i = 0; i < want(id); i++) {
+      const a = add(id);
+      const m = w.path[Math.floor(w.path.length * rng.range(0.5, 0.95))];
+      a.cx = a.hx = m.x + rng.range(-25, 25);
+      a.cz = a.hz = m.z + rng.range(-25, 25);
+      a.ch = rng.range(22, 34);
+      a.cr = rng.range(28, 42);
+      a.x = a.cx + a.cr;
+      a.z = a.cz;
+      a.y = sim.floorAt(a.x, a.z) + a.ch;
+      a.air = true;
+      a.spd = 8;
+      setMode(a, SOAR, rng.range(30, 60));
+      a.sub = rng.next() < 0.5 ? 1 : -1;
+    }
+  };
+  /** One covey of quail or grouse on the ground just off the fairway. */
+  const covey = (id: 'quail' | 'grouse', need: number, o0: number, o1: number) => {
+    const nq = want(id);
+    if (!(nq > 0 && spots.edge(rng, need, spots.from(28), 0.92, o0, o1))) return;
+    const g = group();
+    g.cx = spots.x;
+    g.cz = spots.z;
+    for (let i = 0; i < nq; i++) {
+      const a = add(id);
+      a.group = g;
+      g.members.push(a);
+      if (!sim.pickGround(a, g.cx, g.cz, 0, 3.5, 0, 0, 0, 0.3, 'air')) {
+        a.tx = g.cx + i * 0.3;
+        a.tz = g.cz;
+        if (!sim.habitat.clearOfWalls(a.tx, a.tz, sim.keep(a.kind))) a.tx = g.cx;
+      }
+      onGround(a, a.tx, a.tz);
+      setMode(a, GROUND, a.rng.range(30, 90));
+    }
+  };
+  /** Rabbits or hares grazing apart, each `o0`..`o1` m past the fairway's edge on `need` ground. */
+  const grazers = (id: 'rabbit' | 'hare', need: number, o0: number, o1: number) => {
+    for (let i = 0; i < want(id); i++) {
+      if (!spots.edge(rng, need, spots.from(30), 0.95, o0, o1)) break;
+      const a = add(id);
+      onGround(a, spots.x, spots.z);
+      setMode(a, R_GRAZE, 1);
+      a.st = a.rng.range(0, 4);
+    }
+  };
+
+  switch (w.theme) {
+    case 'forest':
+      squirrels();
+      songbirds(['robin', 'junco']);
+      corvids('crow', F_FAIR | F_ROUGH, [Math.max(0.35, spots.from(40)), 0.8, -8, 2], 0.5, 0.4, 35);
+      ducks(false);
+      deer('deer');
+      break;
+    case 'urban':
+      // Tame: they let a golfer come nearer (THEME_LIFE), and keep to the lawns, off the paths.
+      squirrels();
+      songbirds(['robin', 'sparrow']);
+      corvids('crow', F_FAIR | F_ROUGH, [Math.max(0.35, spots.from(40)), 0.8, -8, 2], 0.5, 0.45, 40);
+      ducks(true);
+      // Where the mown lawn gives way to the longer grass under the trees and hedges.
+      grazers('rabbit', F_ROUGH, 3, 12);
+      break;
+    case 'highlands':
+      soarers('buzzard');
+      corvids('raven', F_DEEP | F_ROUGH | F_FAIR | F_ROCK, [Math.max(0.3, spots.from(40)), 0.85, -6, 8], 0.6, 0.5, 45);
+      // In the heather, a few meters off the short turf.
+      covey('grouse', F_DEEP, 2, 12);
+      grazers('hare', F_DEEP | F_ROUGH, 3, 14);
+      deer('reddeer');
+      break;
+    case 'links':
+      links();
+      break;
+    case 'desert':
+      soarers('hawk');
+      corvids('raven', F_DIRT | F_FAIR | F_ROUGH, [Math.max(0.3, spots.from(40)), 0.85, -6, 6], 0.6, 0.5, 40);
+      covey('quail', F_DIRT | F_SAND | F_ROUGH, 1, 8);
+      for (let i = 0; i < want('lizard'); i++) {
+        if (!spots.lizardRock(rng)) break;
+        const a = add('lizard');
+        onGround(a, spots.x, spots.z);
+        setMode(a, L_BASK, 1);
+        a.st = a.rng.range(3, 12);
+      }
+      for (let i = 0; i < want('jackrabbit'); i++) {
+        if (!spots.edge(rng, F_DIRT | F_ROUGH, spots.from(30), 0.95, 2, 10)) break;
+        const a = add('jackrabbit');
+        onGround(a, spots.x, spots.z);
+        setMode(a, R_GRAZE, 1);
+      }
+      deer('muledeer');
+      break;
+    default: {
+      const none: never = w.theme;
+      throw new Error(`No wildlife for theme ${String(none)}`);
+    }
+  }
+
+  /** Gulls, rabbits in the marram, and, where the hole meets the sea, pelicans and sanderlings. */
+  function links(): void {
     const coast = sim.habitat.coast;
     for (let i = 0; i < want('gull'); i++) {
       const a = add('gull');
@@ -274,13 +432,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         a.sub = a.rng.next() < 0.5 ? 1 : -1;
       }
     }
-    for (let i = 0; i < want('rabbit'); i++) {
-      if (!spots.edge(rng, F_DEEP, spots.from(30), 0.95, 1.5, 9)) break;
-      const a = add('rabbit');
-      onGround(a, spots.x, spots.z);
-      setMode(a, R_GRAZE, 1);
-      a.st = a.rng.range(0, 4);
-    }
+    grazers('rabbit', F_DEEP, 1.5, 9);
     if (coast) {
       // Two lines on the better tiers, out of step, so one comes past the hole every half minute or so.
       for (const [key, phase] of [['pelLine', 0], ['pelLine2', 1]] as const) {
@@ -334,7 +486,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
       let roost: Animal | null = null;
       for (let i = 0; i < want('pelStand'); i++) {
         const probe = makeAnimal(-1, KINDS.pelican, rng, 0);
-        const near = roost && sim.pickGround(probe, roost.x, roost.z, 1.8, 5, F_SHORE);
+        const near = roost && sim.pickGround(probe, roost.x, roost.z, 1.8, 5, F_SHORE, 0, 0, 0.3, 'air');
         if (near) {
           spots.x = probe.tx;
           spots.z = probe.tz;
@@ -371,7 +523,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
           const a = add('sanderling');
           a.group = g;
           g.members.push(a);
-          if (!sim.pickGround(a, g.cx, g.cz, 0, 4, F_WET)) {
+          if (!sim.pickGround(a, g.cx, g.cz, 0, 4, F_WET, 0, 0, 0.3, 'air')) {
             a.tx = g.cx + i * 0.3;
             a.tz = g.cz;
           }
@@ -380,77 +532,6 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         }
       }
     }
-  } else {
-    for (let i = 0; i < want('hawk'); i++) {
-      const a = add('hawk');
-      const m = w.path[Math.floor(w.path.length * rng.range(0.5, 0.95))];
-      a.cx = a.hx = m.x + rng.range(-25, 25);
-      a.cz = a.hz = m.z + rng.range(-25, 25);
-      a.ch = rng.range(22, 34);
-      a.cr = rng.range(28, 42);
-      a.x = a.cx + a.cr;
-      a.z = a.cz;
-      a.y = sim.floorAt(a.x, a.z) + a.ch;
-      a.air = true;
-      a.spd = 8;
-      setMode(a, SOAR, rng.range(30, 60));
-      a.sub = rng.next() < 0.5 ? 1 : -1;
-    }
-    if (want('raven') > 0 && spots.edge(rng, F_DIRT | F_FAIR | F_ROUGH, Math.max(0.3, spots.from(40)), 0.85, -6, 6)) {
-      const g = group();
-      g.cx = spots.x;
-      g.cz = spots.z;
-      for (let i = 0; i < want('raven'); i++) {
-        const a = add('raven');
-        a.group = g;
-        g.members.push(a);
-        if (!sim.pickGround(a, g.cx, g.cz, 0.6, 5, 0)) {
-          a.tx = g.cx + i;
-          a.tz = g.cz;
-        }
-        onGround(a, a.tx, a.tz);
-        setMode(a, GROUND, a.rng.range(15, 50));
-        const p = rng.next() < 0.5 ? sim.pickPerch(a, g.cx, g.cz, 3, 40, true, false, false) : null;
-        if (p) {
-          a.perch = p;
-          a.x = p.x;
-          a.y = p.y;
-          a.z = p.z;
-          setMode(a, PERCH, a.rng.range(10, 40));
-        }
-      }
-    }
-    const nq = want('quail');
-    if (nq > 0 && spots.edge(rng, F_DIRT | F_SAND | F_ROUGH, spots.from(28), 0.92, 1, 8)) {
-      const g = group();
-      g.cx = spots.x;
-      g.cz = spots.z;
-      for (let i = 0; i < nq; i++) {
-        const a = add('quail');
-        a.group = g;
-        g.members.push(a);
-        if (!sim.pickGround(a, g.cx, g.cz, 0, 3.5, 0)) {
-          a.tx = g.cx + i * 0.3;
-          a.tz = g.cz;
-        }
-        onGround(a, a.tx, a.tz);
-        setMode(a, GROUND, a.rng.range(30, 90));
-      }
-    }
-    for (let i = 0; i < want('lizard'); i++) {
-      if (!spots.lizardRock(rng)) break;
-      const a = add('lizard');
-      onGround(a, spots.x, spots.z);
-      setMode(a, L_BASK, 1);
-      a.st = a.rng.range(3, 12);
-    }
-    for (let i = 0; i < want('jackrabbit'); i++) {
-      if (!spots.edge(rng, F_DIRT | F_ROUGH, spots.from(30), 0.95, 2, 10)) break;
-      const a = add('jackrabbit');
-      onGround(a, spots.x, spots.z);
-      setMode(a, R_GRAZE, 1);
-    }
-    deer('muledeer');
   }
 
   sim.allocate();
@@ -462,14 +543,14 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
       const up = a.air;
       P[o + B_FOLD] = up ? 0.08 : 1;
       P[o + B_TUCK] = up ? 1 : a.mode === SWIM ? 0.7 : 0;
-      if (a.kind.id === 'pelican') {
+      if (a.kind.base === 'pelican') {
         P[o + B_RETRACT] = up ? 1 : 0.6;
         P[o + B_NECK] = up ? -0.55 : -0.15;
         P[o + B_HEADP] = up ? 0.55 : 1.2;
       }
-    } else if (a.kind.id === 'squirrel') {
+    } else if (a.kind.base === 'squirrel') {
       P[o + M_TAIL] = 2.1;
-    } else if (a.kind.id === 'jackrabbit') {
+    } else if (a.kind.base === 'jackrabbit') {
       P[o + M_TAIL] = -1.1;
     }
   }
@@ -540,12 +621,14 @@ class Spot {
     return false;
   }
 
-  water(rng: WildlifeSim['rng'], sea: boolean): boolean {
-    const probe = makeAnimal(-1, KINDS.drake, rng, 0);
+  /** Open water near the fairway: the sea, or a pond or creek (`pond`: a duck pond only). */
+  water(rng: WildlifeSim['rng'], sea: boolean, pond = false): boolean {
     const w = this.sim.world;
+    if (pond && !w.water.some(duckPond)) return false;
+    const probe = makeAnimal(-1, KINDS.drake, rng, 0);
     for (let i = 0; i < 40; i++) {
       const p = w.path[rng.int(w.path.length)];
-      if (this.sim.pickWater(probe, p.x, p.z, 0, 60, sea)) {
+      if (this.sim.pickWater(probe, p.x, p.z, 0, 60, sea) && (!pond || inPond(w, probe.tx, probe.tz))) {
         this.x = probe.tx;
         this.z = probe.tz;
         return true;
@@ -629,16 +712,19 @@ class Spot {
    * Where a group of deer grazes: beside the fairway but off it, well clear of the tee (so the
    * golfer there does not move them on) and of the basket, out of the line off the tee. In the
    * forest the edge of the trees, a clearing, or the margin of a creek or pond; in the desert open
-   * flats and wash edges among the junipers. Deer are there to be seen: a spot 30 to 80 m from
-   * the aim camera on the tee or where a drive lands, in its view and with most of the body clear
-   * of trunks, crowns, and brush, wins over any that is not. The best of a few hundred tries.
+   * flats and wash edges among the junipers; on the moor open heather and turf, against the sky
+   * and the hill rather than among the pines and the gorse. Deer are there to be seen: a spot 30
+   * to 80 m from the aim camera on the tee or where a drive lands, in its view and with most of the
+   * body clear of trunks, crowns, brush, and walls, wins over any that is not. The best of a few
+   * hundred tries.
    */
-  deer(rng: WildlifeSim['rng']): boolean {
+  deer(rng: WildlifeSim['rng'], k: KindDef): boolean {
     const sim = this.sim;
     const h = sim.habitat;
     const w = sim.world;
+    // Out in the light at the very edge of the trees is the woods' own picture.
     const forest = w.theme === 'forest';
-    const k = KINDS[forest ? 'deer' : 'muledeer'];
+    const band = THEME_LIFE[w.theme].deerBand;
     const tee = w.tees.pro;
     const fx = Math.sin(tee.heading);
     const fz = -Math.cos(tee.heading);
@@ -694,7 +780,7 @@ class Spot {
       if (inLine) continue;
       const pi = w.pathInfo(x, z);
       const off = Math.abs(pi.offset) - pi.halfWidth;
-      if (off < 4 || off > (forest ? 26 : 40)) continue;
+      if (off < 4 || off > band) continue;
       if (!deerGround(sim, k, x, z, 0.9)) continue;
       const trees = w.treesNear(x, z, 12, near);
       let tall = 0;
@@ -704,17 +790,30 @@ class Spot {
         else tall++;
       }
       let score = rng.next() * 0.6;
-      if (forest) {
-        // An edge: trees close by, the spot itself open.
-        score += Math.min(1, tall / 4) * (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) * 2;
-        if (f & (F_DEEP | F_ROUGH)) score += 0.4;
-        if (this.waterNear(x, z, 5)) score += 1.2;
-      } else {
-        // Among the junipers and the brush, by a sandy wash or a pond.
-        score += Math.min(1, (tall + low * 0.5) / 3) * 1.5;
-        if (this.flagNear(x, z, 3, F_SAND)) score += 0.6;
-        if (f & (F_DIRT | F_ROUGH)) score += 0.3;
-        if (this.waterNear(x, z, 5)) score += 1;
+      switch (w.theme) {
+        case 'forest':
+          // An edge: trees close by, the spot itself open.
+          score += Math.min(1, tall / 4) * (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) * 2;
+          if (f & (F_DEEP | F_ROUGH)) score += 0.4;
+          if (this.waterNear(x, z, 5)) score += 1.2;
+          break;
+        case 'highlands':
+          // Out on the open moor: nothing tall about it, little gorse, on the heather or the turf.
+          score += (tall === 0 ? 1.2 : 0) - Math.min(1, low / 4) * 0.8;
+          if (f & (F_DEEP | F_ROUGH)) score += 0.4;
+          if (this.waterNear(x, z, 5)) score += 0.6;
+          break;
+        case 'links':
+        case 'urban':
+          // No deer live here (CAST): nothing to choose between.
+          break;
+        case 'desert':
+          // Among the junipers and the brush, by a sandy wash or a pond.
+          score += Math.min(1, (tall + low * 0.5) / 3) * 1.5;
+          if (this.flagNear(x, z, 3, F_SAND)) score += 0.6;
+          if (f & (F_DIRT | F_ROUGH)) score += 0.3;
+          if (this.waterNear(x, z, 5)) score += 1;
+          break;
       }
       // The bend of a dogleg: where the eye goes on past the turn.
       if (bend && Math.hypot(x - bend.x, z - bend.z) < 25) score += 1;
@@ -770,7 +869,8 @@ class Spot {
           if (forest) score += (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) + (off < 10 ? 0.6 : 0);
         }
       }
-      if (score > best) {
+      // By a wall, only where the first of them has room to walk clear of another (see roomFor).
+      if (score > best && (!h.walled || roomFor(sim, k, x, z))) {
         best = score;
         sx = x;
         sz = z;
@@ -881,10 +981,12 @@ export function deerViews(sim: WildlifeSim): View[] {
 const SIGHT_X = [-0.6, 0, 0.6];
 const SIGHT_Y = [0.55, 0.95, 1.35];
 
+const sightWalls: WallBox[] = [];
+
 /**
  * How much of a deer standing at (x, z) shows from the eye at (ex, ey, ez), 0..1: of nine sight
- * lines (rump, middle, and nose; legs, body, and head), the share that no trunk, crown, shrub, or
- * rise of the ground cuts. A trunk in front hides a strip of the deer, not all of it.
+ * lines (rump, middle, and nose; legs, body, and head), the share that no trunk, crown, shrub,
+ * wall, or rise of the ground cuts. A trunk in front hides a strip of the deer, not all of it.
  */
 export function sightFrom(sim: WildlifeSim, ex: number, ey: number, ez: number, x: number, z: number, near: TreeInstance[]): number {
   const w = sim.world;
@@ -925,6 +1027,23 @@ export function sightFrom(sim: WildlifeSim, ex: number, ey: number, ez: number, 
             cut[k] = true;
             left--;
           }
+        }
+      }
+    }
+  }
+  // A wall between hides the heights it stands over, for all three lines across (they are close together).
+  const walls = sim.habitat.wallsAlong(ex, ez, x, z, 0.3, sightWalls);
+  for (let k = 0; k < walls.length && left > 0; k++) {
+    const b = walls[k];
+    if (!wallSpan(b, ex, ez, lx, lz, 0.3)) continue;
+    for (let j = 0; j < 3; j++) {
+      const y0 = ey + (gy + SIGHT_Y[j] - ey) * span.t0;
+      const y1 = ey + (gy + SIGHT_Y[j] - ey) * span.t1;
+      if (Math.min(y0, y1) >= b.y + b.top || Math.max(y0, y1) <= b.y + b.bottom) continue;
+      for (let i = 0; i < 3; i++) {
+        if (!cut[i * 3 + j]) {
+          cut[i * 3 + j] = true;
+          left--;
         }
       }
     }

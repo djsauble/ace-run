@@ -126,7 +126,7 @@ export interface Animal {
   ph: number;
   ph2: number;
   flapping: boolean;
-  /** Time left in the current beat or glide spell. */
+  /** Time left in the current beat or glide spell; for a deer, the sim time it may next search every way out of another (deer.ts part). */
   spell: number;
   tree: TreeInstance | null;
   /** Height on the trunk above its base, and the angle around it. */
@@ -181,6 +181,9 @@ export interface Animal {
   rch: number;
   /** How far the never-touch net moved it this update (m). */
   nudge: number;
+  /** A deer's ways out of another (bits, deer.ts squeezeOut) that failed it where it stands, and the one it is trying. */
+  nogo: number;
+  sqTry: number;
 }
 
 export function makeAnimal(id: number, kind: KindDef, rng: Rng, o: number): Animal {
@@ -200,6 +203,7 @@ export function makeAnimal(id: number, kind: KindDef, rng: Rng, o: number): Anim
     group: null, rank: 0, role: 0, callT: -999.5, air: false, dest: 0,
     cx: f, cz: f, cr: 20.5, ch: 10.5, gs: -1, t2: f, gt: f, gyaw: f, gpitch: f,
     gx0: 1e9, gz0: 1e9, gyaw0: f, gy0: f, gsl: f, sy0: f, sp0: 1e9, hw: f, rch: 0.5, nudge: f,
+    nogo: 0, sqTry: 0,
   };
 }
 

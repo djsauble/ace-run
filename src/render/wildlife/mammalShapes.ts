@@ -1,7 +1,8 @@
 /**
  * The furred mammals as detailed body plans (MammalForm): a western gray squirrel, a cottontail,
- * a black-tailed jackrabbit, a black-tailed deer, and a mule deer. Sizes are field-guide values in
- * meters; model space as in shapes.ts (+Z forward, +Y up, +X the animal's left).
+ * a black-tailed jackrabbit, a black-tailed deer, and a mule deer; and two re-dressed from them,
+ * a mountain hare and a red deer. Sizes are field-guide values in meters; model space as in
+ * shapes.ts (+Z forward, +Y up, +X the animal's left).
  */
 import { Color } from 'three';
 import type { MammalForm, MammalSpec, Paint, Part, V3 } from './shapes';
@@ -565,3 +566,144 @@ const MD = deerForm(true);
 export const BLACKTAIL: MammalSpec = fromForm(BT, deerPaint(false, BT), '#0f0b09', 'walk', [0, 0.1, -0.06]);
 /** Mule deer of the canyon country: paler, bigger ears, a white rump and a rope tail. */
 export const MULE_DEER: MammalSpec = fromForm(MD, deerPaint(true, MD), '#0f0b09', 'walk', [0, 0.1, -0.06]);
+
+/* ───────────────────────────── Re-dressed ───────────────────────────── */
+
+/** A mountain hare: the jackrabbit's body with shorter ears, gray-brown, a white tail all round. */
+const HARE_FORM: MammalForm = { ...JACK_FORM, ear: { ...JACK_FORM.ear, len: 0.1, w: 0.046 } };
+
+const MH = { back: '#6d6354', side: '#887c6a', belly: '#ebe7df', chest: '#c5bba9' };
+
+const harePaint: Paint = (part, u, v, p) => {
+  const d = down(v);
+  switch (part) {
+    case 'body': {
+      const c = counter(MH.back, MH.side, mix(MH.belly, MH.chest, sm(0.03, 0.09, p[2])), d, 0.76, 0.16);
+      return mottle(c, p, d > 0.8 ? 0.015 : 0.035, 15);
+    }
+    case 'neck':
+      return mottle(counter(MH.back, MH.side, MH.chest, d, 0.85, 0.1), p, 0.035, 15);
+    case 'head': {
+      if (dist(p, HARE_FORM.eye.c[0], HARE_FORM.eye.c[1], HARE_FORM.eye.c[2]) < 0.016) return '#ddd6c9';
+      return mottle(counter('#736b5e', '#8c8374', '#d3ccbf', d, 0.8, 0.1), p, 0.04, 35);
+    }
+    case 'nose':
+      return '#5a4c44';
+    case 'ear':
+      // Black tips, a gray-brown back, a pale hollow.
+      if (u > 0.8) return '#161412';
+      return d < 0.3 ? mix('#bfb3a2', '#a89b89', u) : d < 0.4 ? '#ded8cd' : mottle('#857c6e', p, 0.04, 60);
+    case 'tail':
+      return '#eeeae3';
+    case 'leg':
+      // Pale, furred feet.
+      if (u > 0.72) return mix('#c9c2b5', '#e4dfd6', u);
+      return mix(mottle(MH.side, p, 0.03, 15), v > 0.55 && v < 0.95 ? '#c4bcae' : '#958c7d', sm(0.25, 0.5, u));
+    case 'eyeShine':
+      return '#f4f4f4';
+    default:
+      return '#17120d';
+  }
+};
+
+export const MOUNTAIN_HARE: MammalSpec = fromForm(HARE_FORM, harePaint, '#1a1208', 'bound', [0, 0.025, -0.04]);
+
+/**
+ * A red deer: the black-tail's body with a short tail, and a stag's antlers sweeping up and back
+ * and wide, a brow tine forward, a tine half way, and a fork at the crown. The kind draws it a
+ * little larger.
+ */
+function redDeerForm(): MammalForm {
+  const R = BT.antlers!.root;
+  const at = (x: number, y: number, z: number): V3 => [x, R[1] + y, R[2] + z];
+  // Out and back from the skull, then up, the tips turning in a little at the crown.
+  const beam = [at(0.04, 0.02, -0.01), at(0.09, 0.1, -0.06), at(0.17, 0.2, -0.13), at(0.25, 0.3, -0.18), at(0.31, 0.41, -0.19), at(0.34, 0.51, -0.15), at(0.33, 0.6, -0.09)];
+  return {
+    ...BT,
+    tailFur: 0.06,
+    ear: { ...BT.ear, len: 0.15, w: 0.085 },
+    tail: { pts: [[0, 0.206, -0.48], [0, 0.175, -0.505], [0, 0.14, -0.518], [0, 0.115, -0.52]], r: [[0.032, 0.02], [0.036, 0.022], [0.028, 0.017], [0.012, 0.009]] },
+    antlers: {
+      root: R,
+      r0: 0.02,
+      r1: 0.006,
+      pts: [
+        beam,
+        // The brow tine, forward over the face.
+        [beam[1], at(0.11, 0.13, 0.03), at(0.12, 0.17, 0.11)],
+        // The trez, half way up, forward.
+        [beam[3], at(0.28, 0.36, -0.1), at(0.29, 0.41, -0.03)],
+        // The crown: a fork back from the top.
+        [beam[5], at(0.38, 0.58, -0.22), at(0.4, 0.63, -0.26)],
+      ],
+    },
+  };
+}
+
+function redDeerPaint(f: MammalForm): Paint {
+  const back = '#553422';
+  const side = '#73482f';
+  const belly = '#a89886';
+  const mane = '#3e2a1e';
+  const face = '#6a4630';
+  const patch = '#cbb593';
+  const E = f.eye;
+  // The pale rump patch, wide round the short tail, bordered darker.
+  const rump = (p: V3) => p[2] < -0.43 && p[1] > -0.03 && p[1] < 0.25 && Math.abs(p[0]) < 0.105;
+  const edge = (p: V3) => p[2] < -0.4 && p[1] > -0.06 && p[1] < 0.28 && Math.abs(p[0]) < 0.13;
+  const H = f.head.pts;
+  const a0 = H[0];
+  const a1 = H[H.length - 1];
+  const hl = Math.hypot(a1[1] - a0[1], a1[2] - a0[2]);
+  const along = (p: V3) => ((p[1] - a0[1]) * (a1[1] - a0[1]) + (p[2] - a0[2]) * (a1[2] - a0[2])) / (hl * hl);
+  return (part: Part, u, v, p) => {
+    const d = down(v);
+    switch (part) {
+      case 'body': {
+        if (rump(p)) return patch;
+        if (edge(p)) return mix(back, '#2c1d14', 0.5);
+        const c = counter(back, side, belly, d, 0.8, 0.1);
+        // The darker neck's color runs a little way back over the shoulders.
+        return mottle(mix(c, mane, sm(0.75, 0.95, u) * (1 - sm(0.4, 0.7, d)) * 0.6), p, d > 0.85 ? 0.02 : 0.05, 9);
+      }
+      case 'neck':
+        return mottle(counter(mane, mix(mane, side, 0.25), mix(mane, belly, 0.3), d, 0.8, 0.15), p, 0.05, 9);
+      case 'head': {
+        const t = along(p);
+        const er = Math.hypot(Math.abs(p[0]) - E.c[0], p[1] - E.c[1], p[2] - E.c[2]);
+        const base = counter(mix(face, back, 0.3), face, mix(face, belly, 0.5), d, 0.72, 0.12);
+        if (er < E.r * 1.3) return mix(base, '#cbbfae', 0.5);
+        if (d > 0.7 && t > 0.15) return mix(base, '#cdbfa8', sm(0.7, 0.8, d) * 0.7);
+        if (t > 0.8) return mix(base, '#3a2c24', sm(0.8, 0.9, t) * 0.5);
+        return mottle(base, p, 0.04, 14);
+      }
+      case 'nose':
+        return '#17120f';
+      case 'ear': {
+        if (u > 0.9) return '#2b211b';
+        if (d < 0.36) return mix('#cdbfac', '#ad9c86', u);
+        if (d < 0.46) return '#3e2e24';
+        return mix(face, back, 0.2);
+      }
+      case 'tail':
+        return d > 0.7 ? mix(patch, side, 0.35) : patch;
+      case 'leg': {
+        if (u > 0.93) return '#1b1714';
+        const outer = mix(side, '#6a4b36', sm(0.25, 0.6, u));
+        const inner = Math.max(0, Math.sin((v - 0.5) * Math.PI * 2.2)) * sm(0.12, 0.35, u) * (1 - sm(0.75, 0.92, u));
+        return mottle(mix(outer, '#bcae9a', 0.5 * inner), p, 0.04, 14);
+      }
+      case 'antler':
+        return mix('#5a4836', '#e2d6bf', sm(0.45, 1, u));
+      case 'eyeShine':
+        return '#f6f6f6';
+      default:
+        return '#0f0b09';
+    }
+  };
+}
+
+const RD = redDeerForm();
+
+/** Red deer of the highland moor: red-brown, a dark neck, a big pale rump patch. */
+export const RED_DEER: MammalSpec = fromForm(RD, redDeerPaint(RD), '#0f0b09', 'walk', [0, 0.1, -0.06]);

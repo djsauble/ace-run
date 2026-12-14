@@ -2,13 +2,23 @@
  * The animals: what each looks like (shapes.ts), how it moves, how far it lets a disc or a golfer
  * come, and what it says when it goes. Numbers are field-guide values, rounded.
  */
-import { BLACKTAIL, JACKRABBIT, MULE_DEER, RABBIT, SQUIRREL } from './mammalShapes';
-import { CROW, GULL, HAWK, JUNCO, LIZARD, MALLARD_DRAKE, MALLARD_HEN, PELICAN, QUAIL, RAVEN, ROBIN, SANDERLING, type Spec } from './shapes';
+import { F_DEEP, F_ROUGH } from './habitat';
+import { BLACKTAIL, JACKRABBIT, MOUNTAIN_HARE, MULE_DEER, RABBIT, RED_DEER, SQUIRREL } from './mammalShapes';
+import {
+  BUZZARD, CROW, GULL, HAWK, HOUSE_SPARROW, JUNCO, LIZARD, MALLARD_DRAKE, MALLARD_HEN, PELICAN, QUAIL, RAVEN, RED_GROUSE, ROBIN, SANDERLING,
+  type Spec,
+} from './shapes';
 
-export type KindId =
+/** The kinds with a body plan of their own. */
+export type BaseKindId =
   | 'squirrel' | 'robin' | 'junco' | 'crow' | 'drake' | 'hen'
   | 'pelican' | 'gull' | 'sanderling' | 'rabbit'
   | 'hawk' | 'raven' | 'quail' | 'lizard' | 'jackrabbit' | 'deer' | 'muledeer';
+
+/** Kinds that are another kind re-dressed: its body, gait, and habits in another coat. */
+export type RedressId = 'sparrow' | 'reddeer' | 'hare' | 'grouse' | 'buzzard';
+
+export type KindId = BaseKindId | RedressId;
 
 /** How a bird flies: steady beats, bursts with closed-wing bounds, beats between long glides, or almost all glide. */
 export type FlightStyle = 'flap' | 'bound' | 'flapGlide' | 'glide' | 'whirr';
@@ -17,7 +27,13 @@ export type GroundStyle = 'walk' | 'hop' | 'run' | 'bound' | 'scuttle' | 'crawl'
 
 export interface KindDef {
   id: KindId;
+  /** The kind whose habits it has: itself, or the kind it re-dresses. Brains branch on this, never on `id`. */
+  base: BaseKindId;
   spec: Spec;
+  /** Body size against the body plan, before the jitter (1 when unset). */
+  size?: number;
+  /** Habitat flags of the ground it forages on, where they differ from its base kind's. */
+  need?: number;
   /** A disc whose path comes this close stirs it (m). Nearer and faster stirs it more. */
   react: number;
   /** Inside this it at least turns to watch a passing disc (m). */
@@ -67,9 +83,12 @@ export function floatY(spec: Spec): number {
   return spec.rig === 'bird' ? spec.body.h * 0.18 : 0;
 }
 
-const kind = (k: KindDef) => k;
+const kind = (k: Omit<KindDef, 'base'>): KindDef => ({ ...k, base: k.id as BaseKindId });
 
-export const KINDS: Record<KindId, KindDef> = {
+/** Another kind in a new coat: its base's numbers unless `k` says otherwise. */
+const redress = (base: KindDef, k: Partial<KindDef> & { id: RedressId; spec: Spec }): KindDef => ({ ...base, ...k, base: base.base });
+
+const BASE: Record<BaseKindId, KindDef> = {
   squirrel: kind({
     id: 'squirrel', spec: SQUIRREL, react: 12, look: 22, golferClear: 9,
     ground: { style: 'bound', walk: 0.9, run: 5, stride: 0.32 }, fly: null,
@@ -169,6 +188,19 @@ export const KINDS: Record<KindId, KindDef> = {
     sound: { callChance: 0 }, jitter: 0.05, drawM: 560, standPitch: 0, farM: 45,
     wary: { golfer: 35, golferFlee: 20, disc: 25, discFlee: 12, landing: 18 },
   }),
+};
+
+export const KINDS: Record<KindId, KindDef> = {
+  ...BASE,
+  // The park's house sparrows hop and flit as the juncos do.
+  sparrow: redress(BASE.junco, { id: 'sparrow', spec: HOUSE_SPARROW }),
+  // Highland red deer: a little larger than a black-tail, a stag's antlers spread wide.
+  reddeer: redress(BASE.deer, { id: 'reddeer', spec: RED_DEER, size: 1.1, drawM: 560 }),
+  // A mountain hare lies up in the heather.
+  hare: redress(BASE.jackrabbit, { id: 'hare', spec: MOUNTAIN_HARE, need: F_DEEP | F_ROUGH }),
+  // Red grouse: a quail's habits at half again its size, feeding in the heather.
+  grouse: redress(BASE.quail, { id: 'grouse', spec: RED_GROUSE, size: 1.45, need: F_DEEP | F_ROUGH, sound: { wings: 'wildlifeWingsCovey', call: 'wildlifeGrouse', callChance: 0.7 } }),
+  buzzard: redress(BASE.hawk, { id: 'buzzard', spec: BUZZARD }),
 };
 
 export const KIND_SPECS: Record<string, Spec> = Object.fromEntries(Object.values(KINDS).map((k) => [k.id, k.spec]));

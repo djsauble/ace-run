@@ -478,6 +478,135 @@ export const QUAIL: BirdSpec = {
   },
 };
 
+/* ───────────────────────── Re-dressed birds ───────────────────────── */
+
+/** A stable 0..1 hash of a position, for streaks and barring. */
+const speck = (p: V3) => {
+  const m = Math.sin(p[0] * 311.7 + p[1] * 183.3 + p[2] * 271.9) * 43758.5453;
+  return m - Math.floor(m);
+};
+
+/**
+ * A cock house sparrow on the junco's body: gray crown, chestnut from the eye round the nape, pale
+ * cheek, black bib, streaked brown back, a white wing bar, pale gray below.
+ */
+export const HOUSE_SPARROW: BirdSpec = {
+  ...JUNCO,
+  paint(part, u, v, p) {
+    // Head center in model space: the neck top plus the head's offset.
+    const hy = JUNCO.neck.top[1] + JUNCO.head.c[1];
+    const hz = JUNCO.neck.top[2] + JUNCO.head.c[2];
+    switch (part) {
+      case 'body':
+        // The bib runs down onto the breast; the back is fine dark streaks on warm brown.
+        if (v > 0.3 && v < 0.7) return u > 0.72 ? '#25211d' : u > 0.58 ? '#9c978d' : '#b3aea4';
+        if (u < 0.2) return '#6f604e';
+        return speck(p) > 0.72 ? '#5a4330' : u > 0.75 ? '#7b5232' : '#86664a';
+      case 'neck':
+        if (v > 0.3 && v < 0.7) return '#201d1a';
+        return v < 0.15 || v > 0.85 ? '#7b4524' : '#8f8a80';
+      case 'head': {
+        const up = p[1] - hy;
+        const fwd = p[2] - hz;
+        if (up > 0.006) return '#76736d';
+        if (up < -0.007 && fwd > -0.004) return '#1f1c19';
+        if (fwd < 0.003 && up > -0.002 && Math.abs(p[0]) > 0.007) return '#7b4524';
+        return fwd > 0.012 ? '#3a3430' : '#d4cfc3';
+      }
+      case 'bill':
+        return '#2c2825';
+      case 'wingTop':
+        // One pale wing bar, buff rather than white so it does not break the wing into shards.
+        if (u < 0.4 && v > 0.3 && v < 0.37) return '#ab977a';
+        if (u > 0.7) return '#3d3026';
+        return v < 0.3 ? '#8a5d36' : speck(p) > 0.72 ? '#4c3826' : '#7c5b3c';
+      case 'wingBottom':
+        // Folded, its edge shows along the flank: no paler than the flank.
+        return '#8d7d6b';
+      case 'tail':
+        return '#4b3b2d';
+      case 'leg':
+        return '#a7897a';
+      default:
+        return '#0a0a0a';
+    }
+  },
+};
+
+/**
+ * A red grouse on the quail's body, with no topknot: dark red-brown finely barred black, darker
+ * on the belly, a red comb over the eye, pale feathered legs, a blackish tail.
+ */
+export const RED_GROUSE: BirdSpec = {
+  ...QUAIL,
+  crest: undefined,
+  // A shorter tail than the quail's, held lower.
+  tail: { ...QUAIL.tail, len: 0.045 },
+  paint(part, u, v, p) {
+    const hy = QUAIL.neck.top[1] + QUAIL.head.c[1];
+    const hz = QUAIL.neck.top[2] + QUAIL.head.c[2];
+    const bar = speck(p) > 0.68;
+    switch (part) {
+      case 'body':
+        if (v > 0.32 && v < 0.68) return u > 0.7 ? (bar ? '#341a10' : '#522818') : bar ? '#261610' : '#422317';
+        return bar ? '#28180f' : u > 0.6 ? '#5e301c' : '#5a331f';
+      case 'neck':
+        return bar ? '#341a10' : '#60311c';
+      case 'head': {
+        // The comb: a thin red crescent over each eye, clear of the eye itself.
+        if (p[1] - hy > 0.015 && Math.abs(p[0]) > 0.009 && p[2] - hz > 0 && p[2] - hz < 0.008) return '#b8281b';
+        return bar ? '#351c12' : '#5c2f1c';
+      }
+      case 'bill':
+        return '#2a2421';
+      case 'wingTop':
+        return bar ? '#2e1d17' : v < 0.3 ? '#5a331f' : '#4f3222';
+      case 'wingBottom':
+        return '#5b3d2a';
+      case 'tail':
+        return '#24170f';
+      case 'leg':
+        return '#d9d2c4';
+      default:
+        return '#121212';
+    }
+  },
+};
+
+/**
+ * A common buzzard on the hawk's body: dark brown above, a pale band across a brown breast, pale
+ * underwings with dark wrists and a dark trailing edge, and a gray-brown tail finely barred.
+ */
+export const BUZZARD: BirdSpec = {
+  ...HAWK,
+  paint(part, u, v, p) {
+    switch (part) {
+      case 'body':
+        if (v > 0.3 && v < 0.7) return u > 0.48 && u < 0.66 ? '#d8c6a4' : speck(p) > 0.55 ? '#5a3f2b' : '#7a5a3e';
+        return '#4f3828';
+      case 'neck':
+        return v > 0.35 && v < 0.65 ? '#7d5f44' : '#56402e';
+      case 'head':
+        return p[1] < 0.06 && p[2] > 0.14 ? '#cdb895' : '#5a412e';
+      case 'bill':
+        return u < 0.25 ? '#d8bf3a' : '#2c2c2c';
+      case 'wingTop':
+        return v < 0.35 && u < 0.5 ? '#5d4431' : '#45342a';
+      case 'wingBottom':
+        if (u > 0.88) return '#2b2420';
+        if (u > 0.4 && u < 0.56 && v < 0.35) return '#2d231b';
+        if (v > 0.84) return '#4a3d33';
+        return v < 0.3 ? '#6f5440' : '#ddd1bd';
+      case 'tail':
+        return u > 0.86 ? '#4d4036' : Math.floor(u * 7) % 2 ? '#6e6052' : '#998a76';
+      case 'leg':
+        return '#d9bd3c';
+      default:
+        return '#1a1a1a';
+    }
+  },
+};
+
 /* ────────────────────────────── Mammals ─────────────────────────────── */
 
 /* The squirrel, the rabbits, and the deer are in mammalShapes.ts. */

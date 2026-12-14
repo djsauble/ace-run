@@ -12,7 +12,7 @@ import type { Recipe } from './sfx';
 export const WILDLIFE_SOUNDS = [
   'wildlifeWingsSmall', 'wildlifeWingsLarge', 'wildlifeWingsHeavy', 'wildlifeWingsCovey',
   'wildlifeSquirrel', 'wildlifeGull', 'wildlifeCrow', 'wildlifeRaven', 'wildlifeDuck',
-  'wildlifeQuail', 'wildlifeHawk', 'wildlifePeep',
+  'wildlifeQuail', 'wildlifeHawk', 'wildlifePeep', 'wildlifeGrouse',
 ] as const;
 export type WildlifeSoundId = (typeof WILDLIFE_SOUNDS)[number];
 
@@ -119,6 +119,31 @@ export function renderWildlife(id: WildlifeSoundId, sr: number, rng: Rng, intens
       soften(out, sr, 6000);
       return out;
     }
+    case 'wildlifeGrouse': {
+      // A red grouse flushing: a hoarse "kowk", a run of quickening "ok-ok-ok", then "go-back, go-back".
+      const out = new Float32Array(Math.ceil(1.6 * sr));
+      note(out, sr, rng, 0, 0.2, (u) => 980 - 300 * u, (u) => Math.min(1, u * 14) * Math.pow(1 - u, 0.7), 0.45, 12, 0.6, 0.12);
+      noiseBurst(out, sr, rng, 0, 0.2, 1100, 1.4, 0.22, 0.01);
+      let t = 0.3;
+      let gap = 0.13;
+      const run = 4 + Math.round(3 * I);
+      for (let i = 0; i < run; i++) {
+        const f0 = rng.range(760, 840) * (1 - i * 0.03);
+        note(out, sr, rng, t, 0.06, (u) => f0 * (1 - 0.15 * u), (u) => Math.min(1, u * 10) * (1 - u), 0.4 * (1 - i * 0.06), 12, 0.6, 0.1);
+        noiseBurst(out, sr, rng, t, 0.05, 1000, 1.5, 0.14, 0.004);
+        t += gap;
+        gap = Math.max(0.07, gap * 0.88);
+      }
+      t += 0.1;
+      for (let k = 0; k < 2 && t < 1.35; k++) {
+        note(out, sr, rng, t, 0.07, (u) => 620 * (1 + 0.1 * u), (u) => Math.min(1, u * 10) * (1 - u), 0.32, 12, 0.6, 0.1);
+        note(out, sr, rng, t + 0.1, 0.11, (u) => 860 * (1 - 0.2 * u), (u) => Math.min(1, u * 12) * Math.pow(1 - u, 0.8), 0.4, 12, 0.6, 0.12);
+        noiseBurst(out, sr, rng, t + 0.1, 0.1, 1100, 1.4, 0.15, 0.006);
+        t += 0.3;
+      }
+      soften(out, sr, 3200);
+      return out;
+    }
     case 'wildlifePeep': {
       // Sanderlings: thin "twick" chips.
       const out = new Float32Array(Math.ceil(0.45 * sr));
@@ -136,7 +161,7 @@ export function renderWildlife(id: WildlifeSoundId, sr: number, rng: Rng, intens
 const PEAK: Record<WildlifeSoundId, number> = {
   wildlifeWingsSmall: 0.09, wildlifeWingsLarge: 0.13, wildlifeWingsHeavy: 0.15, wildlifeWingsCovey: 0.14,
   wildlifeSquirrel: 0.08, wildlifeGull: 0.075, wildlifeCrow: 0.13, wildlifeRaven: 0.12, wildlifeDuck: 0.11,
-  wildlifeQuail: 0.08, wildlifeHawk: 0.05, wildlifePeep: 0.07,
+  wildlifeQuail: 0.08, wildlifeHawk: 0.05, wildlifePeep: 0.07, wildlifeGrouse: 0.11,
 };
 
 function recipe(id: WildlifeSoundId): Recipe {

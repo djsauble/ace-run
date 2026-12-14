@@ -3,6 +3,8 @@
  *
  *   /?scene=wildlife-hole&course=cedar-hollow&hole=2&cam=tee&throw=1&t=1.5
  *
+ * course may be a stress hole: stress, or stress-<theme> (stress-urban, stress-highlands, ...).
+ *
  * The hole view is built as the game builds it (buildHoleView); if it carries no wildlife yet,
  * the scene adds its own. Time is stepped at a fixed 60 Hz, so a shot at `t` is the same every
  * load: `warm` seconds of quiet life with the golfer on the tee, then the throw, then `t`
@@ -23,8 +25,8 @@
 import { Vector3, type Object3D } from 'three';
 import { headingToDir } from '../../core/math';
 import { defaultSettings } from '../../core/storage';
-import type { DebugScene, GraphicsQuality, HoleView, SwingResult, TimeOfDayId, Vec3, WindState } from '../../core/types';
-import { buildHoleWorld } from '../../course';
+import type { CourseDef, DebugScene, GraphicsQuality, HoleView, SwingResult, ThemeId, TimeOfDayId, Vec3, WindState } from '../../core/types';
+import { buildHoleWorld, STRESS_THEMES, stressCourse } from '../../course';
 import { courseById } from '../../courses';
 import { DIFFICULTIES } from '../../data/difficulty';
 import { discById } from '../../data/discs';
@@ -46,9 +48,16 @@ declare global {
 
 const TIMES: TimeOfDayId[] = ['morning', 'midday', 'golden', 'overcast'];
 
+/** A course by id, or a stress hole: stress (the forest) or stress-<theme>. */
+function courseOf(id: string): CourseDef {
+  const theme = id === 'stress' ? 'forest' : id.startsWith('stress-') ? id.slice(7) : null;
+  if (theme && (STRESS_THEMES as string[]).includes(theme)) return stressCourse(theme as ThemeId);
+  return courseById(id);
+}
+
 const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const p = params;
-  const course = courseById(p.get('course') ?? 'cedar-hollow');
+  const course = courseOf(p.get('course') ?? 'cedar-hollow');
   const world = buildHoleWorld(course, Number(p.get('hole') ?? 2));
   const qp = p.get('quality');
   const quality = (qp && (QUALITY_ORDER as readonly string[]).includes(qp) ? qp : 'high') as GraphicsQuality;
@@ -233,8 +242,11 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
           }
           ang = Math.atan2(w[bi].x - animalAt.x, w[bi].z - animalAt.z) + Number(p.get('turn') ?? 0);
         }
-        const g = Math.max(animalAt.y, meshHeightAt(world, animalAt.x, animalAt.z));
-        cam.position.set(animalAt.x + Math.sin(ang) * dist, g + Number(p.get('up') ?? 1.6), animalAt.z + Math.cos(ang) * dist);
+        const cx = animalAt.x + Math.sin(ang) * dist;
+        const cz = animalAt.z + Math.cos(ang) * dist;
+        // Above its own ground as well as the animal's, so a rise between does not bury the camera.
+        const g = Math.max(animalAt.y, meshHeightAt(world, animalAt.x, animalAt.z), meshHeightAt(world, cx, cz));
+        cam.position.set(cx, g + Number(p.get('up') ?? 1.6), cz);
         cam.lookAt(animalAt.x, animalAt.y + Number(p.get('lookUp') ?? 0), animalAt.z);
       }
     } else {

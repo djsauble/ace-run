@@ -31,6 +31,16 @@ function make(c: string, h: number, quality: GraphicsQuality = 'high', seed = 0)
 
 const deerOf = (sim: WildlifeSim) => sim.animals.filter((a) => a.kind.wary);
 
+/** The courses with deer: the forest, the desert, and the moor. */
+const DEER_COURSES = ['cedar-hollow', 'copper-mesa', 'stag-moor'];
+/** Which deer each theme has. */
+const DEER_KIND: Record<string, string> = { forest: 'deer', desert: 'muledeer', highlands: 'reddeer' };
+/**
+ * Of the moor's twelve deer holes, how many at least show their deer from the tee (a third; the
+ * rest from where the drive lands, as on the other courses).
+ */
+const MOOR_FROM_TEE = 4;
+
 /** Holes with deer on High, by course (found once). */
 const withDeer = new Map<string, number[]>();
 function deerHoles(c: string): number[] {
@@ -78,18 +88,22 @@ function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, spe
 const CALM = [D_GRAZE, D_LOOK, D_GROOM, D_WALK];
 
 describe('deer placement', () => {
-  it('live on two holes in three of the forest and the desert, and never on the links', { timeout: 120_000 }, () => {
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+  it('live on two holes in three of the forest, the desert, and the moor, and never on the links or in the park', { timeout: 240_000 }, () => {
+    for (const c of DEER_COURSES) {
       const n = deerHoles(c).length;
       expect(n, c).toBeGreaterThanOrEqual(10);
       expect(n, c).toBeLessThanOrEqual(13);
     }
+    // The open moor always has room for them: exactly the twelve holes the hash picks.
+    expect(deerHoles('stag-moor').length).toBe(12);
     for (const h of [1, 4, 9, 18]) expect(deerOf(make('saltgrass-links', h, 'ultra')).length, `links ${h}`).toBe(0);
+    for (const hole of courseById('foundry-park').holes) expect(deerOf(make('foundry-park', hole.number, 'ultra')).length, `park ${hole.number}`).toBe(0);
     expect(castFor('links', 'ultra').deer ?? 0).toBe(0);
+    for (const d of ['deer', 'muledeer', 'reddeer']) expect(castFor('urban', 'ultra')[d] ?? 0).toBe(0);
   });
 
-  it('stand as one group, on open dry ground, well clear of the tee and the basket, in bounds', { timeout: 120_000 }, () => {
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+  it('stand as one group, on open dry ground, well clear of the tee and the basket, in bounds', { timeout: 180_000 }, () => {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c)) for (const [q, seed] of [['ultra', 0], ['high', 0], ['high', 1]] as const) {
         const sim = make(c, h, q, seed);
         const w = sim.world;
@@ -98,7 +112,7 @@ describe('deer placement', () => {
         expect(deer.filter((a) => a.role === ROLE_BUCK).length, `${c} ${h} bucks`).toBeLessThanOrEqual(1);
         for (const a of deer) {
           const where = `${c} ${h} ${q} seed ${seed} ${a.kind.id}#${a.id} at ${a.x.toFixed(1)},${a.z.toFixed(1)}`;
-          expect(a.kind.id, where).toBe(w.theme === 'forest' ? 'deer' : 'muledeer');
+          expect(a.kind.id, where).toBe(DEER_KIND[w.theme]);
           expect(w.waterLevelAt(a.x, a.z) > w.heightAt(a.x, a.z) + 0.02, `${where} in water`).toBe(false);
           expect(sim.habitat.at(a.x, a.z) & (F_DRY | F_OPEN), `${where} not open ground`).toBe(F_DRY | F_OPEN);
           expect(w.surfaceAt(a.x, a.z), `${where} on the green`).not.toBe('green');
@@ -112,10 +126,11 @@ describe('deer placement', () => {
     }
   });
 
-  it('scale with the tier, and the same holes have them on every tier and seed', { timeout: 120_000 }, () => {
+  it('scale with the tier, and the same holes have them on every tier and seed', { timeout: 180_000 }, () => {
     expect(castFor('forest', 'low').deer).toBe(1);
     expect(castFor('desert', 'low').muledeer).toBe(1);
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    expect(castFor('highlands', 'low').reddeer).toBe(1);
+    for (const c of DEER_COURSES) {
       for (const h of courseById(c).holes.map((x) => x.number)) {
         const on = deerHoles(c).includes(h);
         const n = (q: GraphicsQuality, seed = 0) => deerOf(make(c, h, q, seed)).length;
@@ -136,8 +151,8 @@ describe('deer placement', () => {
     }
   });
 
-  it('is the same every time for a hole and seed', { timeout: 60_000 }, () => {
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+  it('is the same every time for a hole and seed', { timeout: 90_000 }, () => {
+    for (const c of DEER_COURSES) {
       const h = deerHoles(c)[0];
       const a = deerOf(make(c, h)).map((x) => [x.x, x.z, x.mode, x.role]);
       const b = deerOf(make(c, h)).map((x) => [x.x, x.z, x.mode, x.role]);
@@ -147,9 +162,9 @@ describe('deer placement', () => {
 });
 
 describe('deer and the disc', () => {
-  it('never come within 2 m of a disc in flight, from any side, high or low, fast or slow', { timeout: 300_000 }, () => {
+  it('never come within 2 m of a disc in flight, from any side, high or low, fast or slow', { timeout: 450_000 }, () => {
     let tried = 0;
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c).slice(0, 6)) {
         const n = deerOf(make(c, h, 'ultra')).length;
         for (let i = 0; i < n; i++) {
@@ -172,9 +187,9 @@ describe('deer and the disc', () => {
     expect(tried).toBeGreaterThan(60);
   });
 
-  it('get clear in time of a throw from the tee that curves, fades, or drops onto them', { timeout: 300_000 }, () => {
+  it('get clear in time of a throw from the tee that curves, fades, or drops onto them', { timeout: 450_000 }, () => {
     let tried = 0;
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c).slice(0, 5)) {
         const n = deerOf(make(c, h, 'ultra')).length;
         for (let i = 0; i < n; i++) {
@@ -214,9 +229,9 @@ describe('deer and the disc', () => {
     expect(tried).toBeGreaterThan(40);
   });
 
-  it('get clear in time of a throw from down the fairway that curves onto them or just past them', { timeout: 300_000 }, () => {
+  it('get clear in time of a throw from down the fairway that curves onto them or just past them', { timeout: 450_000 }, () => {
     let tried = 0;
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c).slice(-4)) {
         const w = world(c, h);
         const n = deerOf(make(c, h, 'high', 5)).length;
@@ -268,9 +283,9 @@ describe('deer and the disc', () => {
   // steps by the real frame. The game tells the pace; a fast flight must still read as one, not as
   // a string of jumps.
   for (const pace of [4, 8]) {
-    it(`get clear of a flight played back at ${pace}x, and read its speed as it looks`, { timeout: 300_000 }, () => {
+    it(`get clear of a flight played back at ${pace}x, and read its speed as it looks`, { timeout: 450_000 }, () => {
       let tried = 0;
-      for (const c of ['cedar-hollow', 'copper-mesa']) {
+      for (const c of DEER_COURSES) {
         for (const h of deerHoles(c).slice(0, 4)) {
           const n = deerOf(make(c, h)).length;
           for (let i = 0; i < n; i++) {
@@ -425,8 +440,8 @@ describe('deer and the disc', () => {
     });
   }
 
-  it('bound away from a disc passing 10 m off, and only stare and walk from one passing 20 m off', { timeout: 120_000 }, () => {
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+  it('bound away from a disc passing 10 m off, and only stare and walk from one passing 20 m off', { timeout: 180_000 }, () => {
+    for (const c of DEER_COURSES) {
       const h = deerHoles(c)[1];
       for (const [miss, run] of [[10, true], [20, false]] as const) {
         const sim = make(c, h);
@@ -469,9 +484,9 @@ describe('deer and the disc', () => {
 });
 
 describe('deer over a long round', () => {
-  it('graze, walk, and stop only inside the stakes when left alone', { timeout: 300_000 }, () => {
+  it('graze, walk, and stop only inside the stakes when left alone', { timeout: 450_000 }, () => {
     let samples = 0;
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c)) {
         const sim = make(c, h, 'high', 0);
         const w = sim.world;
@@ -489,9 +504,9 @@ describe('deer over a long round', () => {
     expect(samples).toBeGreaterThan(5000);
   });
 
-  it('stay in bounds, off the green and out of water, and outside the rings round the tees and the basket while they move', { timeout: 300_000 }, () => {
+  it('stay in bounds, off the green and out of water, and outside the rings round the tees and the basket while they move', { timeout: 450_000 }, () => {
     let samples = 0;
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c).slice(0, 4)) {
         const sim = make(c, h, 'ultra', 3);
         const w = sim.world;
@@ -531,10 +546,10 @@ describe('deer over a long round', () => {
 });
 
 describe('deer among the brush and each other', () => {
-  it('never stand in a shrub, and keep 1.2 m between their bodies while they stand, graze, and at the end of a run', { timeout: 300_000 }, () => {
+  it('never stand in a shrub, and keep 1.2 m between their bodies while they stand, graze, and at the end of a run', { timeout: 450_000 }, () => {
     let samples = 0;
     const STANDING = [D_GRAZE, D_LOOK, D_GROOM, D_ALERT, D_BACK];
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c)) {
         for (const seed of [0, 3]) {
           const sim = make(c, h, 'ultra', seed);
@@ -622,9 +637,9 @@ describe('deer among the brush and each other', () => {
   // However two came to stand inside each other (a run cut short, the net's nudge), one walks out
   // at once, in about the same time of the hole's own clock at any pace.
   for (const pace of [1, 4]) {
-    it(`part at once when one stands inside another (${pace}x)`, () => {
+    it(`part at once when one stands inside another (${pace}x)`, { timeout: 60_000 }, () => {
       let tried = 0;
-      for (const c of ['cedar-hollow', 'copper-mesa']) {
+      for (const c of DEER_COURSES) {
         for (const h of deerHoles(c).slice(0, 3)) {
           const sim = make(c, h);
           sim.setPace(pace);
@@ -657,18 +672,18 @@ describe('deer among the brush and each other', () => {
     });
   }
 
-  it('stand where the player sees them: 30 to 80 m from the tee or the landing spot, in view, not hidden by the ground, on nearly every deer hole', { timeout: 120_000 }, () => {
+  it('stand where the player sees them: 30 to 80 m from the tee or the landing spot, in view, not hidden by the ground, on nearly every deer hole', { timeout: 180_000 }, () => {
     for (const seed of [0, 1]) {
-      let seen = 0;
-      let fromTee = 0;
-      let holes = 0;
+      // The open moor counted apart, so it cannot cover for a drop in the woods or the desert.
+      const tally = { wild: { seen: 0, fromTee: 0, holes: 0 }, moor: { seen: 0, fromTee: 0, holes: 0 } };
       const missed: string[] = [];
-      for (const c of ['cedar-hollow', 'copper-mesa']) {
+      for (const c of DEER_COURSES) {
         for (const h of deerHoles(c)) {
           const sim = make(c, h, 'high', seed);
           const w = sim.world;
           const deer = deerOf(sim);
-          holes++;
+          const t = tally[w.theme === 'highlands' ? 'moor' : 'wild'];
+          t.holes++;
           const tee = w.tees.pro;
           const fx = Math.sin(tee.heading);
           const fz = -Math.cos(tee.heading);
@@ -696,14 +711,19 @@ describe('deer among the brush and each other', () => {
             return clear >= 2;
           };
           const tee1 = deer.some((a) => inSight(views[0], a));
-          if (tee1) fromTee++;
-          if (tee1 || deer.some((a) => inSight(views[1], a))) seen++;
+          if (tee1) t.fromTee++;
+          if (tee1 || deer.some((a) => inSight(views[1], a))) t.seen++;
           else missed.push(`${c} ${h}`);
         }
       }
-      expect(seen, `seed ${seed}: ${seen} of ${holes} deer holes; not seen on ${missed.join(', ')}`).toBeGreaterThanOrEqual(holes - 3);
+      const { wild, moor } = tally;
+      expect(wild.seen, `seed ${seed}: ${wild.seen} of ${wild.holes} deer holes; not seen on ${missed.join(', ')}`).toBeGreaterThanOrEqual(wild.holes - 3);
       // The tee's view is the one every player has, and for longest.
-      expect(fromTee, `seed ${seed}: ${fromTee} of ${holes} deer holes seen from the tee`).toBeGreaterThanOrEqual(Math.floor(holes * 0.4));
+      expect(wild.fromTee, `seed ${seed}: ${wild.fromTee} of ${wild.holes} deer holes seen from the tee`).toBeGreaterThanOrEqual(Math.floor(wild.holes * 0.4));
+      // The moor is open: nothing there should hide them, from the tee or from where the drive lands.
+      expect(moor.holes, `seed ${seed}: moor deer holes`).toBe(12);
+      expect(moor.seen, `seed ${seed}: moor holes not seen: ${missed.join(', ')}`).toBe(moor.holes);
+      expect(moor.fromTee, `seed ${seed}: ${moor.fromTee} of ${moor.holes} moor holes seen from the tee`).toBeGreaterThanOrEqual(MOOR_FROM_TEE);
     }
   });
 });
@@ -712,41 +732,43 @@ describe('deer in plain view', () => {
   // The same sight lines the placement uses: trunks with their flare, crowns as drawn (a juniper
   // round, the lowest boughs hanging), brush, and the ground. Checked against renders of every deer
   // hole on seed 0, where it no longer claims a deer the frame does not show.
-  it('show on most deer holes from the tee or the landing spot, past trunks, crowns, and brush, and never behind the tee', { timeout: 120_000 }, () => {
+  it('show on most deer holes from the tee or the landing spot, past trunks, crowns, and brush, and never behind the tee', { timeout: 180_000 }, () => {
     for (const seed of [0, 1]) {
-      let seen = 0;
-      let fromTee = 0;
-      let holes = 0;
+      const tally = { wild: { seen: 0, fromTee: 0, holes: 0 }, moor: { seen: 0, fromTee: 0, holes: 0 } };
       const missed: string[] = [];
-      for (const c of ['cedar-hollow', 'copper-mesa']) {
+      for (const c of DEER_COURSES) {
         for (const h of deerHoles(c)) {
           const sim = make(c, h, 'high', seed);
           const w = sim.world;
           const deer = deerOf(sim);
-          holes++;
+          const n = tally[w.theme === 'highlands' ? 'moor' : 'wild'];
+          n.holes++;
           const views = deerViews(sim);
           const shown = (v: View) => deer.some((a) => {
             const d = Math.hypot(a.x - v.x, a.z - v.z);
             return d >= 30 && d <= 80 && ((a.x - v.x) * v.dx + (a.z - v.z) * v.dz) / d > Math.cos(0.56) && sightFrom(sim, v.x, v.y, v.z, a.x, a.z, []) >= 0.66;
           });
           const tee = shown(views[0]);
-          if (tee) fromTee++;
-          if (tee || shown(views[1])) seen++;
+          if (tee) n.fromTee++;
+          if (tee || shown(views[1])) n.seen++;
           else missed.push(`${c} ${h}`);
           const t = w.tees.pro;
           for (const a of deer) expect((a.x - t.x) * Math.sin(t.heading) - (a.z - t.z) * Math.cos(t.heading), `${c} ${h} seed ${seed}: behind the tee`).toBeGreaterThan(0);
         }
       }
-      // The densest redwood holes have no open line from either place; the rest do.
-      expect(seen, `seed ${seed}: ${seen} of ${holes} deer holes; not seen on ${missed.join(', ')}`).toBeGreaterThanOrEqual(holes - 4);
-      expect(fromTee, `seed ${seed}: ${fromTee} of ${holes} deer holes seen from the tee`).toBeGreaterThanOrEqual(Math.floor(holes * 0.4));
+      const { wild, moor } = tally;
+      // The densest redwood holes have no open line from either place; the rest do, and every one on the moor.
+      expect(wild.seen, `seed ${seed}: ${wild.seen} of ${wild.holes} deer holes; not seen on ${missed.join(', ')}`).toBeGreaterThanOrEqual(wild.holes - 4);
+      expect(wild.fromTee, `seed ${seed}: ${wild.fromTee} of ${wild.holes} deer holes seen from the tee`).toBeGreaterThanOrEqual(Math.floor(wild.holes * 0.4));
+      expect(moor.seen, `seed ${seed}: moor holes not seen: ${missed.join(', ')}`).toBe(moor.holes);
+      expect(moor.fromTee, `seed ${seed}: ${moor.fromTee} of ${moor.holes} moor holes seen from the tee`).toBeGreaterThanOrEqual(MOOR_FROM_TEE);
     }
   });
 });
 
 describe('deer and the golfer', () => {
-  it('stare and walk off from a golfer 30 m away, bound off from one 15 m away, and keep their distance after', { timeout: 120_000 }, () => {
-    for (const c of ['cedar-hollow', 'copper-mesa']) {
+  it('stare and walk off from a golfer 30 m away, bound off from one 15 m away, and keep their distance after', { timeout: 180_000 }, () => {
+    for (const c of DEER_COURSES) {
       for (const h of deerHoles(c).slice(0, 4)) {
         for (const [d, run] of [[30, false], [15, true]] as const) {
           const sim = make(c, h);

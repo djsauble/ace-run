@@ -10,7 +10,7 @@ import {
   R_DANGER, R_LOOK, R_MILD, R_STRONG, setMode, turnToward, wrap,
   type Animal,
 } from './animal';
-import { F_DEEP, F_DIRT, F_FOREST, F_ROCK, F_ROUGH } from './habitat';
+import { F_DEEP, F_DIRT, F_FOREST, F_ROCK, F_ROUGH, WALL_PAD } from './habitat';
 import { reach, standY } from './kinds';
 import type { WildlifeSim } from './sim';
 
@@ -53,8 +53,8 @@ export function placeOnGround(sim: WildlifeSim, a: Animal, bounce: number, extra
   a.air = false;
 }
 
-/** Runs or hops toward (tx, tz) with the kind's bounding gait. True on arrival. */
-function bound(sim: WildlifeSim, a: Animal, speed: number, dt: number, turn = 8): boolean {
+/** Runs or hops toward (tx, tz) with the kind's bounding gait; `run` from trouble. True on arrival. */
+function bound(sim: WildlifeSim, a: Animal, speed: number, dt: number, turn = 8, run = false): boolean {
   const k = a.kind;
   const P = sim.poses;
   const o = a.o;
@@ -74,7 +74,13 @@ function bound(sim: WildlifeSim, a: Animal, speed: number, dt: number, turn = 8)
   const step = Math.min(d, a.spd * dt);
   const nx = a.x + Math.sin(a.yaw) * step;
   const nz = a.z + Math.cos(a.yaw) * step;
-  if (step > 0 && sim.wet(nx, nz)) {
+  if (step > 0 && (sim.wet(nx, nz) || !sim.stepOk(a, nx, nz, run))) {
+    a.spd = 0;
+    // By a wall and still turning toward a mark it can reach: turn where it stands first.
+    if (sim.habitat.walled && Math.cos(wrap(want - a.yaw)) < 0.9) {
+      placeOnGround(sim, a, 0, 0, dt);
+      return false;
+    }
     a.tx = a.x;
     a.tz = a.z;
     a.spd = 0;
@@ -92,6 +98,28 @@ function bound(sim: WildlifeSim, a: Animal, speed: number, dt: number, turn = 8)
   const lift = k.spec.rig === 'lizard' ? 0 : Math.max(0, Math.sin(a.ph + 0.6)) * 0.35 * reach(k.spec) * a.s * amp;
   placeOnGround(sim, a, lift, k.spec.rig === 'lizard' ? 0 : -0.06 * amp * Math.cos(a.ph + 0.6), dt);
   return false;
+}
+
+/**
+ * Inside its keep-out of a wall (pushed there, or a run cut short): a spot clear of it to run on to,
+ * the nearest first. False when it is not, or walls close it in. Writes a.tx/tz.
+ */
+function getOut(sim: WildlifeSim, a: Animal): boolean {
+  return sim.inKeep(a) && (sim.runClear(a, 0, 0, 0, WALL_PAD + a.rch, null) || sim.pickOut(a));
+}
+
+/** Now and then (on a walled hole) for one at rest or at a walk: inside its keep-out, and off out of it. */
+function outNow(sim: WildlifeSim, a: Animal): boolean {
+  return sim.habitat.walled && (sim.frame + a.id) % 10 === 0 && getOut(sim, a);
+}
+
+/** A sideways dodge at (dvx, dvz) for one frame, short of a wall or paving. */
+function dodge(sim: WildlifeSim, a: Animal, dt: number): void {
+  const nx = a.x + a.dvx * dt;
+  const nz = a.z + a.dvz * dt;
+  if (!sim.stepOk(a, nx, nz, true)) return;
+  a.x = nx;
+  a.z = nz;
 }
 
 /** Head toward something being watched, or idle glances. */
@@ -122,6 +150,8 @@ export function squirrelBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       else toTrunk(sim, a, false);
     }
   }
+  // It never stays by a wall: found inside its keep-out on the ground, not running, it runs out of it.
+  if ((a.mode === S_FORAGE || a.mode === S_MOVE) && outNow(sim, a)) setMode(a, S_RUN, 20);
   const P = sim.poses;
   const o = a.o;
   a.mt += dt;
@@ -168,6 +198,11 @@ export function squirrelBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       ease(P, o + M_SIT, 0, 10, dt);
       head(sim, a, dt, 0);
       if (bound(sim, a, k.ground.run * 0.45, dt)) {
+        // Home is never by a wall.
+        if (getOut(sim, a)) {
+          setMode(a, S_RUN, 20);
+          break;
+        }
         setMode(a, S_FORAGE, 1);
         a.hx = a.x;
         a.hz = a.z;
@@ -190,10 +225,18 @@ export function squirrelBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       // A dodge first if the disc is on top of it, then the tree.
       if (a.t2 > 0) {
         a.t2 -= dt;
-        a.x += a.dvx * dt;
-        a.z += a.dvz * dt;
+        dodge(sim, a, dt);
       }
-      if (bound(sim, a, k.ground.run, dt, 14)) startClimb(sim, a);
+      if (bound(sim, a, k.ground.run, dt, 14, true)) {
+        // At the foot of its trunk it climbs; stopped short by a wall or paving it freezes and thinks
+        // again, but by a wall it runs on at once: for a trunk it can reach straight, else clear of it.
+        const t = a.tree;
+        const h = sim.habitat;
+        if (!t || (!h.walled && !h.paved) || len2(a.x - t.x, a.z - t.z) < h.trunkRadius(t, 0.15) + 0.6) startClimb(sim, a);
+        else if (sim.inKeep(a) && sim.nearestClimb(a.x, a.z, 30, 0, 0)) toTrunk(sim, a, true);
+        else if (getOut(sim, a)) a.mt = 0;
+        else setMode(a, S_FREEZE, a.rng.range(0.4, 1));
+      }
       break;
     }
     case S_CLIMB:
@@ -380,9 +423,11 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
   const o = a.o;
   a.mt += dt;
   a.st -= dt;
-  const need = k.id === 'rabbit' ? F_DEEP | F_ROUGH : F_DIRT | F_ROUGH;
+  const need = k.need ?? (k.base === 'rabbit' ? F_DEEP | F_ROUGH : F_DIRT | F_ROUGH);
   // A jackrabbit at rest holds its tail down against the rump, its black top to the world.
-  const jack = k.id === 'jackrabbit';
+  const jack = k.base === 'jackrabbit';
+  // It never stays by a wall: found inside its keep-out at rest or at a walk, it runs out of it.
+  if (a.mode !== R_BOLT && a.mode !== R_FREEZE && outNow(sim, a)) runOff(a);
   switch (a.mode) {
     case R_GRAZE:
       if (a.sub === 1) {
@@ -412,7 +457,7 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       break;
     case R_SITUP:
       // Up on the haunches, ears tall, looking about.
-      placeOnGround(sim, a, (k.id === 'jackrabbit' ? 0.03 : 0.02) * a.s, -0.65, dt);
+      placeOnGround(sim, a, (jack ? 0.03 : 0.02) * a.s, -0.65, dt);
       ease(P, o + M_SIT, 0.8, 6, dt);
       // Sat up, the tail still pressed down: from behind, its black top shows, not the white under it.
       if (jack) ease(P, o + M_TAIL, -1.1, 4, dt);
@@ -430,7 +475,7 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       head(sim, a, dt, 0.1);
       if (a.mt > a.md) {
         if (a.sub === 1) bolt(sim, a);
-        else if (toCover(sim, a, 6, 16)) setMode(a, R_MOVE, 15);
+        else if (toCover(sim, a, 6, 16, false)) setMode(a, R_MOVE, 15);
         else setMode(a, R_GRAZE, 1);
       }
       break;
@@ -442,10 +487,7 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       ease(P, o + M_TAIL, 1.2, 8, dt);
       // Zigzag: the aim jumps side to side every few bounds.
       a.t2 -= dt;
-      if (a.t2 > 0.35) {
-        a.x += a.dvx * dt;
-        a.z += a.dvz * dt;
-      }
+      if (a.t2 > 0.35) dodge(sim, a, dt);
       if (a.t2 <= 0) {
         a.t2 = a.rng.range(0.35, 0.7);
         a.sub = -a.sub || 1;
@@ -455,13 +497,15 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       const dx = gx - a.x;
       const dz = gz - a.z;
       const d = len2(dx, dz) || 1;
-      const zig = Math.min(d * 0.4, 4) * a.sub;
+      // Straight while by a wall: a zig could carry it into one.
+      const zig = sim.inKeep(a) ? 0 : Math.min(d * 0.4, 4) * a.sub;
       a.tx = gx + (-dz / d) * zig;
       a.tz = gz + (dx / d) * zig;
-      const done = bound(sim, a, k.ground.run, dt, 9);
+      const done = bound(sim, a, k.ground.run, dt, 9, true);
       a.tx = gx;
       a.tz = gz;
-      if (done || d < 0.8) setMode(a, R_HIDE, a.rng.range(6, 15));
+      // Stopped by a wall, it runs on clear of it: it lies up nowhere near one.
+      if ((done || d < 0.8) && !getOut(sim, a)) setMode(a, R_HIDE, a.rng.range(6, 15));
       break;
     }
     case R_HIDE:
@@ -471,6 +515,10 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       if (jack) ease(P, o + M_TAIL, -1.1, 4, dt);
       head(sim, a, dt, 0.1);
       if (a.mt > a.md && a.alarm < 0.1) {
+        if (getOut(sim, a)) {
+          runOff(a);
+          break;
+        }
         a.hx = a.x;
         a.hz = a.z;
         setMode(a, R_GRAZE, 1);
@@ -481,6 +529,11 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       ease(P, o + M_EARS, 0.4, 6, dt);
       head(sim, a, dt, 0);
       if (bound(sim, a, k.ground.run * 0.3, dt, 6)) {
+        // Home is never by a wall.
+        if (getOut(sim, a)) {
+          runOff(a);
+          break;
+        }
         a.hx = a.x;
         a.hz = a.z;
         setMode(a, R_GRAZE, 1);
@@ -512,17 +565,28 @@ function rabbitReact(sim: WildlifeSim, a: Animal, lvl: number): void {
 }
 
 function bolt(sim: WildlifeSim, a: Animal): void {
-  if (!toCover(sim, a, 15, 35) && !sim.pickGround(a, a.x, a.z, 15, 30, 0, a.ex, a.ez)) {
-    a.tx = a.x + a.ex * 20;
-    a.tz = a.z + a.ez * 20;
+  if (!toCover(sim, a, 15, 35, true) && !sim.pickGround(a, a.x, a.z, 15, 30, 0, a.ex, a.ez, 0.3, 'run')) {
+    if (!sim.habitat.walled) {
+      a.tx = a.x + a.ex * 20;
+      a.tz = a.z + a.ez * 20;
+    } else if (!sim.pickGround(a, a.x, a.z, 8, 30, 0, a.ex, a.ez, 0.3, 'run') && !sim.runClear(a, 8, a.ex, a.ez, WALL_PAD + a.rch, null) && !sim.runClear(a, 0, a.ex, a.ez, WALL_PAD + a.rch, null)) {
+      // Walled in all round: nowhere to run that is not by a wall.
+      a.tx = a.x;
+      a.tz = a.z;
+    }
   }
+  runOff(a);
+}
+
+/** Off at a run to (tx, tz). */
+function runOff(a: Animal): void {
   setMode(a, R_BOLT, 12);
   a.sub = 1;
   a.t2 = 0;
 }
 
-/** Picks the edge of a shrub between rMin and rMax away, in the escape direction. */
-function toCover(sim: WildlifeSim, a: Animal, rMin: number, rMax: number): boolean {
+/** Picks the edge of a shrub between rMin and rMax away, in the escape direction, to go to at a run or a walk. */
+function toCover(sim: WildlifeSim, a: Animal, rMin: number, rMax: number, run: boolean): boolean {
   const list = sim.habitat.cover;
   let best: TreeInstance | null = null;
   let bestScore = -Infinity;
@@ -548,6 +612,7 @@ function toCover(sim: WildlifeSim, a: Animal, rMin: number, rMax: number): boole
   const x = best.x + (dx / d) * r;
   const z = best.z + (dz / d) * r;
   if (!sim.groundOk(x, z, 0, a.kind, 0.1)) return false;
+  if (sim.habitat.walled && !sim.wayOk(a, x, z, run)) return false;
   a.tx = x;
   a.tz = z;
   return true;
@@ -624,10 +689,9 @@ export function lizardBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       }
       if (a.t2 > 0) {
         a.t2 -= dt;
-        a.x += a.dvx * dt;
-        a.z += a.dvz * dt;
+        dodge(sim, a, dt);
       }
-      if (bound(sim, a, k.ground.run, dt, 16) || a.mt > a.md) {
+      if (bound(sim, a, k.ground.run, dt, 16, true) || a.mt > a.md) {
         a.sub = 1;
         a.st = 0.2;
       }

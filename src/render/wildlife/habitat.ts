@@ -1,10 +1,12 @@
 /**
  * Where animals may be on one hole, worked out once from its HoleWorld: a 2 m raster of ground
  * flags (surface, water, sea, shore, near the fairway, and the places nobody stands: tee pads,
- * the green, the fairway in front of the tee), climbable trunks, perches, warm rocks, cover, and
+ * the green, the fairway in front of the tee, paving, under a wall), climbable trunks, perches
+ * (treetops, crowns, shrubs, and the tops of walls and standing stones), warm rocks, cover, and
  * the coastline. Queries during play read these tables and allocate nothing.
  */
-import type { HoleWorld, RockInstance, SurfaceType, TreeInstance, Vec2 } from '../../core/types';
+import type { HoleWorld, RockInstance, SurfaceType, ThemeId, TreeInstance, Vec2, WallBox } from '../../core/types';
+import { wallBoxDistance } from '../../course/walls';
 import { trunkRadiusAt } from '../../physics/colliders';
 import { meshHeightAt } from '../terrain/splat';
 import { seaOutline } from '../terrain/water';
@@ -27,6 +29,35 @@ export const F_NEAR = 2048;
 export const F_SHORE = 4096;
 /** Sand at the sea's edge. */
 export const F_WET = 8192;
+/** Paving (surface `path`): nothing lives on it. */
+export const F_PAVE = 16384;
+
+/**
+ * What each theme's wildlife makes of its ground. `band`: how far past the fairway's edge an
+ * animal is worth placing and drawing (m), wide where the view is open. `tame`: the share of its
+ * wild cousins' distance from a golfer an animal keeps (park animals are used to people).
+ * `deerBand`: how far past the fairway's edge a group of deer may graze (m): near it in the woods,
+ * where the trees close in, farther out on open ground. The links and the park have no deer.
+ */
+export const THEME_LIFE: Record<ThemeId, { band: number; tame: number; deerBand: number }> = {
+  forest: { band: 18, tame: 1, deerBand: 26 },
+  links: { band: 40, tame: 1, deerBand: 40 },
+  desert: { band: 32, tame: 1, deerBand: 40 },
+  urban: { band: 28, tame: 2 / 3, deerBand: 40 },
+  highlands: { band: 40, tame: 1, deerBand: 40 },
+};
+
+/** No animal stands nearer a wall's footprint than this (m), whatever its size. */
+export const WALL_PAD = 0.3;
+/**
+ * Animals do not live by walls: nowhere a deer stands, grazes, or walks to is nearer a wall's
+ * footprint than KEEP_DEER (m), nor KEEP_FOOT for anything else on foot. Only a run from a disc or
+ * a golfer may pass nearer, so nothing is ever caught between a wall and a disc.
+ */
+export const KEEP_DEER = 6;
+export const KEEP_FOOT = 3;
+/** A spot to go to keeps this much more (m): an animal settles near its mark, not on it. */
+export const KEEP_SPARE = 0.3;
 
 const CELL = 2;
 /** A crown whose base is under this (m) is brush to a deer, measured at its body's height (m). */
@@ -37,11 +68,12 @@ export interface Perch {
   x: number;
   y: number;
   z: number;
-  tree: TreeInstance;
+  /** The tree it sways with; none on a wall. */
+  tree: TreeInstance | null;
   /** Height above the tree's base, for wind sway. */
   h: number;
-  /** Top of a snag or a conifer's leader, the outside of a crown, or the top of a shrub. */
-  kind: 'top' | 'crown' | 'shrub';
+  /** Top of a snag or a conifer's leader, the outside of a crown, the top of a shrub, or the top of a wall, post, or standing stone. */
+  kind: 'top' | 'crown' | 'shrub' | 'wall';
 }
 
 export interface Coast {
@@ -95,6 +127,10 @@ export class Habitat {
   /** Fairway direction from the tee, for keeping the line in front of a tee clear. */
   private readonly near: TreeInstance[] = [];
   private readonly rocksNear: RockInstance[] = [];
+  private readonly wallsScratch: WallBox[] = [];
+  /** The hole has walls, or paving: only then do the checks for them cost anything. */
+  readonly walled: boolean;
+  readonly paved: boolean;
 
   constructor(world: HoleWorld) {
     this.world = world;
@@ -104,12 +140,14 @@ export class Habitat {
     this.cols = Math.max(1, Math.ceil((b.maxX - b.minX) / CELL));
     this.rows = Math.max(1, Math.ceil((b.maxZ - b.minZ) / CELL));
     this.flags = new Uint16Array(this.cols * this.rows);
-    const band = world.theme === 'forest' ? 18 : world.theme === 'links' ? 40 : 32;
+    const band = THEME_LIFE[world.theme].band;
+    this.walled = world.walls.length > 0;
+    let paved = false;
     const seas = world.water.filter((w) => w.kind === 'sea');
     const seaBoxes = seas.map((w) => box(w.polygon));
     const surfBit: Partial<Record<SurfaceType, number>> = {
       fairway: F_FAIR, green: F_FAIR, rough: F_ROUGH, deepRough: F_DEEP, forestFloor: F_FOREST,
-      sand: F_SAND, dirt: F_DIRT, rock: F_ROCK, path: F_DIRT,
+      sand: F_SAND, dirt: F_DIRT, rock: F_ROCK, path: F_PAVE,
     };
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {
@@ -130,6 +168,7 @@ export class Habitat {
           }
         } else {
           f |= F_DRY | (surfBit[s] ?? 0);
+          if (s === 'path') paved = true;
           if (this.standable(x, z, s)) f |= F_OPEN;
         }
         const pi = world.pathInfo(x, z);
@@ -161,6 +200,7 @@ export class Habitat {
         }
       }
     }
+    this.paved = paved;
     const far = seas.length > 0 ? seaOutline(world) : null;
     this.farSea = far ? far.coarse : null;
     this.farBox = far ? box(far.coarse) : [0, 0, 0, 0];
@@ -173,7 +213,8 @@ export class Habitat {
         if (t.height > 0.8) this.perches.push({ x: t.x, y: t.y + t.height * 0.95, z: t.z, tree: t, h: t.height * 0.95, kind: 'shrub' });
         continue;
       }
-      if (t.height >= 7 && t.trunkRadius >= 0.12) this.climbs.push(t);
+      // A squirrel lives round its trunk: none by a wall.
+      if (t.height >= 7 && t.trunkRadius >= 0.12 && this.clearOfWalls(t.x, t.z, KEEP_FOOT + t.trunkRadius + 0.6)) this.climbs.push(t);
       if (t.archetype === 'snag' || t.archetype === 'conifer') {
         // Feet on the very top: the broken column of a snag, the leader of a conifer.
         this.perches.push({ x: t.x, y: t.y + t.height, z: t.z, tree: t, h: t.height, kind: 'top' });
@@ -194,6 +235,12 @@ export class Habitat {
       }
     }
     for (const r of world.rocks) if (r.radius >= 0.55 && this.isNear(r.x, r.z)) this.rocks.push(r);
+    // The top of a wall, a post, or a standing stone, where a crow or a raven sits. Not a railing's
+    // spikes, and not over an opening.
+    for (const b of world.walls) {
+      if (b.kind === 'railing' || b.bottom > 0 || !this.isNear(b.x, b.z)) continue;
+      this.perches.push({ x: b.x, y: b.y + b.top, z: b.z, tree: null, h: b.top, kind: 'wall' });
+    }
     this.shade = this.shadeRaster();
   }
 
@@ -243,7 +290,8 @@ export class Habitat {
 
   private standable(x: number, z: number, s: SurfaceType): boolean {
     const w = this.world;
-    if (s === 'tee' || s === 'green') return false;
+    if (s === 'tee' || s === 'green' || s === 'path') return false;
+    if (this.walled && !this.clearOfWalls(x, z, 0.5)) return false;
     for (const id of ['pro', 'am'] as const) {
       const t = w.tees[id];
       const dx = x - t.x;
@@ -492,8 +540,9 @@ export class Habitat {
     return meshHeightAt(this.world, x, z);
   }
 
-  /** Clear of trunks (with `pad` m to spare) and rocks. */
+  /** Clear of trunks (with `pad` m to spare), rocks, and walls (with WALL_PAD more). */
   clearOfObstacles(x: number, z: number, pad: number): boolean {
+    if (this.walled && !this.clearOfWalls(x, z, pad + WALL_PAD)) return false;
     const near = this.world.treesNear(x, z, 4, this.near);
     for (let i = 0; i < near.length; i++) {
       const t = near[i];
@@ -520,6 +569,8 @@ export class Habitat {
    * body (a juniper's, say), as wide as it is at that height. A deer may not stand or walk in it.
    */
   clearOfBrush(x: number, z: number, pad: number): boolean {
+    // A wall is brush that does not give.
+    if (this.walled && !this.clearOfWalls(x, z, pad + WALL_PAD)) return false;
     // A pinyon's low crown reaches 4 m.
     const near = this.world.treesNear(x, z, 5, this.near);
     for (let i = 0; i < near.length; i++) {
@@ -535,10 +586,176 @@ export class Habitat {
     return true;
   }
 
+  /** No wall box's footprint within `pad` m. */
+  clearOfWalls(x: number, z: number, pad: number): boolean {
+    return !this.walled || this.world.wallsNear(x, z, pad, this.wallsScratch).length === 0;
+  }
+
+  /** Distance to the nearest wall box's footprint, or `r` when none is nearer (m). */
+  wallGap(x: number, z: number, r: number): number {
+    if (!this.walled) return r;
+    const near = this.world.wallsNear(x, z, r, this.wallsScratch);
+    let d = r;
+    for (let i = 0; i < near.length; i++) {
+      const g = wallBoxDistance(near[i], x, z);
+      if (g < d) d = g;
+    }
+    return d;
+  }
+
+  /** The straight line from (x0, z0) to (x1, z1) passes within `pad` m of a wall's footprint. */
+  wallAcross(x0: number, z0: number, x1: number, z1: number, pad: number): boolean {
+    if (!this.walled) return false;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const half = Math.sqrt(dx * dx + dz * dz) / 2;
+    const near = this.world.wallsNear(x0 + dx / 2, z0 + dz / 2, half + pad, this.wallsScratch);
+    for (let i = 0; i < near.length; i++) if (wallSpan(near[i], x0, z0, dx, dz, pad)) return true;
+    return false;
+  }
+
+  /**
+   * The straight way from (x0, z0) to (x1, z1) keeps `m` m off every wall's footprint, or, from a
+   * start already nearer one than that, comes no nearer to it.
+   */
+  wayClear(x0: number, z0: number, x1: number, z1: number, m: number): boolean {
+    if (!this.walled) return true;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const half = Math.sqrt(dx * dx + dz * dz) / 2;
+    const near = this.world.wallsNear(x0 + dx / 2, z0 + dz / 2, half + m, this.wallsScratch);
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      const d0 = wallBoxDistance(b, x0, z0);
+      if (segBoxGap(b, x0, z0, dx, dz) < (d0 < m ? d0 : m) - 1e-6) return false;
+    }
+    return true;
+  }
+
+  /** Wall boxes whose footprint comes within `pad` m of the line from (x0, z0) to (x1, z1), into `out`. */
+  wallsAlong(x0: number, z0: number, x1: number, z1: number, pad: number, out: WallBox[]): WallBox[] {
+    out.length = 0;
+    if (!this.walled) return out;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const half = Math.sqrt(dx * dx + dz * dz) / 2;
+    const near = this.world.wallsNear(x0 + dx / 2, z0 + dz / 2, half + pad, this.wallsScratch);
+    for (let i = 0; i < near.length; i++) if (wallSpan(near[i], x0, z0, dx, dz, pad)) out.push(near[i]);
+    return out;
+  }
+
+  /** On paving, at this exact point (the raster is 2 m; paving has ruled edges). */
+  onPaving(x: number, z: number): boolean {
+    if (!this.paved) return false;
+    // Only near a paved cell is the exact test worth its cost; a strip 2 m wide or more always
+    // holds a cell center.
+    const c = Math.floor((x - this.x0) / CELL);
+    const r = Math.floor((z - this.z0) / CELL);
+    let near = false;
+    for (let dr = -1; dr <= 1 && !near; dr++) {
+      const rr = r + dr;
+      if (rr < 0 || rr >= this.rows) continue;
+      for (let dc = -1; dc <= 1; dc++) {
+        const cc = c + dc;
+        if (cc >= 0 && cc < this.cols && this.flags[rr * this.cols + cc] & F_PAVE) {
+          near = true;
+          break;
+        }
+      }
+    }
+    return near && this.world.surfaceAt(x, z) === 'path';
+  }
+
   /** Trunk radius of a tree at a height above its base, as physics and the drawn tree have it. */
   trunkRadius(t: TreeInstance, h: number): number {
     return trunkRadiusAt(t, h);
   }
+}
+
+/** Where wallSpan last found a line inside a box: the share of the way along it, in and out. */
+export const span = { t0: 0, t1: 0 };
+
+/**
+ * Whether the line from (x0, z0) along (dx, dz), from 0 to 1 of the way, passes within `pad` m of
+ * the box's footprint; if so `span` holds where it goes in and out. Allocates nothing.
+ */
+export function wallSpan(b: WallBox, x0: number, z0: number, dx: number, dz: number, pad: number): boolean {
+  // In the box's own frame: along its run and across it, each slab widened by `pad`.
+  const sx = Math.sin(b.heading);
+  const sz = -Math.cos(b.heading);
+  const ax = (x0 - b.x) * sx + (z0 - b.z) * sz;
+  const az = -(x0 - b.x) * sz + (z0 - b.z) * sx;
+  const ux = dx * sx + dz * sz;
+  const uz = -dx * sz + dz * sx;
+  let t0 = 0;
+  let t1 = 1;
+  for (let k = 0; k < 2; k++) {
+    const p0 = k === 0 ? ax : az;
+    const u = k === 0 ? ux : uz;
+    const h = (k === 0 ? b.halfLength : b.halfThickness) + pad;
+    if (Math.abs(u) < 1e-9) {
+      if (p0 < -h || p0 > h) return false;
+      continue;
+    }
+    let ta = (-h - p0) / u;
+    let tb = (h - p0) / u;
+    if (ta > tb) {
+      const q = ta;
+      ta = tb;
+      tb = q;
+    }
+    if (ta > t0) t0 = ta;
+    if (tb < t1) t1 = tb;
+    if (t0 > t1) return false;
+  }
+  span.t0 = t0;
+  span.t1 = t1;
+  return true;
+}
+
+/** Least distance (m) from the line from (x0, z0) along (dx, dz), 0 to 1 of the way, to the box's footprint. */
+export function segBoxGap(b: WallBox, x0: number, z0: number, dx: number, dz: number): number {
+  const t0 = span.t0;
+  const t1 = span.t1;
+  const hit = wallSpan(b, x0, z0, dx, dz, 0);
+  span.t0 = t0;
+  span.t1 = t1;
+  if (hit) return 0;
+  // Apart, the nearest pair is an end of the line and the box, or a corner of the box and the line.
+  const sx = Math.sin(b.heading);
+  const sz = -Math.cos(b.heading);
+  const ax = (x0 - b.x) * sx + (z0 - b.z) * sz;
+  const az = -(x0 - b.x) * sz + (z0 - b.z) * sx;
+  const ux = dx * sx + dz * sz;
+  const uz = -dx * sz + dz * sx;
+  const L = b.halfLength;
+  const T = b.halfThickness;
+  let best = Math.min(rectGap(ax, az, L, T), rectGap(ax + ux, az + uz, L, T));
+  const u2 = ux * ux + uz * uz;
+  for (let k = 0; k < 4; k++) {
+    const cx = k & 1 ? L : -L;
+    const cz = k & 2 ? T : -T;
+    const t = u2 > 1e-12 ? Math.min(1, Math.max(0, ((cx - ax) * ux + (cz - az) * uz) / u2)) : 0;
+    const ex = ax + ux * t - cx;
+    const ez = az + uz * t - cz;
+    const d = Math.sqrt(ex * ex + ez * ez);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function rectGap(a: number, c: number, L: number, T: number): number {
+  const qa = Math.abs(a) - L;
+  const qc = Math.abs(c) - T;
+  const pa = qa > 0 ? qa : 0;
+  const pc = qc > 0 ? qc : 0;
+  return Math.sqrt(pa * pa + pc * pc);
+}
+
+/** Inside one of the hole's ponds (not a creek or the sea). */
+export function inPond(world: HoleWorld, x: number, z: number): boolean {
+  for (const b of world.water) if (b.kind === 'pond' && inside(b.polygon, x, z)) return true;
+  return false;
 }
 
 function box(poly: Vec2[]): [number, number, number, number] {

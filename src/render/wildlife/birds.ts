@@ -9,6 +9,8 @@ import {
   clamp, len2, D_GROUND, D_PERCH, D_WATER, ease, R_DANGER, R_MILD, R_STRONG, setMode, turnToward, wrap,
   type Animal,
 } from './animal';
+import type { WallBox } from '../../core/types';
+import { wallBoxDistance } from '../../course/walls';
 import { F_DIRT, F_FAIR, F_FOREST, F_ROUGH, F_SAND, F_SHORE, F_WATER, F_WET } from './habitat';
 import { floatY, reach, standY, type KindDef } from './kinds';
 import type { WildlifeSim } from './sim';
@@ -60,7 +62,8 @@ const flying = (m: number) => m === TAKEOFF || m === FLY || m === LAND || m === 
 
 /** Ground a kind likes to forage on (0: any open ground). */
 function groundNeed(k: KindDef): number {
-  switch (k.id) {
+  if (k.need !== undefined) return k.need;
+  switch (k.base) {
     case 'sanderling': return F_WET;
     case 'pelican': return F_SHORE;
     case 'robin': return F_FAIR | F_ROUGH;
@@ -72,7 +75,7 @@ function groundNeed(k: KindDef): number {
 
 /** How far from home a kind forages (m). */
 function range(k: KindDef): number {
-  switch (k.id) {
+  switch (k.base) {
     case 'junco': return 5;
     case 'quail': return 4;
     case 'robin': return 10;
@@ -84,7 +87,7 @@ function range(k: KindDef): number {
 
 /** Cruising height above the ground for a flight of this length. */
 function cruiseAlt(k: KindDef, dist: number): number {
-  switch (k.id) {
+  switch (k.base) {
     case 'robin': case 'junco': return clamp(dist * 0.12, 1.5, 6);
     case 'quail': return clamp(dist * 0.06, 1.2, 3);
     case 'sanderling': return 1.4;
@@ -162,7 +165,7 @@ function respond(sim: WildlifeSim, a: Animal, lvl: number): void {
   }
   // Mild: get out of the way on foot or on the water.
   if (m === SWIM) {
-    if (sim.pickWater(a, a.x, a.z, 4, 9, a.kind.id === 'pelican', a.ex, a.ez)) {
+    if (sim.pickWater(a, a.x, a.z, 4, 9, a.kind.base === 'pelican', a.ex, a.ez)) {
       a.sub = 1;
       a.st = 0;
       a.md = Math.max(a.md, a.mt + 8);
@@ -187,7 +190,7 @@ function sound(sim: WildlifeSim, a: Animal): void {
   if (g?.sounded) return;
   if (g) g.sounded = true;
   const k = a.kind;
-  const big = k.id === 'pelican' || k.id === 'drake' || k.id === 'hen' || k.id === 'crow' || k.id === 'raven' || k.id === 'gull' || k.id === 'hawk';
+  const big = k.base === 'pelican' || k.base === 'drake' || k.base === 'hen' || k.base === 'crow' || k.base === 'raven' || k.base === 'gull' || k.base === 'hawk';
   sim.emit(k.sound.wings, a.x, a.y, a.z, big ? 0.6 : 0.5);
   if (k.sound.call && a.rng.next() < k.sound.callChance && sim.time - a.callT > 6) {
     a.callT = sim.time;
@@ -202,8 +205,8 @@ function planFlush(sim: WildlifeSim, a: Animal): void {
   const ez = a.ez;
   const g = a.group;
   // A flock that has just chosen where to go: land around the same spot.
-  if (g && sim.time - g.tt < 3 && (k.id === 'sanderling' || k.id === 'quail' || k.id === 'junco' || k.id === 'robin')) {
-    if (sim.pickGround(a, g.tx, g.tz, 0, 3, groundNeed(k)) || sim.pickGround(a, g.tx, g.tz, 0, 6, 0)) return goGround(sim, a);
+  if (g && sim.time - g.tt < 3 && (k.base === 'sanderling' || k.base === 'quail' || k.base === 'junco' || k.base === 'robin')) {
+    if (sim.pickGround(a, g.tx, g.tz, 0, 3, groundNeed(k), 0, 0, 0.3, 'air') || sim.pickGround(a, g.tx, g.tz, 0, 6, 0, 0, 0, 0.3, 'air')) return goGround(sim, a);
   }
   const chose = () => {
     if (g) {
@@ -212,12 +215,12 @@ function planFlush(sim: WildlifeSim, a: Animal): void {
       g.tt = sim.time;
     }
   };
-  switch (k.id) {
+  switch (k.base) {
     case 'robin':
     case 'junco': {
       const p = sim.pickPerch(a, a.x, a.z, 6, 30, false, true, true, ex, ez, 11);
       if (p) return goPerch(a, p);
-      if (sim.pickGround(a, a.x, a.z, 12, 25, 0, ex, ez)) {
+      if (sim.pickGround(a, a.x, a.z, 12, 25, 0, ex, ez, 0.3, 'air')) {
         chose();
         return goGround(sim, a);
       }
@@ -227,7 +230,7 @@ function planFlush(sim: WildlifeSim, a: Animal): void {
     case 'raven': {
       const p = sim.pickPerch(a, a.x, a.z, 25, 90, true, false, false, ex, ez);
       if (p) return goPerch(a, p);
-      if (sim.pickGround(a, a.x, a.z, 30, 60, 0, ex, ez)) return goGround(sim, a);
+      if (sim.pickGround(a, a.x, a.z, 30, 60, 0, ex, ez, 0.3, 'air')) return goGround(sim, a);
       break;
     }
     case 'gull': {
@@ -241,14 +244,14 @@ function planFlush(sim: WildlifeSim, a: Animal): void {
     }
     case 'sanderling':
     case 'quail': {
-      const need = k.id === 'sanderling' ? F_WET : 0;
-      const far = k.id === 'quail' ? 40 : 50;
-      if (sim.pickGround(a, a.x, a.z, far * 0.5, far, need, ex, ez) || sim.pickGround(a, a.x, a.z, 15, far * 1.5, need)) {
+      const need = k.base === 'sanderling' ? F_WET : 0;
+      const far = k.base === 'quail' ? 40 : 50;
+      if (sim.pickGround(a, a.x, a.z, far * 0.5, far, need, ex, ez, 0.3, 'air') || sim.pickGround(a, a.x, a.z, 15, far * 1.5, need, 0, 0, 0.3, 'air')) {
         chose();
         return goGround(sim, a);
       }
       // Nowhere better: a loop out and back to where they were.
-      if (sim.pickGround(a, a.hx, a.hz, 0, 10, need)) return goGround(sim, a);
+      if (sim.pickGround(a, a.hx, a.hz, 0, 10, need, 0, 0, 0.3, 'air')) return goGround(sim, a);
       break;
     }
     case 'drake':
@@ -274,6 +277,11 @@ function planFlush(sim: WildlifeSim, a: Animal): void {
   a.dest = -2;
 }
 
+/** Feet grip a twig a little below its tip; on stone they stand on top. */
+function perchSink(p: NonNullable<Animal['perch']>): number {
+  return p.kind === 'wall' ? 1 : 0.85;
+}
+
 function goPerch(a: Animal, p: NonNullable<Animal['perch']>): void {
   a.perch = p;
   a.tx = p.x;
@@ -296,8 +304,8 @@ function startTakeoff(_sim: WildlifeSim, a: Animal, urgent: boolean): void {
   const k = a.kind;
   // A perch stays reserved only when it is where the flight ends.
   if (a.dest !== D_PERCH) a.perch = null;
-  const heavy = k.id === 'pelican' && !urgent;
-  setMode(a, TAKEOFF, heavy ? 1.3 : k.id === 'drake' || k.id === 'hen' ? 0.5 : 0.35);
+  const heavy = k.base === 'pelican' && !urgent;
+  setMode(a, TAKEOFF, heavy ? 1.3 : k.base === 'drake' || k.base === 'hen' ? 0.5 : 0.35);
   a.air = true;
   a.lvl = -Infinity;
   a.spd = Math.max(a.spd, urgent ? 3 : 0.5);
@@ -319,14 +327,15 @@ function checkGolfer(sim: WildlifeSim, a: Animal): void {
   if (!sim.golferZone(a.x, a.z, k.golferClear)) return;
   sim.awayFromGolfer(a);
   if (a.mode === SWIM) {
-    if (sim.pickWater(a, a.x, a.z, 6, 25, k.id === 'pelican', a.ex, a.ez)) {
+    if (sim.pickWater(a, a.x, a.z, 6, 25, k.base === 'pelican', a.ex, a.ez)) {
       a.sub = 1;
       return;
     }
   }
-  if (a.mode !== PERCH && sim.pickGround(a, a.x, a.z, k.golferClear * 0.6, k.golferClear * 1.6, groundNeed(k), a.ex, a.ez)) {
+  if (a.mode !== PERCH && sim.pickGround(a, a.x, a.z, k.golferClear * 0.6, k.golferClear * 1.6, groundNeed(k), a.ex, a.ez, 0.3, 'air')) {
     const d = len2(a.tx - a.x, a.tz - a.z);
-    if (d < 7) {
+    // Near, and a walk there that keeps off the walls: on foot.
+    if (d < 7 && (!sim.habitat.walled || sim.wayOk(a, a.tx, a.tz, false))) {
       setMode(a, WALK, 10);
       return;
     }
@@ -361,8 +370,8 @@ function placeOnGround(sim: WildlifeSim, a: Animal, bounce: number, dt: number):
   P[o + B_LEGP] = -a.pitch;
   ease(P, o + B_TIP, 0, 6, dt);
   // A pelican at rest folds its neck down so the head sits on its shoulders; it stretches up to look.
-  const rest = k.id === 'pelican' && a.mode === GROUND && a.sub === 0 && a.lookT <= 0;
-  ease(P, o + B_RETRACT, k.id === 'pelican' ? (rest ? 0.6 : 0.2) : 0, rest ? 2 : 4, dt);
+  const rest = k.base === 'pelican' && a.mode === GROUND && a.sub === 0 && a.lookT <= 0;
+  ease(P, o + B_RETRACT, k.base === 'pelican' ? (rest ? 0.6 : 0.2) : 0, rest ? 2 : 4, dt);
 }
 
 /** Walks, runs, or hops toward (tx, tz). True on arrival. */
@@ -379,7 +388,7 @@ function stepToward(sim: WildlifeSim, a: Animal, speed: number, dt: number): boo
     return true;
   }
   const want = Math.atan2(dx, dz);
-  turnToward(a, want, k.id === 'pelican' ? 2 : 7, dt);
+  turnToward(a, want, k.base === 'pelican' ? 2 : 7, dt);
   const facing = Math.cos(wrap(want - a.yaw));
   let v = speed * Math.max(0, facing);
   let bounce = 0;
@@ -393,8 +402,8 @@ function stepToward(sim: WildlifeSim, a: Animal, speed: number, dt: number): boo
   const step = Math.min(d, v * dt);
   const nx = a.x + Math.sin(a.yaw) * step;
   const nz = a.z + Math.cos(a.yaw) * step;
-  if (step > 0 && sim.wet(nx, nz)) {
-    // The water's edge: stop here and pick another spot next time.
+  if (step > 0 && (sim.wet(nx, nz) || !sim.stepOk(a, nx, nz, false))) {
+    // The water's edge, a wall, or paving: stop here and pick another spot next time.
     a.tx = a.x;
     a.tz = a.z;
     return true;
@@ -435,12 +444,12 @@ function ground(sim: WildlifeSim, a: Animal, dt: number): void {
     const fast = k.ground.style === 'run' || k.ground.style === 'scuttle';
     if (stepToward(sim, a, fast ? k.ground.run * 0.7 : k.ground.walk, dt)) {
       // Pelicans do not feed on the beach: they arrive and stand. Gulls and crows mostly look about.
-      const stander = k.id === 'pelican' || ((k.id === 'gull' || k.id === 'crow' || k.id === 'raven') && a.rng.next() < 0.6);
+      const stander = k.base === 'pelican' || ((k.base === 'gull' || k.base === 'crow' || k.base === 'raven') && a.rng.next() < 0.6);
       a.sub = stander ? 0 : 2;
-      a.st = stander ? a.rng.range(k.id === 'pelican' ? 8 : 1.5, k.id === 'pelican' ? 25 : 5) : a.rng.range(0.25, 0.4) * (1 + a.rng.int(3));
+      a.st = stander ? a.rng.range(k.base === 'pelican' ? 8 : 1.5, k.base === 'pelican' ? 25 : 5) : a.rng.range(0.25, 0.4) * (1 + a.rng.int(3));
       a.t2 = a.st;
     }
-    ease(P, o + B_HEADP, k.id === 'pelican' ? 1.1 : 0.05, 10, dt);
+    ease(P, o + B_HEADP, k.base === 'pelican' ? 1.1 : 0.05, 10, dt);
     ease(P, o + B_HEADY, 0, 10, dt);
     if (k.ground.style !== 'walk' && k.ground.style !== 'scuttle') ease(P, o + B_NECK, 0, 10, dt);
     return;
@@ -450,7 +459,7 @@ function ground(sim: WildlifeSim, a: Animal, dt: number): void {
     const t = a.t2 - a.st;
     const v = Math.max(0, Math.sin(t * Math.PI * 2 / 0.32));
     // Big birds stoop less to pick something up than a thrush does.
-    const deep = k.id === 'pelican' ? 0.5 : k.id === 'gull' || k.id === 'raven' ? 0.65 : 1;
+    const deep = k.base === 'pelican' ? 0.5 : k.base === 'gull' || k.base === 'raven' ? 0.65 : 1;
     P[o + B_NECK] = (0.75 + 0.35 * v) * deep;
     P[o + B_HEADP] = (0.45 + 0.45 * v) * deep;
     ease(P, o + B_HEADY, 0, 10, dt);
@@ -462,9 +471,9 @@ function ground(sim: WildlifeSim, a: Animal, dt: number): void {
     return;
   }
   // Standing: look about, preen now and then.
-  ease(P, o + B_NECK, k.id === 'pelican' ? (a.lookT > 0 ? -0.15 : -0.1) : 0, 6, dt);
+  ease(P, o + B_NECK, k.base === 'pelican' ? (a.lookT > 0 ? -0.15 : -0.1) : 0, 6, dt);
   ease(P, o + B_STEPA, 0, 10, dt);
-  if (k.id === 'pelican') {
+  if (k.base === 'pelican') {
     // At rest the long bill lies on the chest, turning only a little; it lifts to watch something.
     sim.aimHead(a, 0.25 * Math.sin(sim.time * 0.13 + a.id * 2.3));
     ease(P, o + B_HEADY, a.hw * 0.6, 3, dt);
@@ -493,7 +502,7 @@ function relocate(sim: WildlifeSim, a: Animal): boolean {
   a.md = a.rng.range(15, 45);
   a.mt = 0;
   const roll = a.rng.next();
-  if ((k.id === 'robin' || k.id === 'junco') && roll < 0.5) {
+  if ((k.base === 'robin' || k.base === 'junco') && roll < 0.5) {
     const p = sim.pickPerch(a, a.hx, a.hz, 2, 18, false, true, true, 0, 0, 11);
     if (p) {
       goPerch(a, p);
@@ -501,7 +510,7 @@ function relocate(sim: WildlifeSim, a: Animal): boolean {
       return true;
     }
   }
-  if ((k.id === 'crow' || k.id === 'raven') && roll < 0.35) {
+  if ((k.base === 'crow' || k.base === 'raven') && roll < 0.35) {
     const p = sim.pickPerch(a, a.hx, a.hz, 5, 50, true, false, false);
     if (p) {
       goPerch(a, p);
@@ -509,7 +518,7 @@ function relocate(sim: WildlifeSim, a: Animal): boolean {
       return true;
     }
   }
-  if (k.id === 'gull' && roll < 0.4) {
+  if (k.base === 'gull' && roll < 0.4) {
     a.cx = a.x;
     a.cz = a.z;
     a.ch = a.rng.range(6, 14);
@@ -520,7 +529,7 @@ function relocate(sim: WildlifeSim, a: Animal): boolean {
   }
   // Drift back toward home if a flush carried it away.
   const far = len2(a.x - a.hx, a.z - a.hz);
-  if (far > range(k) * 2.5 && sim.pickGround(a, a.hx, a.hz, 0, range(k), groundNeed(k))) {
+  if (far > range(k) * 2.5 && sim.pickGround(a, a.hx, a.hz, 0, range(k), groundNeed(k), 0, 0, 0.3, 'air')) {
     goGround(sim, a);
     startTakeoff(sim, a, false);
     return true;
@@ -544,7 +553,7 @@ function alert(sim: WildlifeSim, a: Animal, dt: number): void {
   const P = sim.poses;
   const o = a.o;
   // Neck up, still, watching.
-  const pel = a.kind.id === 'pelican';
+  const pel = a.kind.base === 'pelican';
   ease(P, o + B_NECK, pel ? -0.15 : -0.25, 8, dt);
   sim.aimHead(a, 0);
   ease(P, o + B_HEADY, a.hw, pel ? 5 : 12, dt);
@@ -569,7 +578,7 @@ function takeoff(sim: WildlifeSim, a: Animal, dt: number): void {
   a.air = true;
   const want = a.dest === -1 || a.dest === -3 ? Math.atan2(a.cx - a.x, a.cz - a.z) : Math.atan2(a.tx - a.x, a.tz - a.z);
   turnToward(a, want, 5, dt);
-  const heavy = k.id === 'pelican' && a.md > 1;
+  const heavy = k.base === 'pelican' && a.md > 1;
   a.spd += ((heavy ? F.speed * 0.75 : F.speed * 0.6) - a.spd) * (1 - Math.exp(-(heavy ? 2 : 4) * dt));
   if (heavy) {
     // A pelican runs a few heavy strides along the beach or the water before it lifts.
@@ -579,6 +588,9 @@ function takeoff(sim: WildlifeSim, a: Animal, dt: number): void {
     P[o + B_STEPA] = t < 0.8 ? 0.6 : 0;
     P[o + B_TUCK] = t < 0.8 ? 0 : P[o + B_TUCK] + dt * 3;
   }
+  const x0 = a.x;
+  const y0 = a.y;
+  const z0 = a.z;
   a.x += (Math.sin(a.yaw) * a.spd + a.dvx) * dt;
   a.z += (Math.cos(a.yaw) * a.spd + a.dvz) * dt;
   a.y += a.vy * dt;
@@ -587,14 +599,15 @@ function takeoff(sim: WildlifeSim, a: Animal, dt: number): void {
   a.dvz *= Math.exp(-1.2 * dt);
   const floor = sim.floorAt(a.x, a.z);
   if (a.y < floor + (heavy ? floatY(k.spec) * a.s : 0.1)) a.y = floor + (heavy ? floatY(k.spec) * a.s : 0.1);
+  sim.wallStop(a, x0, y0, z0);
   a.pitch += (-0.35 - a.pitch) * (1 - Math.exp(-6 * dt));
   sim.wings(a, 1, dt);
   if (!heavy) {
     ease(P, o + B_TUCK, t > 0.4 ? 1 : 0, 8, dt);
   }
-  ease(P, o + B_NECK, k.id === 'pelican' ? -0.55 : 0, 6, dt);
-  ease(P, o + B_HEADP, k.id === 'pelican' ? 0.55 : 0, 6, dt);
-  ease(P, o + B_RETRACT, k.id === 'pelican' ? 1 : 0, 3, dt);
+  ease(P, o + B_NECK, k.base === 'pelican' ? -0.55 : 0, 6, dt);
+  ease(P, o + B_HEADP, k.base === 'pelican' ? 0.55 : 0, 6, dt);
+  ease(P, o + B_RETRACT, k.base === 'pelican' ? 1 : 0, 3, dt);
   ease(P, o + B_HEADY, 0, 8, dt);
   if (a.mt >= a.md) {
     if (a.dest === -1) {
@@ -609,7 +622,7 @@ function takeoff(sim: WildlifeSim, a: Animal, dt: number): void {
 function flightPose(sim: WildlifeSim, a: Animal, dt: number): void {
   const P = sim.poses;
   const o = a.o;
-  const pel = a.kind.id === 'pelican';
+  const pel = a.kind.base === 'pelican';
   // A pelican flies with its neck drawn back and its bill along it; others hold the head out.
   ease(P, o + B_NECK, pel ? -0.55 : 0, 4, dt);
   ease(P, o + B_HEADP, pel ? 0.55 : -0.05, 4, dt);
@@ -632,7 +645,7 @@ function fly(sim: WildlifeSim, a: Animal, dt: number): void {
   const yAim = d > 12 ? Math.max(a.ty + 1, floor + alt) : a.ty + d * 0.25;
   sim.flyToward(a, a.tx, yAim, a.tz, F.speed, dt);
   const effort = clamp(a.vy / F.climb, 0, 1) * 0.8;
-  sim.wings(a, effort, dt, k.id === 'gull' ? 0.18 : 0.1);
+  sim.wings(a, effort, dt, k.base === 'gull' ? 0.18 : 0.1);
   flightPose(sim, a, dt);
   if (d < Math.max(4, F.speed * 0.9) || a.mt > a.md) setMode(a, LAND, 8);
 }
@@ -661,11 +674,11 @@ function away(sim: WildlifeSim, a: Animal, dt: number): void {
     return;
   }
   let ok = false;
-  if (k.id === 'drake' || k.id === 'hen') {
+  if (k.base === 'drake' || k.base === 'hen') {
     ok = sim.pickWater(a, a.hx, a.hz, 0, 12, false);
     if (ok) goWater(a);
   } else {
-    ok = sim.pickGround(a, a.hx, a.hz, 0, range(k) * 1.5, groundNeed(k));
+    ok = sim.pickGround(a, a.hx, a.hz, 0, range(k) * 1.5, groundNeed(k), 0, 0, 0.3, 'air');
     if (ok) goGround(sim, a);
   }
   if (!ok) {
@@ -690,10 +703,10 @@ function land(sim: WildlifeSim, a: Animal, dt: number): void {
   let ty = a.ty;
   let tz = a.tz;
   if (a.dest === D_PERCH && a.perch) {
-    sim.sway(a.perch.tree, a.perch.h, sw);
+    sim.perchSway(a.perch, sw);
     tx = a.perch.x + sw.x;
     tz = a.perch.z + sw.z;
-    ty = a.perch.y + standOf(k) * a.s * 0.85;
+    ty = a.perch.y + standOf(k) * a.s * perchSink(a.perch);
   }
   const dx = tx - a.x;
   const dz = tz - a.z;
@@ -708,13 +721,20 @@ function land(sim: WildlifeSim, a: Animal, dt: number): void {
   // Final approach: straight in, slowing, wings beating hard, legs down, body up.
   const v = Math.max(0.6, Math.min(F.speed * 0.6, d * 1.5));
   const step = Math.min(d, v * dt);
+  const x0 = a.x;
+  const y0 = a.y;
+  const z0 = a.z;
   if (d > 0.01) {
     a.x += (dx / d) * step;
     a.z += (dz / d) * step;
     if (d > 0.3) turnToward(a, Math.atan2(dx, dz), 4, dt);
   }
+  // A wall between here and the spot (not the one it is landing on) is flown over, not through.
+  const over = sim.habitat.walled ? wallBetween(sim, a.x, a.z, tx, tz) : -Infinity;
+  const yt = over + 0.3 * a.s > ty ? over + 0.3 * a.s : ty;
   // Rise or drop to the spot no faster than a bird can hover up or parachute down.
-  a.y += clamp((ty - a.y) * (d < 1.2 ? 8 : 3), -3, 2.2) * dt;
+  a.y += clamp((yt - a.y) * (d < 1.2 ? 8 : 3), -3, 2.2) * dt;
+  sim.wallStop(a, x0, y0, z0);
   a.spd = v;
   a.vy = 0;
   a.dvx = a.dvz = 0;
@@ -724,9 +744,11 @@ function land(sim: WildlifeSim, a: Animal, dt: number): void {
   ease(P, o + B_TUCK, 0, 6, dt);
   P[o + B_LEGP] = -a.pitch + 0.25;
   ease(P, o + B_TAIL, -0.35, 6, dt);
-  ease(P, o + B_NECK, k.id === 'pelican' ? -0.3 : 0, 5, dt);
-  ease(P, o + B_RETRACT, k.id === 'pelican' ? 0.5 : 0, 4, dt);
-  if (d < 0.12 && Math.abs(a.y - ty) < 0.12) {
+  ease(P, o + B_NECK, k.base === 'pelican' ? -0.3 : 0, 5, dt);
+  ease(P, o + B_RETRACT, k.base === 'pelican' ? 0.5 : 0, 4, dt);
+  // Right on the spot where paving is near: a spot beside a path must not end on it.
+  const settle = a.dest === D_GROUND && sim.habitat.paved ? 0.02 : 0.12;
+  if (d < settle && Math.abs(a.y - ty) < 0.12) {
     if (a.dest === D_PERCH && a.perch) {
       setMode(a, PERCH, a.rng.range(8, 35));
     } else if (a.dest === D_WATER) {
@@ -746,6 +768,20 @@ function land(sim: WildlifeSim, a: Animal, dt: number): void {
   }
 }
 
+const between: WallBox[] = [];
+
+/** The highest top of the walls the line from (x, z) to (tx, tz) crosses, leaving out any under (tx, tz). */
+function wallBetween(sim: WildlifeSim, x: number, z: number, tx: number, tz: number): number {
+  const list = sim.habitat.wallsAlong(x, z, tx, tz, 0.15, between);
+  let top = -Infinity;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (wallBoxDistance(b, tx, tz) < 0.05) continue;
+    if (b.y + b.top > top) top = b.y + b.top;
+  }
+  return top;
+}
+
 function perch(sim: WildlifeSim, a: Animal, dt: number): void {
   const k = a.kind;
   const p = a.perch;
@@ -755,12 +791,12 @@ function perch(sim: WildlifeSim, a: Animal, dt: number): void {
   }
   a.mt += dt;
   a.air = false;
-  sim.sway(p.tree, p.h, sw);
+  sim.perchSway(p, sw);
   a.x = p.x + sw.x;
   a.z = p.z + sw.z;
   a.pitch += (k.standPitch * 1.15 - a.pitch) * (1 - Math.exp(-5 * dt));
   a.roll *= Math.exp(-6 * dt);
-  a.y = p.y + standY(k.spec, a.pitch) * a.s * 0.85;
+  a.y = p.y + standY(k.spec, a.pitch) * a.s * perchSink(p);
   const P = sim.poses;
   const o = a.o;
   ease(P, o + B_FOLD, 1, 6, dt);
@@ -777,15 +813,15 @@ function perch(sim: WildlifeSim, a: Animal, dt: number): void {
   if (a.mt < a.md || a.alarm > 0.1) return;
   a.perch = null;
   const roll = a.rng.next();
-  if ((k.id === 'robin' || k.id === 'junco' || k.id === 'crow' || k.id === 'raven') && roll < 0.7) {
+  if ((k.base === 'robin' || k.base === 'junco' || k.base === 'crow' || k.base === 'raven') && roll < 0.7) {
     const g = a.group;
-    if (sim.pickGround(a, g ? g.cx : a.hx, g ? g.cz : a.hz, 0, range(k), groundNeed(k))) {
+    if (sim.pickGround(a, g ? g.cx : a.hx, g ? g.cz : a.hz, 0, range(k), groundNeed(k), 0, 0, 0.3, 'air')) {
       goGround(sim, a);
       startTakeoff(sim, a, false);
       return;
     }
   }
-  const small = k.id === 'robin' || k.id === 'junco';
+  const small = k.base === 'robin' || k.base === 'junco';
   const np = sim.pickPerch(a, a.hx, a.hz, 2, 30, !small, small, small, 0, 0, small ? 11 : 60);
   if (np) {
     goPerch(a, np);
@@ -804,7 +840,7 @@ function swim(sim: WildlifeSim, a: Animal, dt: number): void {
   a.air = false;
   const P = sim.poses;
   const o = a.o;
-  const pel = k.id === 'pelican';
+  const pel = k.base === 'pelican';
   if (!(a.lvl > -Infinity)) a.lvl = sim.world.waterLevelAt(a.x, a.z);
   a.st -= dt;
   let v = 0;
@@ -835,7 +871,7 @@ function swim(sim: WildlifeSim, a: Animal, dt: number): void {
     }
   } else if (a.st <= 0) {
     const r = a.rng.next();
-    if ((k.id === 'drake' || k.id === 'hen') && r < 0.35) {
+    if ((k.base === 'drake' || k.base === 'hen') && r < 0.35) {
       a.sub = 2;
       a.st = a.rng.range(1.5, 3);
     } else if (sim.pickWater(a, a.hx, a.hz, 0.5, pel ? 25 : 10, pel)) {
@@ -876,7 +912,7 @@ function swim(sim: WildlifeSim, a: Animal, dt: number): void {
 /** After a spell on the water: stay, fly to land, or (a fisher) go back up. */
 function waterNext(sim: WildlifeSim, a: Animal): void {
   const k = a.kind;
-  if (k.id === 'pelican') {
+  if (k.base === 'pelican') {
     if (a.role === P_FISH) {
       a.dest = -1;
       a.cx = a.x;
@@ -888,7 +924,7 @@ function waterNext(sim: WildlifeSim, a: Animal): void {
     }
     if (a.role === P_FLOAT && a.hy > a.lvl + 0.1 && a.rng.next() < 0.5) {
       // A beach pelican that fled to the water goes back to its beach.
-      if (sim.pickGround(a, a.hx, a.hz, 0, 6, F_SHORE)) {
+      if (sim.pickGround(a, a.hx, a.hz, 0, 6, F_SHORE, 0, 0, 0.3, 'air')) {
         a.role = P_STAND;
         goGround(sim, a);
         startTakeoff(sim, a, false);
@@ -931,15 +967,15 @@ function soar(sim: WildlifeSim, a: Animal, dt: number): void {
   const tx = a.cx + Math.cos(ang) * a.cr;
   const tz = a.cz + Math.sin(ang) * a.cr;
   const ty = sim.airFloor(a.cx, a.cz) + a.ch + Math.sin(sim.time * 0.11 + a.id) * 1.5;
-  sim.flyToward(a, tx, ty, tz, F.speed * 0.85, dt, k.id === 'hawk' ? 0.45 : 0.6);
-  sim.wings(a, clamp(a.vy / F.climb, 0, 1) * 0.6, dt, k.id === 'gull' ? 0.16 : 0.03);
+  sim.flyToward(a, tx, ty, tz, F.speed * 0.85, dt, k.base === 'hawk' ? 0.45 : 0.6);
+  sim.wings(a, clamp(a.vy / F.climb, 0, 1) * 0.6, dt, k.base === 'gull' ? 0.16 : 0.03);
   flightPose(sim, a, dt);
   const P = sim.poses;
   const o = a.o;
   // A soaring hawk fans its tail.
-  if (k.id === 'hawk') ease(P, o + B_TAIL, 0.05, 3, dt);
-  if (a.mt < a.md || k.id === 'hawk') {
-    if (k.id === 'hawk' && a.mt > a.md) {
+  if (k.base === 'hawk') ease(P, o + B_TAIL, 0.05, 3, dt);
+  if (a.mt < a.md || k.base === 'hawk') {
+    if (k.base === 'hawk' && a.mt > a.md) {
       // Move the circle somewhere else over the hole and keep going.
       const w = sim.world;
       const i = a.rng.int(w.path.length);
@@ -950,7 +986,7 @@ function soar(sim: WildlifeSim, a: Animal, dt: number): void {
     }
     return;
   }
-  if (a.kind.id === 'pelican') {
+  if (a.kind.base === 'pelican') {
     if (a.role === P_FISH) {
       // Plunge only where the dive will end in the sea, well out from the beach.
       const ix = a.x + Math.sin(a.yaw) * 6;
@@ -971,7 +1007,7 @@ function soar(sim: WildlifeSim, a: Animal, dt: number): void {
   }
   // Come down near home.
   const need = groundNeed(k);
-  if (sim.pickGround(a, a.hx, a.hz, 0, range(k) * 1.5, need) || sim.pickGround(a, a.x, a.z, 5, 40, need)) {
+  if (sim.pickGround(a, a.hx, a.hz, 0, range(k) * 1.5, need, 0, 0, 0.3, 'air') || sim.pickGround(a, a.x, a.z, 5, 40, need, 0, 0, 0.3, 'air')) {
     goGround(sim, a);
     setMode(a, FLY, 40);
   } else {
