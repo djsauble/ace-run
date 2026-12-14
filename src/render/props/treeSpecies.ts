@@ -29,8 +29,11 @@ export interface SpeciesLook {
   grow: { kind: 'ez'; preset: EzPreset } | { kind: 'snag' } | { kind: 'cluster'; spec: ClusterSpec };
   variants: number;
   crown: { shape: CrownShape; strength: number };
-  /** `gain` brightens a dark bark photo past what a tint can. */
-  bark: { set: BarkSet; tint: string; tileM: number; flare: number; flareHeightM: number; gain?: number };
+  /**
+   * `gain` brightens a dark bark photo past what a tint can. `paint` draws the bark's color in the
+   * shader over the set's relief: 'birch' is white with dark lenticels and a black, furrowed base.
+   */
+  bark: { set: BarkSet; tint: string; tileM: number; flare: number; flareHeightM: number; gain?: number; paint?: 'birch' };
   leaf: LeafLook | null;
   /** Card shape and size, and how round the crown shades. */
   card: { aspect: number; scale: number; round: number };
@@ -211,8 +214,24 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     card: { aspect: 0.9, scale: 1, round: 0.6 },
     colorJitter: 0.1,
   },
-  // Placeholder: borrowed from alder until the birch look is built.
-  get birch(): SpeciesLook { return SPECIES_LOOK.alder; },
+  birch: {
+    grow: {
+      kind: 'ez',
+      // Slender and upright: a straight leader, short light limbs, a narrow open crown.
+      preset: ez('deciduous', {
+        levels: 3, angle: { 1: 34, 2: 40, 3: 35 }, children: { 0: 10, 1: 4, 2: 3 }, force: { strength: 0.012 },
+        gnarliness: { 0: 0.015, 1: 0.12, 2: 0.14, 3: 0.1 }, length: { 0: 60, 1: 13, 2: 8, 3: 4 },
+        radius: { 0: 0.95, 1: 0.38, 2: 0.55, 3: 0.75 }, sections: { 0: 12, 1: 7, 2: 5, 3: 3 },
+        segments: { 0: 8, 1: 5, 2: 3, 3: 3 }, start: { 1: 0.42, 2: 0.2, 3: 0 }, taper: { 0: 0.8, 1: 0.65, 2: 0.7, 3: 0.7 },
+      }, { angle: 28, count: 12, start: 0.05, size: 3.4, sizeVariance: 0.4 }),
+    },
+    variants: 3,
+    crown: { shape: 'ellipsoid', strength: 0.55 },
+    bark: { set: 'smooth', tint: '#ffffff', tileM: 0.55, flare: 0.1, flareHeightM: 0.4, paint: 'birch' },
+    leaf: { source: 'ez:aspen', color: '#7a9e3c', recolor: 0.9, gain: 1.1, translucency: 0.55 },
+    card: { aspect: 1, scale: 0.75, round: 0.6 },
+    colorJitter: 0.12,
+  },
   snag: {
     grow: { kind: 'snag' },
     variants: 3,

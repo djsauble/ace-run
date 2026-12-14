@@ -152,6 +152,81 @@ export interface BarkOptions {
   gain: number;
   /** Read a per-instance `iFade` and dither the cross-fade (see FADE_F). Every mesh drawn with it must carry the attribute. */
   fade?: boolean;
+  /** Paint the bark's color in the shader (BIRCH_F), keeping the set's relief. */
+  paint?: 'birch';
+}
+
+/**
+ * Birch bark: white, with short dark lenticels across the stem, a few torn bands, black furrowed
+ * bark at the base, and greyer thin twigs. In the bark's own UVs (around, along; about tileM
+ * meters a unit), so the marks wrap the stem without a seam.
+ */
+const BIRCH_PARS_V = /* glsl */ `
+varying float vAceBirchH;
+varying vec2 vAceBirchUv;
+varying float vAceBirchThin;
+`;
+const BIRCH_V = /* glsl */ `
+vAceBirchH = aceTreeFit( vec3( position ) ).y;
+vAceBirchUv = uv;
+vAceBirchThin = 1.0 - aWood.y;
+`;
+const BIRCH_PARS_F = /* glsl */ `
+varying float vAceBirchH;
+varying vec2 vAceBirchUv;
+varying float vAceBirchThin;
+float aceBH( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
+float aceBN( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( aceBH( i ), aceBH( i + vec2( 1, 0 ) ), f.x ), mix( aceBH( i + vec2( 0, 1 ) ), aceBH( i + vec2( 1, 1 ) ), f.x ), f.y );
+}
+`;
+const BIRCH_F = /* glsl */ `
+#include <map_fragment>
+{
+  vec2 bu = vAceBirchUv;
+  // The photo's relief as a little light and shade on the white.
+  float relief = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
+  vec3 white = vec3( 0.80, 0.79, 0.75 ) * ( 0.86 + 0.3 * clamp( relief * 2.0, 0.0, 1.0 ) );
+  // Lenticels: short dashes across the stem, one chance per cell; the cells wrap with the UVs.
+  vec2 cell = vec2( bu.x * 10.0, bu.y * 26.0 );
+  vec2 ci = floor( cell ), cf = fract( cell ) - 0.5;
+  float r = aceBH( ci );
+  cf.x += ( aceBH( ci + 1.7 ) - 0.5 ) * 0.5;
+  float len = 0.1 + 0.35 * aceBH( ci + 7.1 );
+  float th = 0.04 + 0.1 * aceBH( ci + 3.3 );
+  float dash = step( 0.4, r ) * ( 1.0 - smoothstep( len - 0.08, len, abs( cf.x ) ) ) * ( 1.0 - smoothstep( th - 0.04, th, abs( cf.y + 0.2 * ( r - 0.7 ) ) ) );
+  vec3 dashCol = vec3( 0.05, 0.045, 0.04 ) + 0.12 * aceBH( ci + 5.5 );
+  // Torn bands and dark scars: now and then a ragged dark ring or patch.
+  float band = smoothstep( 0.93, 0.98, aceBN( vec2( bu.x * 3.0, bu.y * 3.2 ) ) );
+  // Dark scars: ragged, wider than tall, where the white bark has torn away.
+  float sn = aceBN( vec2( bu.x * 2.5, bu.y * 6.0 ) + 31.0 ) + 0.14 * ( aceBN( bu * vec2( 30.0, 60.0 ) ) - 0.5 );
+  float scar = smoothstep( 0.83, 0.86, sn );
+  vec3 bark = mix( white, dashCol, dash * 0.9 );
+  bark = mix( bark, vec3( 0.03, 0.028, 0.026 ), max( band * 0.7, scar * 0.9 ) );
+  // A faint warm peel.
+  bark *= mix( vec3( 1.0 ), vec3( 1.0, 0.9, 0.78 ), smoothstep( 0.6, 0.9, aceBN( bu * vec2( 2.0, 1.5 ) + 9.0 ) ) * 0.5 );
+  // Black, deeply furrowed bark at the base, climbing higher in places.
+  float reach = 0.5 + 0.9 * aceBN( vec2( bu.x * 2.0, 0.5 ) );
+  float base = 1.0 - smoothstep( reach * 0.6, reach, vHeight() );
+  // Plates of grey between black vertical fissures.
+  float furrow = smoothstep( 0.55, 0.75, aceBN( vec2( bu.x * 16.0, bu.y * 2.5 ) ) );
+  vec3 rough = mix( vec3( 0.012, 0.011, 0.01 ), vec3( 0.09, 0.085, 0.08 ), furrow );
+  bark = mix( bark, rough, base );
+  // Thin twigs grey-brown.
+  bark = mix( bark, vec3( 0.12, 0.1, 0.09 ), smoothstep( 0.55, 0.95, vAceBirchThin ) );
+  diffuseColor.rgb = bark;
+}
+`;
+
+function patchBirch(shader: WebGLProgramParametersWithUniforms): void {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\n${BIRCH_PARS_V}`)
+    .replace('#include <project_vertex>', `#include <project_vertex>\n${BIRCH_V}`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\n${BIRCH_PARS_F}\nfloat vHeight() { return vAceBirchH; }`)
+    .replace('#include <map_fragment>', BIRCH_F);
 }
 
 export function createBarkMaterial(opts: BarkOptions, wind: WindUniforms): TreeMaterialPair {
@@ -167,8 +242,11 @@ export function createBarkMaterial(opts: BarkOptions, wind: WindUniforms): TreeM
   material.onBeforeCompile = (shader) => {
     patchVertex(shader, wind);
     if (opts.fade) patchFade(shader);
+    if (opts.paint === 'birch') patchBirch(shader);
   };
-  material.customProgramCacheKey = () => (opts.fade ? 'ace-bark-fade' : 'ace-bark');
+  // A painted bark is its own program; the others keep theirs exactly.
+  const key = (opts.fade ? 'ace-bark-fade' : 'ace-bark') + (opts.paint ? `-${opts.paint}` : '');
+  material.customProgramCacheKey = () => key;
   const depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
   depth.onBeforeCompile = (shader) => patchVertex(shader, wind);
   depth.customProgramCacheKey = () => 'ace-bark-depth';

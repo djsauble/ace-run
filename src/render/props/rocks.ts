@@ -155,8 +155,36 @@ const TRIPLANAR_NORMAL = /* glsl */ `
 #endif
 `;
 
+const LICHEN_PARS = /* glsl */ `
+uniform float uAceLichen;
+float aceLHash( vec3 p ) {
+  p = fract( p * 0.3183099 + 0.1 );
+  p *= 17.0;
+  return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) );
+}
+float aceLNoise( vec3 x ) {
+  vec3 i = floor( x );
+  vec3 f = fract( x );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( aceLHash( i ), aceLHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( aceLHash( i + vec3( 0, 1, 0 ) ), aceLHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+              mix( mix( aceLHash( i + vec3( 0, 0, 1 ) ), aceLHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( aceLHash( i + vec3( 0, 1, 1 ) ), aceLHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+`;
+
+/** Pale crustose lichen in patches, most on faces turned up and to the weather. */
+const LICHEN_MAP = /* glsl */ `
+{
+  float aceL = aceLNoise( vAceWPos * 2.1 ) * 0.6 + aceLNoise( vAceWPos * 7.9 ) * 0.4;
+  float aceUp = smoothstep( -0.3, 0.6, vAceWNormal.y );
+  float aceLm = smoothstep( 0.52, 0.64, aceL ) * ( 0.45 + 0.55 * aceUp ) * uAceLichen;
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.36, 0.38, 0.32 ) * ( 0.8 + 0.4 * aceLNoise( vAceWPos * 31.0 ) ), aceLm * 0.7 );
+  float aceX = smoothstep( 0.8, 0.86, aceLNoise( vAceWPos * 4.7 + 13.0 ) ) * uAceLichen;
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.4, 0.26, 0.07 ), aceX * 0.3 );
+}
+`;
+
 /** A standard material that samples its maps in world space, `tileM` meters per repeat. */
-export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; normalMap: MeshStandardMaterial['normalMap']; roughnessMap: MeshStandardMaterial['roughnessMap']; color: string; tileM: number; name: string }): MeshStandardMaterial {
+export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; normalMap: MeshStandardMaterial['normalMap']; roughnessMap: MeshStandardMaterial['roughnessMap']; color: string; tileM: number; name: string; lichen?: number }): MeshStandardMaterial {
   const m = new MeshStandardMaterial({
     name: opts.name,
     map: opts.map,
@@ -167,6 +195,8 @@ export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; norm
     metalness: 0,
   });
   const tile = { value: 1 / opts.tileM };
+  const lichen = opts.lichen ?? 0;
+  const amount = { value: lichen };
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uAceTile = tile;
     shader.vertexShader = shader.vertexShader
@@ -174,30 +204,39 @@ export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; norm
       .replace('#include <project_vertex>', `#include <project_vertex>\n${TRIPLANAR_V}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${TRIPLANAR_PARS_F}`)
-      .replace('#include <map_fragment>', TRIPLANAR_MAP)
+      .replace('#include <map_fragment>', lichen > 0 ? TRIPLANAR_MAP + LICHEN_MAP : TRIPLANAR_MAP)
       .replace('#include <roughnessmap_fragment>', TRIPLANAR_ROUGH)
       .replace('#include <normal_fragment_maps>', TRIPLANAR_NORMAL);
+    if (lichen > 0) {
+      shader.uniforms.uAceLichen = amount;
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\n${LICHEN_PARS}`);
+    }
   };
-  m.customProgramCacheKey = () => 'ace-triplanar';
+  // Lichen changes the program, so rocks without it keep theirs exactly.
+  m.customProgramCacheKey = () => (lichen > 0 ? 'ace-triplanar-lichen' : 'ace-triplanar');
   return m;
 }
 
+/** Tint over each set's photo. Highlands granite is the links boulder turned cool grey. */
 const ROCK_COLOR: Record<ThemeId, string> = {
-  forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8',
-  // Placeholder: borrowed from forest until the urban look is built.
-  urban: '#c8c8c0',
-  // Placeholder: borrowed from forest until the highlands look is built.
-  highlands: '#c8c8c0',
+  forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8', urban: '#c8c8c0', highlands: '#a4a8ac',
 };
 
-/** Which theme's rock textures (props/rock/<theme>) each theme uses. */
+/** Which theme's rock textures (props/rock/<theme>) each theme uses. The park has no scattered rocks; authored ones are forest stone. */
 const ROCK_SET: Record<ThemeId, ThemeId> = {
-  forest: 'forest', links: 'links', desert: 'desert',
-  // Placeholder: borrowed from forest until the urban look is built.
-  urban: 'forest',
-  // Placeholder: borrowed from forest until the highlands look is built.
-  highlands: 'forest',
+  forest: 'forest', links: 'links', desert: 'desert', urban: 'forest', highlands: 'links',
 };
+
+/** Pale lichen on boulders, by theme. Only the moor has it. */
+const ROCK_LICHEN: Record<ThemeId, number> = { forest: 0, links: 0, desert: 0, urban: 0, highlands: 1 };
+
+export function rockSetFor(theme: ThemeId): ThemeId {
+  return ROCK_SET[theme];
+}
+
+export function rockColorFor(theme: ThemeId): string {
+  return ROCK_COLOR[theme];
+}
 
 export async function createRockSystem(ace: AceRenderer, rocks: RockInstance[], theme: ThemeId): Promise<RockSystem> {
   const root = new Group();
@@ -211,6 +250,7 @@ export async function createRockSystem(ace: AceRenderer, rocks: RockInstance[], 
     roughnessMap: set?.roughness ?? null,
     color: set ? ROCK_COLOR[theme] : theme === 'desert' ? '#9a6a4a' : '#8a8a84',
     tileM: 1.6,
+    lichen: ROCK_LICHEN[theme],
   });
 
   const geos: BufferGeometry[][] = [];

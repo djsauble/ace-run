@@ -5,7 +5,7 @@
  * background, so every peak sits well under the game's own sounds.
  */
 import type { Rng } from '../core/rng';
-import { edgeFade, normalize, type Voice } from './dsp';
+import { edgeFade, noiseBurst, normalize, note, soften, type Voice } from './dsp';
 import { registerSound } from './engine';
 import type { Recipe } from './sfx';
 
@@ -17,66 +17,6 @@ export const WILDLIFE_SOUNDS = [
 export type WildlifeSoundId = (typeof WILDLIFE_SOUNDS)[number];
 
 /* ───────────────────────────── Building blocks ───────────────────────────── */
-
-/** Two-pole resonant band-pass over white noise, written into `out` with an envelope. */
-function noiseBurst(out: Float32Array, sr: number, rng: Rng, t0: number, dur: number, f: number, q: number, amp: number, attack: number): void {
-  const n0 = Math.max(0, Math.round(t0 * sr));
-  const n1 = Math.min(out.length, n0 + Math.round(dur * sr));
-  const w = (2 * Math.PI * f) / sr;
-  const r = Math.exp(-w / (2 * q));
-  const a1 = -2 * r * Math.cos(w);
-  const a2 = r * r;
-  const g = (1 - r) * 2;
-  let y1 = 0;
-  let y2 = 0;
-  const na = Math.max(1, Math.round(attack * sr));
-  const len = Math.max(1, n1 - n0);
-  for (let n = n0; n < n1; n++) {
-    const k = n - n0;
-    const env = k < na ? k / na : Math.pow(1 - (k - na) / Math.max(1, len - na), 2);
-    const x = (rng.next() * 2 - 1) * env;
-    const y = g * x - a1 * y1 - a2 * y2;
-    y2 = y1;
-    y1 = y;
-    out[n] += y * amp;
-  }
-}
-
-/**
- * A voiced note: a buzz of harmonics whose pitch follows `pitch(t)` (0..1 of the note), shaped by
- * `env(t)`. `bright` tilts the harmonics; `rough` adds noise to the pitch for harsh calls.
- */
-function note(
-  out: Float32Array, sr: number, rng: Rng, t0: number, dur: number,
-  pitch: (u: number) => number, env: (u: number) => number, amp: number, harmonics: number, bright: number, rough = 0,
-): void {
-  const n0 = Math.max(0, Math.round(t0 * sr));
-  const n1 = Math.min(out.length, n0 + Math.round(dur * sr));
-  let ph = rng.next() * Math.PI * 2;
-  let jitter = 0;
-  for (let n = n0; n < n1; n++) {
-    const u = (n - n0) / Math.max(1, n1 - n0);
-    if (rough > 0 && (n & 31) === 0) jitter = (rng.next() * 2 - 1) * rough;
-    const f = pitch(u) * (1 + jitter);
-    ph += (2 * Math.PI * f) / sr;
-    let s = 0;
-    for (let h = 1; h <= harmonics; h++) {
-      if (f * h > sr * 0.45) break;
-      s += Math.sin(ph * h) * Math.pow(h, -bright);
-    }
-    out[n] += s * env(u) * amp;
-  }
-}
-
-/** A simple one-pole low-pass in place, to take the edge off. */
-function soften(out: Float32Array, sr: number, f: number): void {
-  const k = 1 - Math.exp((-2 * Math.PI * f) / sr);
-  let y = 0;
-  for (let i = 0; i < out.length; i++) {
-    y += k * (out[i] - y);
-    out[i] = y;
-  }
-}
 
 /** A wingbeat flurry: `beats` swishes at `rate` per second, each a short noise band, the first strongest. */
 function wingbeats(sr: number, rng: Rng, o: { beats: number; rate: number; f: number; q: number; swish: number; birds?: number; decay?: number }): Float32Array {

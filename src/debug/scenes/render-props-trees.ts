@@ -3,7 +3,7 @@
  *
  *   /?scene=render-props-trees&theme=forest&time=midday
  *
- * Params: species=fir,cedar (subset), view=row|near|low|top, focus=<species> (frame one tree),
+ * Params: species=fir,cedar (subset), view=row|near|low|top|bark (bark: with focus), focus=<species> (frame one tree),
  * variant=<n> (all trees use this variant), young=1 (young sizes), wind=<m/s>, quality, hud=0, labels=0.
  */
 import type { DebugScene, SpeciesId, TreeInstance } from '../../core/types';
@@ -11,7 +11,7 @@ import { SPECIES } from '../../course/species';
 import { scaleFigure, setupPropsScene } from '../../render/props/debugKit';
 import { createTreeSystem } from '../../render/props/trees';
 
-const ORDER: SpeciesId[] = ['sage', 'shrub', 'juniper', 'pinyon', 'pine', 'oak', 'alder', 'snag', 'maple', 'cottonwood', 'cedar', 'fir'];
+const ORDER: SpeciesId[] = ['sage', 'shrub', 'juniper', 'pinyon', 'pine', 'oak', 'alder', 'birch', 'snag', 'maple', 'cottonwood', 'cedar', 'fir'];
 
 const scene: DebugScene = async (ctx) => {
   const s = await setupPropsScene(ctx);
@@ -52,7 +52,12 @@ const scene: DebugScene = async (ctx) => {
   const view = p.get('view') ?? 'row';
   const focus = p.get('focus') as SpeciesId | null;
   const target = focus ? trees.find((t) => t.species === focus) : null;
-  if (target) {
+  if (target && view === 'bark') {
+    // The lower trunk from a step away.
+    cam.fov = 45;
+    cam.position.set(target.x + 0.6, 1.2, 2.2);
+    cam.lookAt(target.x, 0.8, 0);
+  } else if (target) {
     const d = Math.max(target.height * 1.25, target.canopyRadius * 3, 4);
     cam.fov = 40;
     cam.position.set(target.x + d * 0.25, view === 'low' ? 1.6 : target.height * 0.45, d);

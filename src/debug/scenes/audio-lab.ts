@@ -3,8 +3,10 @@
  * cannot listen. Each tile shows a waveform, a spectrogram, and the numbers, with each check
  * marked. `window.__audioLab` holds the results as JSON for tools.
  */
-import { createAudioEngine, MAX_VOICES, type AudioEngineDebug } from '../../audio';
+import { createAudioEngine, MAX_VOICES, registerWallSounds, type AudioEngineDebug } from '../../audio';
+import { BED_CALL_PEAK, renderBedCall, type BedCall } from '../../audio/ambience';
 import { analyzeSound, centroidTrace, levelTrace, spectrogram, type SoundMetrics } from '../../audio/analysis';
+import { createRng } from '../../core/rng';
 import type { DebugScene, SfxId, SurfaceType, ThemeId } from '../../core/types';
 
 const SR = 48000;
@@ -13,17 +15,20 @@ let SEED = 11;
 interface Spec {
   dur: [number, number];
   centroid?: [number, number];
+  /** Most time (s) any spectral component may stay within 40 dB of the loudest one. */
+  ringMax?: number;
 }
 
 interface Case {
   label: string;
-  id: SfxId;
+  /** An SfxId, or a registered id such as `iron`. */
+  id: SfxId | 'iron';
   opts?: { intensity?: number; surface?: SurfaceType };
   seconds: number;
   spec: Spec;
 }
 
-const C = (label: string, id: SfxId, spec: Spec, opts?: Case['opts'], seconds = 3): Case => ({ label, id, opts, seconds, spec });
+const C = (label: string, id: Case['id'], spec: Spec, opts?: Case['opts'], seconds = 3): Case => ({ label, id, opts, seconds, spec });
 
 const GROUND_SURFACES: SurfaceType[] = ['fairway', 'green', 'rough', 'deepRough', 'forestFloor', 'dirt', 'sand', 'rock', 'tee', 'path'];
 
@@ -40,6 +45,11 @@ const CASES: Case[] = [
   C('trunk 1.0', 'trunk', { dur: [0.06, 0.45], centroid: [200, 900] }, { intensity: 1 }),
   C('foliage 0.6', 'foliage', { dur: [0.25, 1.0], centroid: [2000, 6000] }, { intensity: 0.6 }),
   C('rock 0.7', 'rock', { dur: [0.04, 0.3], centroid: [1200, 6000] }, { intensity: 0.7 }),
+  // Brick and stone: dead, nothing rings. Railings and lamp posts: a short ring, a third of a second.
+  C('wall 0.3', 'wall', { dur: [0.01, 0.08], centroid: [600, 4000], ringMax: 0.08 }, { intensity: 0.3 }),
+  C('wall 1.0', 'wall', { dur: [0.01, 0.08], centroid: [600, 4000], ringMax: 0.08 }, { intensity: 1 }),
+  C('iron 0.3', 'iron', { dur: [0.25, 0.4], centroid: [1200, 5000] }, { intensity: 0.3 }),
+  C('iron 1.0', 'iron', { dur: [0.25, 0.4], centroid: [1200, 5000] }, { intensity: 1 }),
   // Soft ground is a thud with a little texture; hard ground adds a bright tick.
   ...GROUND_SURFACES.map((s) => C(`ground ${s}`, 'ground', { dur: [0.04, 0.5], centroid: HARD.includes(s) ? [1500, 8000] : [80, 3000] }, { intensity: 0.7, surface: s })),
   C('skip dirt', 'skip', { dur: [0.15, 0.6] }, { intensity: 0.7, surface: 'dirt' }),
@@ -103,7 +113,31 @@ interface Result {
   finalNodes: number;
 }
 
-function judge(m: SoundMetrics, spec: Spec, finalNodes: number): Check[] {
+/**
+ * The longest any spectral component lasts: per 1024-point frame (5.3 ms hop), the time from the
+ * first frame within 40 dB of the loudest bin to the last frame any bin is still that loud. The
+ * window adds up to 21 ms, so this errs long.
+ */
+function longestRing(channels: Float32Array[]): number {
+  const sp = spectrogram(channels, SR, 1024, 256);
+  let top = -Infinity;
+  for (const v of sp.db) top = Math.max(top, v);
+  const thr = top - 40;
+  let first = -1;
+  let last = -1;
+  for (let f = 0; f < sp.frames; f++) {
+    for (let k = 1; k < sp.bins; k++) {
+      if (sp.db[f * sp.bins + k] > thr) {
+        if (first < 0) first = f;
+        last = f;
+        break;
+      }
+    }
+  }
+  return first < 0 ? 0 : (last - first) * sp.hopS;
+}
+
+function judge(m: SoundMetrics, spec: Spec, finalNodes: number, ring = 0): Check[] {
   const checks: Check[] = [
     { name: 'peak', ok: m.peakDb <= -1, detail: `${m.peakDb.toFixed(1)} dBFS` },
     { name: 'audible', ok: m.peakDb > -40, detail: `${m.peakDb.toFixed(1)} dBFS` },
@@ -114,6 +148,9 @@ function judge(m: SoundMetrics, spec: Spec, finalNodes: number): Check[] {
   ];
   if (spec.centroid) {
     checks.push({ name: 'centroid', ok: m.centroidHz >= spec.centroid[0] && m.centroidHz <= spec.centroid[1], detail: `${m.centroidHz.toFixed(0)} Hz in ${spec.centroid[0]}..${spec.centroid[1]}` });
+  }
+  if (spec.ringMax !== undefined) {
+    checks.push({ name: 'ring', ok: ring <= spec.ringMax, detail: `longest component ${(ring * 1000).toFixed(0)} ms (max ${(spec.ringMax * 1000).toFixed(0)})` });
   }
   return checks;
 }
@@ -236,6 +273,7 @@ function tile(label: string, m: SoundMetrics, checks: Check[], channels: Float32
 const scene: DebugScene = async ({ root, ready, params }) => {
   const only = params.get('only');
   SEED = Number(params.get('seed') ?? 11);
+  registerWallSounds();
   const page = el('div', { position: 'absolute', inset: '0', overflow: 'auto', padding: '16px 20px', background: '#1d1c1b', color: PAPER });
   root.replaceChildren(page);
   const title = el('h1', { fontSize: '26px', fontWeight: '400', marginBottom: '4px' }, 'Audio lab');
@@ -254,15 +292,16 @@ const scene: DebugScene = async ({ root, ready, params }) => {
     const r = await renderWith(c.seconds, (e) => e.play(c.id, c.opts));
     const m = analyzeSound(r.channels, SR);
     const finalNodes = r.engine.stats().nodes;
-    const checks = judge(m, c.spec, finalNodes);
+    const ring = longestRing(r.channels);
+    const checks = judge(m, c.spec, finalNodes, ring);
     for (const k of checks) if (!k.ok) failures.push(`${c.label} ${k.name} ${k.detail}`);
-    results[c.label] = { ...m, finalNodes, ok: checks.every((k) => k.ok) };
+    results[c.label] = { ...m, finalNodes, ringS: ring, ok: checks.every((k) => k.ok) };
     grid.append(tile(c.label, m, checks, r.channels, Math.min(c.seconds, Math.max(0.3, m.endS * 1.15 + 0.05))));
   }
 
   if (!only || only === 'amb') {
     // Ambience: each theme at 4 m/s, plus wind following speed.
-    for (const theme of ['forest', 'links', 'desert'] as ThemeId[]) {
+    for (const theme of ['forest', 'links', 'desert', 'urban', 'highlands'] as ThemeId[]) {
       const seconds = 12;
       const r = await renderWith(seconds, (e) => {
         e.setAmbience(theme, 4);
@@ -326,6 +365,63 @@ const scene: DebugScene = async ({ root, ready, params }) => {
       if (!ok) failures.push('theme change did not crossfade and free the old bed');
       results['ambience switch'] = { ok, mid, after };
     }
+  }
+
+  if (!only || only === 'calls') {
+    // The new beds' calls, each rendered as the bed plays it at the top of its range (pan 0 is
+    // -3 dB per channel), at three seeds so each tile shows a typical one.
+    const CALL_SPECS: Record<BedCall, Spec> = {
+      sparrows: { dur: [0.08, 2.2], centroid: [2500, 7000] },
+      bell: { dur: [1.5, 9.5], centroid: [250, 1200] },
+      dog: { dur: [0.1, 2.8], centroid: [250, 1500] },
+      curlew: { dur: [0.8, 5.5], centroid: [1300, 3200] },
+      stag: { dur: [1.3, 8.5], centroid: [150, 900] },
+    };
+    for (const kind of Object.keys(CALL_SPECS) as BedCall[]) {
+      for (const seed of [1, 2]) {
+        const d = renderBedCall(kind, SR, createRng(seed));
+        let p = 0;
+        for (const x of d) p = Math.max(p, Math.abs(x));
+        const k = (BED_CALL_PEAK[kind][1] * Math.SQRT1_2) / (p || 1);
+        const ch = new Float32Array(d.length + Math.round(SR * 0.1));
+        for (let i = 0; i < d.length; i++) ch[i] = d[i] * k;
+        const m = analyzeSound([ch], SR);
+        const checks = judge(m, CALL_SPECS[kind], 0).filter((c) => c.name !== 'peak' && c.name !== 'cleanup');
+        for (const c of checks) if (!c.ok) failures.push(`call ${kind} ${seed} ${c.name} ${c.detail}`);
+        results[`call ${kind} ${seed}`] = { ...m, ok: checks.every((c) => c.ok) };
+        grid2.append(tile(`${kind} (seed ${seed})`, m, checks, [ch], Math.max(0.3, m.endS * 1.1 + 0.05), 400));
+      }
+    }
+
+    // The stag is far off: in the bed it stays under the moor's wind at 4 m/s.
+    const solo = (layer: string) => renderWith(75, (e) => {
+      for (const l of ['wind', 'hiss', 'burn', 'calls', 'far']) e.debug.muteLayer(l, l !== layer);
+      e.setAmbience('highlands', 4);
+      e.pump(75);
+    });
+    // Levels as power averaged over both channels: the wind is wide stereo noise and the stag one
+    // panned voice, and a mono mix would favour the stag by up to 3 dB.
+    const power = (chs: Float32Array[], i0: number, i1: number) => {
+      let p = 0;
+      for (const c of chs) for (let i = i0; i < i1; i++) p += c[i] * c[i];
+      return p / (chs.length * Math.max(1, i1 - i0));
+    };
+    const windChs = (await solo('wind')).channels;
+    const windDb = 10 * Math.log10(power(windChs, SR * 3, windChs[0].length) + 1e-20);
+    const far = (await solo('far')).channels;
+    const stag = analyzeSound(far, SR);
+    // The roar's level: power over the 100 ms windows within 20 dB of its loudest, so the silence
+    // between two stags does not count.
+    const win = SR / 10;
+    const lv: number[] = [];
+    for (let i = 0; i + win <= far[0].length; i += win) lv.push(power(far, i, i + win));
+    const top = Math.max(...lv);
+    const loud = lv.filter((x) => x > top / 100);
+    const roarDb = 10 * Math.log10(loud.reduce((a, x) => a + x, 0) / Math.max(1, loud.length) + 1e-20);
+    const ok = stag.peak > 0 && roarDb < windDb;
+    lines.push(`stag in the bed at 4 m/s: ${loud.length / 10} s of roar at ${roarDb.toFixed(1)} dB rms, peak ${stag.peakDb.toFixed(1)} dB; wind layer ${windDb.toFixed(1)} dB rms  ${ok ? 'pass' : 'FAIL'}`);
+    if (!ok) failures.push('the stag is not under the wind');
+    results['stag under wind'] = { ok, roarDb, roarSeconds: loud.length / 10, stagPeakDb: stag.peakDb, windDb };
   }
 
   if (!only || only === 'flight') {

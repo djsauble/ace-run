@@ -3,23 +3,33 @@
  *
  *   /?scene=render-props-hole&course=cedar-hollow&hole=1&view=tee
  *
- * Params: course, hole, view=tee|basket|over|mid|fairway, tee=pro|am, quality, time, cam=x,y,z and
- * look=x,y,z (y above the ground there), hit=1, fps=<seconds to measure> (strike the chains). Results in window.__PROPS__.
+ * Params: course (a course id, or stress-<theme>), hole, view=tee|basket|over|mid|fairway, tee=pro|am,
+ * quality, time, cam=x,y,z and look=x,y,z (y above the ground there), hit=1 (strike the chains),
+ * fps=<seconds to measure>, terrain=1 (the game's own ground, water, and grass instead of a plain
+ * one). Results in window.__PROPS__.
  */
-import type { DebugScene } from '../../core/types';
+import type { CourseDef, DebugScene, ThemeId } from '../../core/types';
 import { headingToDir } from '../../core/math';
-import { buildHoleWorld } from '../../course';
+import { buildHoleWorld, STRESS_THEMES, stressCourse } from '../../course';
 import { courseById } from '../../courses';
+import { createTerrainView } from '../../render/terrain';
 import { plainGround, setupPropsScene } from '../../render/props/debugKit';
 import { createAcePropsView } from '../../render/props';
 
 const scene: DebugScene = async (ctx) => {
   const p = ctx.params;
-  const course = courseById(p.get('course') ?? 'cedar-hollow');
+  const id = p.get('course') ?? 'cedar-hollow';
+  const stress = id === 'stress' ? 'forest' : id.startsWith('stress-') ? id.slice(7) : null;
+  const course: CourseDef = stress && STRESS_THEMES.includes(stress as ThemeId) ? stressCourse(stress as ThemeId) : courseById(id);
   const world = buildHoleWorld(course, Number(p.get('hole') ?? 1));
   const s = await setupPropsScene(ctx, { theme: world.theme, time: (p.get('time') as never) ?? course.defaultTime, ground: false });
-  const ground = plainGround(world);
-  s.ace.scene.add(ground.object);
+  if (p.get('terrain') === '1') {
+    const terrain = await createTerrainView(s.ace, world);
+    s.ace.scene.add(terrain.object);
+    s.onFrame((dt) => terrain.update(dt, s.camera, s.wind));
+  } else {
+    s.ace.scene.add(plainGround(world).object);
+  }
   s.ace.setFogBaseHeight(world.basket.y);
   const t0 = performance.now();
   const props = await createAcePropsView(s.ace, world);

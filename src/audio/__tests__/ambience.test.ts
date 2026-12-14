@@ -44,6 +44,10 @@ describe('forest creek babble', () => {
       // The old babble swept on sines at 1.3, 4.1 and 6.7 Hz; the gusts are all under 0.25 Hz.
       for (const o of oscs) expect(o.frequency.value, theme).toBeLessThan(0.25);
     }
+    // The newer beds gust on band-limited noise and run no oscillator at all.
+    for (const theme of ['urban', 'highlands'] as ThemeId[]) {
+      expect(bed(theme).started.filter((s) => s instanceof FakeOscillator), theme).toHaveLength(0);
+    }
   });
 
   /** The babble's centre control, from the band-pass back to the noise loop. */
@@ -138,7 +142,7 @@ describe('looped bed noise', () => {
     expect(bank.pinkWide.duration).toBeCloseTo(WIDE_NOISE_S, 3);
     expect(bank.brownWide.duration).toBeCloseTo(WIDE_NOISE_S, 3);
     expect(bank.whiteLong.duration).toBeCloseTo(WIDE_NOISE_S, 3);
-    for (const theme of ['forest', 'links', 'desert'] as ThemeId[]) {
+    for (const theme of ['forest', 'links', 'desert', 'urban', 'highlands'] as ThemeId[]) {
       const loops = bed(theme).started.filter((s): s is FakeBufferSource => s instanceof FakeBufferSource && s.loop);
       for (const s of loops) {
         const period = (s.buffer?.duration ?? 0) / s.playbackRate.value;

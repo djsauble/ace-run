@@ -4,6 +4,7 @@
  */
 import type { AudioEngine, Settings } from '../core/types';
 import { createAudioEngine, DEFAULT_MUSIC_VOLUME, type AudioEngineDebug } from './engine';
+import { registerWallSounds } from './walls';
 
 declare global {
   interface Window {
@@ -16,6 +17,7 @@ declare global {
 export const PAUSED_MUSIC = 0.6;
 
 export function createAudio(): AudioEngine {
+  registerWallSounds();
   // A seed per visit, so each session's first round opens on a different track. Only the shuffle reads it.
   const engine = createAudioEngine({ musicSeed: Date.now() % 0x7fffffff });
   // Opening the AudioContext blocks the page for 100 to 200 ms the first time. Done in idle time
@@ -38,5 +40,6 @@ export function musicLevel(settings: Settings, paused = false): number {
 
 export { createAudioEngine, DEFAULT_MUSIC_VOLUME, MAX_VOICES, MUSIC_LEVEL, registeredSounds, registerSound, type AudioBus, type AudioDebugHooks, type AudioEngineDebug, type AudioEngineOptions, type AudioStats } from './engine';
 export { MUSIC_TRACKS, type MusicTrack } from './playlist';
+export { registerWallSounds } from './walls';
 export type { MusicStats } from './music';
 export { analyzeSound, spectrogram, type SoundMetrics } from './analysis';

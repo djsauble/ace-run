@@ -142,7 +142,7 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       const ref = acquireSet(ace, `props/bark/${look.bark.set}`);
       refs.push(ref);
       const [set, mips] = await Promise.all([trySet(ref), look.leaf ? leafMips(ez, look.leaf) : Promise.resolve(null)]);
-      const bark = createBarkMaterial({ map: set?.albedo ?? null, normalMap: set?.normal ?? null, roughnessMap: set?.roughness ?? null, tint: look.bark.tint, gain: look.bark.gain ?? 1, fade: true }, wind);
+      const bark = createBarkMaterial({ map: set?.albedo ?? null, normalMap: set?.normal ?? null, roughnessMap: set?.roughness ?? null, tint: look.bark.tint, gain: look.bark.gain ?? 1, fade: true, paint: look.bark.paint }, wind);
       disposers.push(() => bark.dispose());
       let leaf: TreeMaterialPair | null = null;
       if (mips && look.leaf) {

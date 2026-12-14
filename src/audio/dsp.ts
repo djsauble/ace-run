@@ -100,6 +100,89 @@ export function addGlide(
   }
 }
 
+/** Two-pole resonant band-pass over white noise, written into `out` with an envelope. */
+export function noiseBurst(out: Float32Array, sr: number, rng: Rng, t0: number, dur: number, f: number, q: number, amp: number, attack: number): void {
+  const n0 = Math.max(0, Math.round(t0 * sr));
+  const n1 = Math.min(out.length, n0 + Math.round(dur * sr));
+  const w = (2 * Math.PI * f) / sr;
+  const r = Math.exp(-w / (2 * q));
+  const a1 = -2 * r * Math.cos(w);
+  const a2 = r * r;
+  const g = (1 - r) * 2;
+  let y1 = 0;
+  let y2 = 0;
+  const na = Math.max(1, Math.round(attack * sr));
+  const len = Math.max(1, n1 - n0);
+  for (let n = n0; n < n1; n++) {
+    const k = n - n0;
+    const env = k < na ? k / na : Math.pow(1 - (k - na) / Math.max(1, len - na), 2);
+    const x = (rng.next() * 2 - 1) * env;
+    const y = g * x - a1 * y1 - a2 * y2;
+    y2 = y1;
+    y1 = y;
+    out[n] += y * amp;
+  }
+}
+
+/**
+ * A voiced note: a buzz of harmonics whose pitch follows `pitch(t)` (0..1 of the note), shaped by
+ * `env(t)`. `bright` tilts the harmonics; `rough` adds noise to the pitch for harsh calls.
+ */
+export function note(
+  out: Float32Array, sr: number, rng: Rng, t0: number, dur: number,
+  pitch: (u: number) => number, env: (u: number) => number, amp: number, harmonics: number, bright: number, rough = 0,
+): void {
+  const n0 = Math.max(0, Math.round(t0 * sr));
+  const n1 = Math.min(out.length, n0 + Math.round(dur * sr));
+  let ph = rng.next() * Math.PI * 2;
+  let jitter = 0;
+  // The tilt per harmonic, worked out once rather than per sample.
+  const tilt = new Float64Array(harmonics + 1);
+  for (let h = 1; h <= harmonics; h++) tilt[h] = Math.pow(h, -bright);
+  for (let n = n0; n < n1; n++) {
+    const u = (n - n0) / Math.max(1, n1 - n0);
+    if (rough > 0 && (n & 31) === 0) jitter = (rng.next() * 2 - 1) * rough;
+    const f = pitch(u) * (1 + jitter);
+    ph += (2 * Math.PI * f) / sr;
+    let s = 0;
+    for (let h = 1; h <= harmonics; h++) {
+      if (f * h > sr * 0.45) break;
+      s += Math.sin(ph * h) * tilt[h];
+    }
+    out[n] += s * env(u) * amp;
+  }
+}
+
+/** A simple one-pole low-pass in place, to take the edge off. */
+export function soften(out: Float32Array, sr: number, f: number): void {
+  const k = 1 - Math.exp((-2 * Math.PI * f) / sr);
+  let y = 0;
+  for (let i = 0; i < out.length; i++) {
+    y += k * (out[i] - y);
+    out[i] = y;
+  }
+}
+
+/** An RBJ band-pass (0 dB peak) over `x`, added into `out` times `amp`. */
+export function addBandpass(out: Float32Array, x: Float32Array, sr: number, f: number, q: number, amp: number): void {
+  const w = (2 * Math.PI * f) / sr;
+  const alpha = Math.sin(w) / (2 * q);
+  const a0 = 1 + alpha;
+  const b0 = alpha / a0;
+  const a1 = (-2 * Math.cos(w)) / a0;
+  const a2 = (1 - alpha) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const n = Math.min(out.length, x.length);
+  for (let i = 0; i < n; i++) {
+    const y = b0 * (x[i] - x2) - a1 * y1 - a2 * y2;
+    x2 = x1;
+    x1 = x[i];
+    y2 = y1;
+    y1 = y;
+    out[i] += y * amp;
+  }
+}
+
 export function peakAbs(data: Float32Array): number {
   let p = 0;
   for (let i = 0; i < data.length; i++) {

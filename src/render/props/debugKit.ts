@@ -52,7 +52,7 @@ function pick<T extends string>(v: string | null, options: readonly T[], fallbac
 
 export async function setupPropsScene(ctx: DebugContext, defaults: { theme?: ThemeId; time?: TimeOfDayId; ground?: boolean | string } = {}): Promise<PropsScene> {
   const p = ctx.params;
-  const theme = pick<ThemeId>(p.get('theme'), ['forest', 'links', 'desert'], defaults.theme ?? 'forest');
+  const theme = pick<ThemeId>(p.get('theme'), ['forest', 'links', 'desert', 'urban', 'highlands'], defaults.theme ?? 'forest');
   const time = pick<TimeOfDayId>(p.get('time'), ['morning', 'midday', 'golden', 'overcast'], defaults.time ?? 'midday');
   const quality = pick<GraphicsQuality>(p.get('quality'), QUALITY_ORDER, 'high');
   const ace = await createAceRenderer(ctx.canvas, { ...defaultSettings(), graphics: quality }, { initialEnvironment: null });

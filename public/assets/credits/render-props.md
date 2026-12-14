@@ -8,7 +8,7 @@ The leaf cards of eight tree species come from the `@dgreenheck/ez-tree` npm pac
 | --- | --- |
 | fir, pine, pinyon | `pine_color.png` |
 | maple, oak | `oak_color.png` |
-| alder, cottonwood | `aspen_color.png` |
+| alder, cottonwood, birch | `aspen_color.png` |
 | shrub | `ash_color.png` |
 
 The images are not copied into `public/assets`. The game reads them from the installed package at runtime, through the package's own module, when a hole with these species loads. It then recolors each one for its species. The MIT copyright notice is in the package's `LICENSE` file and must ship with any build that includes the package. It ships in `third-party-licenses.txt`, beside this file, with the notice for three.js.
@@ -31,3 +31,5 @@ The table came from tools/fetch-assets.mjs and assets/manifests/render-props.jso
 | Rock Boulder Cracked | https://polyhaven.com/a/rock_boulder_cracked | CC0 1.0 | `props/rock/desert_albedo.jpg`, `props/rock/desert_normal.jpg`, `props/rock/desert_rough.jpg` |
 | Brushed Concrete  | https://polyhaven.com/a/brushed_concrete | CC0 1.0 | `props/concrete_albedo.jpg`, `props/concrete_normal.jpg`, `props/concrete_rough.jpg` |
 | Weathered Planks | https://polyhaven.com/a/weathered_planks | CC0 1.0 | `props/wood_albedo.jpg`, `props/wood_normal.jpg`, `props/wood_rough.jpg` |
+| Medieval Red Brick | https://polyhaven.com/a/medieval_red_brick | CC0 1.0 | `props/wall/brick_albedo.jpg`, `props/wall/brick_normal.jpg`, `props/wall/brick_rough.jpg` |
+| Rock Wall 10 | https://polyhaven.com/a/rock_wall_10 | CC0 1.0 | `props/wall/stone_albedo.jpg`, `props/wall/stone_normal.jpg`, `props/wall/stone_rough.jpg` |

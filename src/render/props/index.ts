@@ -1,6 +1,6 @@
 /**
- * Props for one hole (DESIGN §11, Trees and props): trees, shrubs, snags, ferns, rocks, the basket,
- * tee pads and signs, mando posts, and drop zones. createPropsView builds them for a HoleWorld and
+ * Props for one hole (DESIGN §11, Trees and props): trees, shrubs, snags, ferns, rocks, walls, the
+ * basket, tee pads and signs, mando posts, and drop zones. createPropsView builds them for a HoleWorld and
  * adds nothing to the scene itself; the caller adds `object`. createDiscView makes a flying disc.
  */
 import { Group, type Object3D, type PerspectiveCamera } from 'three';
@@ -12,6 +12,7 @@ import { createFernLayer, type FernLayer } from './ferns';
 import { createRockSystem, type RockSystem } from './rocks';
 import { createTeeKit, type TeeKit } from './tee';
 import { createTreeSystem, type TreeSystem, type TreeSystemStats } from './trees';
+import { createWallSystem, type WallSystem, type WallSystemStats } from './walls';
 
 export interface PropsView {
   object: Object3D;
@@ -23,7 +24,7 @@ export interface PropsView {
 /** The concrete props view, with counters for debug scenes and tests. */
 export interface AcePropsView extends PropsView {
   basket: AceBasketView;
-  stats(): { trees: TreeSystemStats; ferns: number; rocks: number };
+  stats(): { trees: TreeSystemStats; ferns: number; rocks: number; walls: WallSystemStats | null };
 }
 
 export async function createPropsView(gr: GameRenderer, world: HoleWorld): Promise<PropsView> {
@@ -39,8 +40,10 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
     createTreeSystem(ace, world.trees, world),
     createRockSystem(ace, world.rocks, world.theme),
     createTeeKit(ace, world),
+    // Most holes have no walls; they build nothing for them.
+    (world.walls?.length ?? 0) > 0 ? createWallSystem(ace, world) : Promise.resolve(null),
   ]);
-  const built = parts.flatMap((p) => (p.status === 'fulfilled' ? [p.value] : []));
+  const built = parts.flatMap((p) => (p.status === 'fulfilled' && p.value ? [p.value] : []));
   let ferns: FernLayer | null = null;
   try {
     const failed = parts.find((p): p is PromiseRejectedResult => p.status === 'rejected');
@@ -53,8 +56,10 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
     throw err;
   }
   const [trees, rocks, tee] = built as [TreeSystem, RockSystem, TeeKit];
+  const walls = (built[3] as WallSystem | undefined) ?? null;
   basket.object.position.set(world.basket.x, world.basket.y, world.basket.z);
   root.add(trees.object, rocks.object, tee.object, ferns.object, basket.object);
+  if (walls) root.add(walls.object);
 
   let disposed = false;
   const t = trees;
@@ -69,13 +74,14 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
       t.update(dt, camera, wind);
       r.update(camera);
       f.update(camera);
+      walls?.update(camera);
       const d = camera.position.distanceTo(basket.object.position);
       // The canvas's buffer height, not its CSS size: reading layout every frame could stall the page.
       const h = ace.three.domElement.height || 720;
       basket.setViewDistance(d, (2 * d * Math.tan((camera.fov * Math.PI) / 360)) / h);
       basket.update(dt);
     },
-    stats: () => ({ trees: t.stats(), ferns: f.count, rocks: world.rocks.length }),
+    stats: () => ({ trees: t.stats(), ferns: f.count, rocks: world.rocks.length, walls: walls?.stats() ?? null }),
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -84,6 +90,7 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
       r.dispose();
       k.dispose();
       f.dispose();
+      walls?.dispose();
       basket.dispose();
     },
   };

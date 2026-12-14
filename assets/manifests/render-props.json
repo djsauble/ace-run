@@ -9,6 +9,8 @@
     { "id": "rock_boulder_dry", "set": "props/rock/links", "maps": ["albedo", "normal", "rough"] },
     { "id": "rock_boulder_cracked", "set": "props/rock/desert", "maps": ["albedo", "normal", "rough"] },
     { "id": "brushed_concrete", "set": "props/concrete", "maps": ["albedo", "normal", "rough"], "maxSize": 512 },
-    { "id": "weathered_planks", "set": "props/wood", "maps": ["albedo", "normal", "rough"], "maxSize": 512 }
+    { "id": "weathered_planks", "set": "props/wood", "maps": ["albedo", "normal", "rough"], "maxSize": 512 },
+    { "id": "medieval_red_brick", "set": "props/wall/brick", "maps": ["albedo", "normal", "rough"] },
+    { "id": "rock_wall_10", "set": "props/wall/stone", "maps": ["albedo", "normal", "rough"] }
   ]
 }

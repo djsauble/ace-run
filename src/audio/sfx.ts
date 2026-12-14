@@ -7,7 +7,7 @@
 import { clamp } from '../core/math';
 import type { Rng } from '../core/rng';
 import type { SfxId, SurfaceType } from '../core/types';
-import { addClick, addGlide, edgeFade, grainCurve, normalize, renderModes, type Mode, type ShotDef, type Voice } from './dsp';
+import { addClick, addGlide, edgeFade, grainCurve, normalize, renderModes, soften, type Mode, type ShotDef, type Voice } from './dsp';
 
 export interface SfxOpts {
   /** 0..1. */
@@ -310,6 +310,43 @@ const rock: Recipe = (v, o) => {
   addClick(d, sr, t2, 0.3, 0.0005, rng);
   addGlide(d, sr, 0, 0.25, 180, 120, 0.02, 0.02);
   playBuf(v, d, 0.4 + 0.4 * o.intensity);
+};
+
+/**
+ * Brick or stone: a hard, dead clack. A wall is massive and damped, so nothing in it rings: a short
+ * band of noise for the contact, a low thump of the mass under it, and no modal partials at all.
+ */
+const wall: Recipe = (v, o) => {
+  const sr = v.ctx.sampleRate;
+  const rng = v.rng;
+  const I = o.intensity;
+  const d = buf(v, 0.2);
+  // A harder hit is heavier: the contact darkens and the thump grows.
+  const f = rng.range(1900, 2300) * (1 - 0.25 * I);
+  addNoiseBand(d, sr, rng, () => f, 0.9, 3, 0.0005, rng.range(0.005, 0.0075));
+  addNoiseBand(d, sr, rng, () => f * 1.7, 1.2, 0.8, 0.0003, 0.003);
+  addGlide(d, sr, 0, 0.35 + 0.45 * I, rng.range(170, 200), rng.range(85, 100), 0.012, 0.011, 0.0015);
+  addClick(d, sr, 0, 0.4, 0.0005, rng, 3500);
+  // Brick and stone have no sparkle: the band's upper skirt is trimmed.
+  soften(d, sr, 5000);
+  playBuf(v, d, 0.4 + 0.42 * I);
+};
+
+/**
+ * A railing bar or a lamp post: a short metallic ring of three inharmonic partials, high and quick,
+ * so it reads as thin iron and never as the basket pole's long low ring.
+ */
+export const iron: Recipe = (v, o) => {
+  const sr = v.ctx.sampleRate;
+  const rng = v.rng;
+  const I = o.intensity;
+  const d = buf(v, 0.6);
+  const f1 = rng.range(1250, 1600);
+  renderModes(d, sr, struck(f1, [1, 1.83, 2.61], [1, 0.55, 0.3], [0.068, 0.05, 0.034], 0.001, rng, 1 + 0.08 * I));
+  // The knock of the strike, gone in a few milliseconds.
+  addGlide(d, sr, 0, 0.45, 420, 260, 0.01, 0.006);
+  addClick(d, sr, 0, 0.7, 0.0004, rng);
+  playBuf(v, d, 0.3 + 0.36 * I);
 };
 
 const foliage: Recipe = (v, o) => {
@@ -678,8 +715,7 @@ export const RECIPES: Record<SfxId, Recipe> = {
   release, trunk, foliage, rock, ground, skip, splash,
   chains, cage, pole, band,
   clap, cheer, groan,
-  // Placeholder: borrowed from rock until the wall sound is built.
-  wall: rock,
+  wall,
 };
 
 /** At most this many of one sound at once; the oldest is cut when a new one starts. */
@@ -689,9 +725,11 @@ export const VOICE_CAP: Record<SfxId, number> = {
   release: 2, trunk: 4, foliage: 3, rock: 3, ground: 4, skip: 3, splash: 2,
   chains: 3, cage: 2, pole: 2, band: 2,
   clap: 2, cheer: 1, groan: 1,
-  // Placeholder: borrowed from rock until the wall sound is built.
   wall: 3,
 };
+
+/** The sound id for a railing or a lamp post struck, registered by registerWallSounds. */
+export const IRON_SOUND = 'iron';
 
 /** Default intensity when the caller gives none. */
 export const DEFAULT_INTENSITY = 0.6;
