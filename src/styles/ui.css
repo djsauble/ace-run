@@ -846,21 +846,62 @@
 
 /* The course and the rules. Who plays is the Players screen's job (lobby.css). */
 .setup {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 40px;
 }
 
-/* With the players gone, the hole map can grow; vh keeps it in a short window too. */
+/*
+ * Everything fits from 1280x720 down to 600 px high, but a smaller or odder window may run the
+ * setup past its footer: then the body scrolls and Nav keeps the focus in view. The padding keeps
+ * the focus ring inside the scroll box; the negative margin leaves the layout where it was.
+ */
+.screen--setup .screen__body {
+  overflow-y: auto;
+  margin: -10px;
+  padding: 10px;
+  scroll-padding-block: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--paper-dim) transparent;
+}
+
+/*
+ * The card takes what height the list leaves, and the hole map is a square as tall as that, so it
+ * grows with the window without vh (which the big-window zoom would scale twice).
+ */
+.setup-col--course {
+  gap: 16px;
+}
+
 .setup .course {
-  grid-template-columns: min(220px, 30vh) minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  container-type: size;
 }
 
 .setup .course__mapwrap {
-  width: min(220px, 30vh);
-  height: min(220px, 30vh);
+  flex: none;
+  width: min(100cqh, 48cqw, 420px);
+  height: min(100cqh, 48cqw, 420px);
+}
+
+.setup .course__text {
+  flex: 1;
+}
+
+/* "pretty" keeps a lone "Par 3." or one word off a line of its own. */
+.setup .course__caption {
+  white-space: normal;
+  margin-top: 6px;
+  text-wrap: pretty;
+}
+
+.setup .course__blurb {
+  text-wrap: pretty;
 }
 
 .setup-col {
@@ -875,13 +916,133 @@
   grid-template-columns: 6.6em minmax(0, 1fr);
 }
 
-.setup .row--course {
+/* The courses, easiest first. The picked one is filled; the focus ring is the usual one. */
+.courses {
+  display: grid;
   grid-template-columns: 4.2em minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  padding-bottom: 10px;
   border-bottom: var(--rule) solid var(--paper);
 }
 
-.row--course .row__value {
-  font-size: 24px;
+.courses__label {
+  color: var(--paper-dim);
+  font-size: 17px;
+  padding: 9px 0 0 8px;
+}
+
+/* Kept short on a wide window, so each course's pips sit near its name. */
+.courses__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 600px;
+}
+
+.courses__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 38px;
+  padding: 2px 12px;
+  border: var(--rule) solid transparent;
+  border-radius: 2px;
+}
+
+.courses__name {
+  min-width: 0;
+  font-size: 21px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.courses__pips {
+  flex: none;
+}
+
+.courses__item.is-focus .courses__name {
+  color: var(--lime);
+}
+
+.courses__item.is-selected {
+  background: var(--paper);
+  border-color: var(--paper);
+  color: var(--ink);
+}
+
+.courses__item.is-selected .courses__name {
+  color: var(--ink);
+}
+
+.courses__item.is-selected .pip {
+  border-color: var(--ink);
+}
+
+.courses__item.is-selected .pip.is-on {
+  background: var(--ink);
+}
+
+.courses__item.is-selected.is-focus {
+  background: var(--lime);
+  border-color: var(--lime);
+}
+
+/*
+ * The picked course's mark: a round disc, unlike the square pips and the ring, so the pick reads
+ * without color. Only the picked row shows one; the footer names it. Every row keeps its place, so
+ * the names stand in one column whichever is picked.
+ */
+.pick-mark {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.06em;
+}
+
+.courses__name .pick-mark {
+  visibility: hidden;
+  margin-right: 10px;
+}
+
+.courses__item.is-selected .courses__name .pick-mark {
+  visibility: visible;
+}
+
+.setup__mark {
+  color: var(--paper-dim);
+}
+
+.setup__mark .pick-mark {
+  margin-right: 8px;
+  color: var(--paper);
+}
+
+@media (max-height: 680px) {
+  .setup-col--course {
+    gap: 12px;
+  }
+
+  .courses__list {
+    gap: 2px;
+  }
+
+  .courses__item {
+    min-height: 32px;
+  }
+
+  .courses__name {
+    font-size: 19px;
+  }
+
+  .courses__label {
+    padding-top: 6px;
+  }
 }
 
 .course {

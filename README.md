@@ -1,6 +1,6 @@
 # Ace Run
 
-A disc golf simulator for the browser. Real flight physics, three 18-hole courses, twelve golfers (eight on the roster, four friends), and local play for one to four. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
+A disc golf simulator for the browser. Real flight physics, five 18-hole courses, twelve golfers (eight on the roster, four friends), and local play for one to four. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
 
 ## Run it
 
@@ -63,7 +63,9 @@ Skip the menus with a URL. Everything after `?` is optional except `quick` or `a
 
 | URL | Does |
 | --- | --- |
-| `/?quick=1` | One player, the first course, default picks |
+| `/?quick=1` | One player, the first course (Foundry Park), default picks |
+| `/?quick=1&course=stag-moor&holes=11` | One hole of another course: here the Standing Stones on Stag Moor |
+| `/?quick=1&course=foundry-park&holes=10` | The Engine House on Foundry Park |
 | `/?quick=1&course=cedar-hollow&holes=1-3` | Holes 1 to 3. `holes=1,5,9` works too, and so do `front` and `back` |
 | `/?quick=1&players=2&golfers=kofi,mara&mode=match` | Two players, chosen golfers, match play |
 | `/?quick=1&device=pad0&mechanic=analog` | First gamepad, analog swing |
@@ -71,7 +73,7 @@ Skip the menus with a URL. Everything after `?` is optional except `quick` or `a
 | `/?autoplay=casual&players=2&speed=8` | Bots play, at eight times speed |
 | `/?autoplay=casual,expert&players=2` | One persona per player |
 
-The rest: `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur, pro, tour), `mechanic` (threeClick, analog), `device` (kbm, pad0 to pad3), `tee` (pro, am), `wind` (calm, breezy, windy, gusty), `time` (morning, midday, golden, overcast), `seed`, `gimme` in meters, and `pickup` (strokes over par before a pickup, 0 for none). Per-player values take a comma list. Personas are novice, casual, skilled, and expert. A quick-start round uses seed 1 unless told otherwise, so it plays the same each time.
+The rest: `course` (foundry-park, saltgrass-links, cedar-hollow, copper-mesa, stag-moor, easiest first), `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur, pro, tour), `mechanic` (threeClick, analog), `device` (kbm, pad0 to pad3), `tee` (pro, am), `wind` (calm, breezy, windy, gusty), `time` (morning, midday, golden, overcast), `seed`, `gimme` in meters, and `pickup` (strokes over par before a pickup, 0 for none). Per-player values take a comma list. Personas are novice, casual, skilled, and expert. A quick-start round uses seed 1 unless told otherwise, so it plays the same each time.
 
 `window.__game.snapshot()` reports the round for tests.
 
@@ -90,6 +92,7 @@ The rest: `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur
 | `npm run playtest -- ...` | Bot rounds, with balance tables |
 | `npm run e2e` | Full-browser playthroughs, with screenshots |
 | `node tools/audio-capture.mjs capture --url "/?quick=1&course=cedar-hollow&holes=1" --out <dir>` | Record each audio bus in headless Chrome and measure it for throbs, wobbles, retriggers, and audible loops. Also `offline`, `analyze`, `selftest`, and `compare` (see the file's header) |
+| `node tools/hitch.mjs --target before=root:<checkout> --target after=root:. --runs 8 --out shots/hitch.json` | Play a hole, its summary, and the next flyover with bots in headless Chrome, GPU on and frame-rate limit off, and list every frame over 20 ms by moment (flyover, next hole, early flight, impact, turn start) with the main-thread jobs in it. Frame times are main-thread time, with the wait for a GPU process that has fallen behind measured apart (`--no-drain` turns that off). Targets interleave; `--courses`, `--threshold`, and `--report <json>` are in the file's header |
 | `npm run portraits` | Render the roster's menu portraits into `public/golfers/<id>/portrait.png` |
 | `npm run faces` | Bake each friend's photo face into `public/golfers/<id>/face-bake.json` and `.png`, so the game never fits one while it loads. `--check` compares without writing |
 

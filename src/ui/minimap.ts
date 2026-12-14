@@ -2,8 +2,9 @@
  * Hole maps for the HUD and the Setup course card. The course module draws the real thing; these
  * fallbacks keep the screen useful while it is missing or failing.
  */
+import { surfaceCode } from '../core/constants';
 import { headingToDir } from '../core/math';
-import type { CourseDef, HoleWorld, Vec3 } from '../core/types';
+import type { CourseDef, HoleDef, HoleWorld, Vec2, Vec3, WallBox, WallKind } from '../core/types';
 import { COLORS } from './meter';
 
 export interface MapLies {
@@ -159,6 +160,176 @@ function drawEnds(ctx: CanvasRenderingContext2D, f: Frame, tee: { x: number; z: 
   ctx.fill();
 }
 
+/* Walls and paving read as they do on the course module's map: dark runs over a pale halo, and
+ * paving as a ruled pale strip. */
+const PAVING = '#c4b69c';
+const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+const WALL_HALO = 'rgba(250, 249, 246, 0.7)';
+const PATH_CODE = surfaceCode('path');
+
+/** Paved row runs of a world's raster as (x, z, length) in meters, found once per world. */
+const pavedRuns = new WeakMap<HoleWorld, Float32Array>();
+
+function pavedRunsOf(world: HoleWorld): Float32Array {
+  let runs = pavedRuns.get(world);
+  if (runs) return runs;
+  const g = world.grid;
+  const out: number[] = [];
+  for (let r = 0; r < g.rows; r++) {
+    let start = -1;
+    for (let col = 0; col <= g.cols; col++) {
+      const on = col < g.cols && g.surface[r * g.cols + col] === PATH_CODE;
+      if (on && start < 0) start = col;
+      else if (!on && start >= 0) {
+        out.push(g.originX + start * g.cell, g.originZ + r * g.cell, (col - start) * g.cell);
+        start = -1;
+      }
+    }
+  }
+  runs = new Float32Array(out);
+  pavedRuns.set(world, runs);
+  return runs;
+}
+
+/** Paving from the world's raster, drawn in world meters through the frame. */
+function drawPavedCells(ctx: CanvasRenderingContext2D, f: Frame, world: HoleWorld): void {
+  const runs = pavedRunsOf(world);
+  if (runs.length === 0) return;
+  const cell = world.grid.cell;
+  const c = Math.cos(-f.rot) * f.s;
+  const sn = Math.sin(-f.rot) * f.s;
+  ctx.save();
+  ctx.transform(c, sn, -sn, c, f.ox - f.cx * f.s, f.oy - f.cz * f.s);
+  ctx.fillStyle = PAVING;
+  // A hair of overlap, so neighboring rows show no seams.
+  for (let i = 0; i < runs.length; i += 3) ctx.fillRect(runs[i], runs[i + 1], runs[i + 2] + 0.05, cell + 0.05);
+  ctx.restore();
+}
+
+function wallWidth(kind: WallKind, thickness: number, f: Frame, u: number): number {
+  return Math.max(kind === 'railing' ? 1.2 : 1.8, kind === 'railing' ? u * 0.25 : u * 0.4, thickness * f.s);
+}
+
+function drawPillar(ctx: CanvasRenderingContext2D, f: Frame, kind: WallKind, x: number, z: number, half: number, u: number): void {
+  const p = project(f, x, z);
+  const r = Math.max(kind === 'post' ? 2 : 2.4, u * (kind === 'post' ? 0.45 : 0.55), half * f.s);
+  ctx.beginPath();
+  if (kind === 'post') ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+  else ctx.rect(p[0] - r, p[1] - r, 2 * r, 2 * r);
+  ctx.fillStyle = WALL_INK[kind];
+  ctx.fill();
+  ctx.strokeStyle = WALL_HALO;
+  ctx.lineWidth = Math.max(1, u * 0.2);
+  ctx.stroke();
+}
+
+/** The world's wall boxes: the solid runs as lines (lintels and the wall under a window left out, as gaps), pillars as marks. */
+function drawWallBoxes(ctx: CanvasRenderingContext2D, f: Frame, walls: readonly WallBox[], u: number): void {
+  if (walls.length === 0) return;
+  const top = new Map<number, number>();
+  const count = new Map<number, number>();
+  for (const b of walls) {
+    top.set(b.wall, Math.max(top.get(b.wall) ?? 0, b.top));
+    count.set(b.wall, (count.get(b.wall) ?? 0) + 1);
+  }
+  ctx.save();
+  ctx.lineCap = 'butt';
+  for (const pass of [0, 1]) {
+    for (const b of walls) {
+      if (count.get(b.wall) === 1 && Math.abs(b.halfLength - b.halfThickness) < 1e-9) {
+        if (pass === 1) drawPillar(ctx, f, b.kind, b.x, b.z, b.halfThickness, u);
+        continue;
+      }
+      if (b.bottom !== 0 || b.top < (top.get(b.wall) ?? 0)) continue;
+      const d = headingToDir(b.heading);
+      const a = project(f, b.x - d.x * b.halfLength, b.z - d.z * b.halfLength);
+      const e = project(f, b.x + d.x * b.halfLength, b.z + d.z * b.halfLength);
+      const w = wallWidth(b.kind, b.halfThickness * 2, f, u);
+      ctx.strokeStyle = pass === 0 ? WALL_HALO : WALL_INK[b.kind];
+      ctx.lineWidth = pass === 0 ? w + Math.max(1.2, u * 0.3) : w;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(e[0], e[1]);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+const WALL_THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14 };
+
+/** Calls `seg` for each stretch of a polyline outside the given [from, to] ranges (meters along it). */
+function solidStretches(path: readonly Vec2[], gaps: readonly { from: number; to: number }[], seg: (a: Vec2, b: Vec2) => void): void {
+  let along = 0;
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i - 1];
+    const q = path[i];
+    const len = Math.hypot(q.x - p.x, q.z - p.z);
+    if (len <= 0) continue;
+    // Cut points of this segment, as fractions, from the gaps that overlap it.
+    let t = 0;
+    const cuts = gaps
+      .filter((g) => g.to > along && g.from < along + len)
+      .map((g) => [Math.max(0, (g.from - along) / len), Math.min(1, (g.to - along) / len)])
+      .sort((x, y) => x[0] - y[0]);
+    const at = (k: number): Vec2 => ({ x: p.x + (q.x - p.x) * k, z: p.z + (q.z - p.z) * k });
+    for (const [a, b] of cuts) {
+      if (a > t) seg(at(t), at(a));
+      t = Math.max(t, b);
+    }
+    if (t < 1) seg(at(t), at(1));
+    along += len;
+  }
+}
+
+/** The authored walls of a hole, for the course card's plain map. Every opening is drawn as a gap. */
+function drawWallDefs(ctx: CanvasRenderingContext2D, f: Frame, hole: HoleDef, u: number): void {
+  const walls = hole.walls ?? [];
+  if (walls.length === 0) return;
+  ctx.save();
+  ctx.lineCap = 'butt';
+  for (const pass of [0, 1]) {
+    for (const wall of walls) {
+      const thick = wall.thickness ?? WALL_THICKNESS[wall.kind];
+      if (wall.path.length === 1) {
+        if (pass === 1) drawPillar(ctx, f, wall.kind, wall.path[0].x, wall.path[0].z, thick / 2, u);
+        continue;
+      }
+      const w = wallWidth(wall.kind, thick, f, u);
+      ctx.strokeStyle = pass === 0 ? WALL_HALO : WALL_INK[wall.kind];
+      ctx.lineWidth = pass === 0 ? w + Math.max(1.2, u * 0.3) : w;
+      ctx.beginPath();
+      solidStretches(wall.path, wall.openings ?? [], (a, b) => {
+        const pa = project(f, a.x, a.z);
+        const pb = project(f, b.x, b.z);
+        ctx.moveTo(pa[0], pa[1]);
+        ctx.lineTo(pb[0], pb[1]);
+      });
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawPavingDefs(ctx: CanvasRenderingContext2D, f: Frame, hole: HoleDef): void {
+  ctx.save();
+  ctx.strokeStyle = PAVING;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+  for (const strip of hole.paving ?? []) {
+    if (strip.path.length < 2) continue;
+    ctx.lineWidth = Math.max(1.5, strip.width * f.s);
+    ctx.beginPath();
+    strip.path.forEach((p, i) => {
+      const q = project(f, p.x, p.z);
+      if (i === 0) ctx.moveTo(q[0], q[1]);
+      else ctx.lineTo(q[0], q[1]);
+    });
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function fallbackWorldMap(ctx: CanvasRenderingContext2D, w: number, hgt: number, world: HoleWorld, extra: MapLies): void {
   ctx.fillStyle = '#3d4a33';
   ctx.fillRect(0, 0, w, hgt);
@@ -173,7 +344,9 @@ export function fallbackWorldMap(ctx: CanvasRenderingContext2D, w: number, hgt: 
     ctx.fill();
   }
   drawFairway(ctx, f, pts);
+  drawPavedCells(ctx, f, world);
   const u = Math.max(4, w / 40);
+  drawWallBoxes(ctx, f, world.walls, u);
   drawEnds(ctx, f, tee, world.basket, u);
   if (extra.aim) {
     const a = project(f, extra.aim.from.x, extra.aim.from.z);
@@ -258,5 +431,8 @@ export function drawCourseCardMap(
     }
   }
   drawFairway(ctx, f, pts);
-  drawEnds(ctx, f, pts[0], pts[pts.length - 1], Math.max(5, w / 36));
+  drawPavingDefs(ctx, f, hole);
+  const u = Math.max(5, w / 36);
+  drawWallDefs(ctx, f, hole, u);
+  drawEnds(ctx, f, pts[0], pts[pts.length - 1], u);
 }

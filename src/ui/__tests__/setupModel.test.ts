@@ -36,6 +36,20 @@ describe('setup model', () => {
     expect(cfg.seed).toBe(42);
   });
 
+  it('lists five courses easiest first, starts on the first, and makes a valid round on each', () => {
+    expect(COURSES.map((c) => c.id)).toEqual(['foundry-park', 'saltgrass-links', 'cedar-hollow', 'copper-mesa', 'stag-moor']);
+    expect(COURSES.map((c) => c.difficulty)).toEqual([1, 2, 3, 4, 5]);
+    expect(defaultSetup(COURSES).courseId).toBe('foundry-park');
+    for (const c of COURSES) {
+      const s = sanitizeSetup({ courseId: c.id }, COURSES);
+      expect(s.courseId).toBe(c.id);
+      const cfg = toRoundConfig(s, COURSES, [player(0)], 5);
+      expect(validateRoundConfig(cfg, COURSES, GOLFERS)).toEqual([]);
+      expect(cfg.holes).toEqual(c.holes.map((h) => h.number));
+      expect(c.holes.some((h) => h.number === c.signatureHole)).toBe(true);
+    }
+  });
+
   it('carries the lobby players through in order, as copies', () => {
     const list = [0, 1, 2, 3].map((i) => player(i));
     const cfg = toRoundConfig(defaultSetup(COURSES), COURSES, list, 1);
