@@ -11,6 +11,9 @@ import { createAceCameraDirector, type AceCameraDirector } from '../../render/ca
 import { whenCharacterReady } from '../../render/character';
 import { createAceFlightFx, type AceFlightFx } from '../../render/fx';
 import { registerWorld } from '../../render/fx/registry';
+import { isAceRenderer, type AceRenderer } from '../../render/renderer';
+import { jobEnd, jobStart, JOBS_ON } from '../../render/jobs';
+import { acquireWaterNormals } from '../../render/terrain/textures';
 
 export class RoundScene {
   readonly gr: GameRenderer;
@@ -27,9 +30,14 @@ export class RoundScene {
   private resting: (DiscView | null)[] = [];
   private pending: { world: HoleWorld; view: Promise<HoleView | null>; ready: boolean } | null = null;
   private disposed = false;
+  /** The renderer's own API, for compiling and uploading a hole before it shows; null for another renderer. */
+  private readonly ace: AceRenderer | null;
+  /** Lets go of shared textures held for the round (holdShared). */
+  private readonly held: (() => void)[] = [];
 
   constructor(gr: GameRenderer, settings: Settings, players: number) {
     this.gr = gr;
+    this.ace = isAceRenderer(gr) ? gr : null;
     this.camera = createAceCameraDirector(gr, settings);
     this.fx = createAceFlightFx(gr);
     for (let i = 0; i < players; i++) {
@@ -50,17 +58,30 @@ export class RoundScene {
     this.gr.scene.add(view.object);
     this.camera.setHole(world);
     this.fx.setWorld(world);
+    // The old hole's programs stay made: the new one's own were compiled ahead, and anything made
+    // later in the round (a deer, a first throw) finds its program from an earlier hole.
+    this.ace?.keepPrograms();
     // Built before the old one goes, so shared ground textures are not decoded twice.
     old?.dispose();
     for (let i = 0; i < this.resting.length; i++) this.setResting(i, null);
   }
 
-  /** Start building a hole view in the background. Errors come back as null. */
-  prebuild(world: HoleWorld): void {
+  /**
+   * Start building a hole view in the background, once `before` settles (work made elsewhere that
+   * the build takes, such as the worker's horizon map). Errors come back as null.
+   */
+  prebuild(world: HoleWorld, before?: Promise<unknown>): void {
     if (this.pending?.world === world) return;
     void this.pending?.view.then((v) => v?.dispose());
     const entry: { world: HoleWorld; view: Promise<HoleView | null>; ready: boolean } = { world, view: Promise.resolve(null), ready: false };
-    entry.view = buildHoleView(this.gr, world)
+    entry.view = (before ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => buildHoleView(this.gr, world))
+      .then(async (v) => {
+        // Compiled and uploaded behind the summary or the loading screen, not on the flyover's first frames.
+        if (this.ace && !this.disposed) await this.ace.prepare(v.object);
+        return v;
+      })
       .catch((err: unknown) => {
         console.error('Hole view failed to build.', err);
         return null;
@@ -89,6 +110,23 @@ export class RoundScene {
       throw new Error('round ended while a hole was loading');
     }
     return view;
+  }
+
+  /**
+   * Compile and upload whatever in the scene has not drawn yet (golfers, discs, effects) while the
+   * loading screen is up.
+   */
+  async prepareAll(): Promise<void> {
+    if (this.ace && !this.disposed) await this.ace.prepare(this.gr.scene);
+  }
+
+  /**
+   * Make the shared textures a later hole of the round will want while the round loads, and keep
+   * them for the round, so the hole that first needs one does not make it behind a summary.
+   */
+  holdShared(water: boolean): void {
+    if (!this.ace || this.disposed) return;
+    if (water) this.held.push(acquireWaterNormals(this.ace).release);
   }
 
   /** Build each golfer once. Slow the first time, so callers yield between them for the loading bar. */
@@ -140,6 +178,7 @@ export class RoundScene {
 
   /** Advance animation and draw. Camera first, then everything that reads the camera. */
   frame(dt: number, wind: WindState): void {
+    const j = jobStart();
     this.camera.update(dt);
     for (let i = 0; i < this.golferList.length; i++) {
       const g = this.golferList[i];
@@ -147,7 +186,26 @@ export class RoundScene {
     }
     this.hole?.update(dt, this.gr.camera, wind);
     this.fx.update(dt, this.gr.camera);
+    jobEnd('views update', j);
+    if (!JOBS_ON) {
+      this.gr.render(dt);
+      return;
+    }
+    // A frame that made programs compiled shaders; one that made textures uploaded them.
+    const info = this.gr.three.info;
+    const programs = info.programs?.length ?? 0;
+    const textures = info.memory.textures;
+    const geometries = info.memory.geometries;
+    const r = jobStart();
     this.gr.render(dt);
+    const made = info.programs?.length ?? 0;
+    const name = made > programs ? 'render: shader compile'
+      : info.memory.textures > textures ? 'render: texture upload'
+        : info.memory.geometries > geometries ? 'render: geometry upload' : 'render';
+    if (made > programs) {
+      const names = info.programs!.slice(programs).map((p) => `${p.name}|${String(p.cacheKey)}`);
+      performance.measure(name, { start: r, end: performance.now(), detail: names });
+    } else jobEnd(name, r);
   }
 
   dispose(): void {
@@ -170,5 +228,7 @@ export class RoundScene {
     }
     // The camera director has no way to forget a world; the shared registry does.
     registerWorld(this.gr, null);
+    this.ace?.releasePrograms();
+    for (const r of this.held.splice(0)) r();
   }
 }

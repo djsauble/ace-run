@@ -14,6 +14,11 @@ import { discById, golferById } from '../../data';
 import { createWindField, predictFlight } from '../../physics';
 import { RangeSearch } from '../../physics/solvePower';
 import { STILL_AIR } from '../../physics/wind';
+import { groundData, groundTransfer } from '../../render/terrain/groundData';
+import { splatData } from '../../render/terrain/splatData';
+import { horizonData } from '../../render/terrain/horizon';
+import { loadAi, warmCaddieFor } from './caddie';
+import { planTurn } from './plan';
 import type { PreviewReply, PreviewRequest, WindSpec } from './previewProtocol';
 import { simulateThrowJob, tickSearch } from './throwJob';
 
@@ -52,12 +57,51 @@ function post(msg: PreviewReply, transfer: Transferable[] = []): void {
   self.postMessage(msg, transfer);
 }
 
+// The caddie and the bots load once; plans wait for them, and every message after keeps its order.
+const ai = loadAi();
+let queue: Promise<void> = Promise.resolve();
+
 self.onmessage = (ev: MessageEvent<PreviewRequest>) => {
   const m = ev.data;
+  if (m.kind === 'plan' || m.kind === 'warm') {
+    queue = queue.then(() => ai).then(() => handle(m));
+    return;
+  }
+  queue = queue.then(() => handle(m));
+};
+
+function handle(m: PreviewRequest): void {
   try {
     const w = worldFor(m.courseId, m.hole);
     if (m.kind === 'hole') {
       post({ kind: 'ready', courseId: m.courseId, hole: m.hole });
+      return;
+    }
+    if (m.kind === 'warm') {
+      warmCaddieFor(golferById(m.golferId), m.bag.map(discById));
+      return;
+    }
+    if (m.kind === 'horizon') {
+      const t0 = performance.now();
+      const data = horizonData(w);
+      post({ kind: 'horizon', id: m.id, data, ms: performance.now() - t0 }, [data.half.buffer]);
+      return;
+    }
+    if (m.kind === 'ground') {
+      const t0 = performance.now();
+      const data = groundData(w);
+      const splat = splatData(w);
+      data.splat = splat?.data ?? null;
+      post({ kind: 'ground', id: m.id, data, ms: performance.now() - t0 }, [...groundTransfer(data), ...(splat?.transfer ?? [])]);
+      return;
+    }
+    if (m.kind === 'plan') {
+      const t0 = performance.now();
+      const plan = planTurn(
+        w, windFor(w, m.wind) ?? STILL_AIR, golferById(m.golferId), m.bag.map(discById), m.lie, m.difficulty, m.bot,
+        m.putter ? discById(m.putter) : undefined,
+      );
+      post({ kind: 'plan', id: m.id, plan, ms: performance.now() - t0 });
       return;
     }
     if (m.kind === 'throw') {
@@ -90,6 +134,6 @@ self.onmessage = (ev: MessageEvent<PreviewRequest>) => {
       [p.points.buffer],
     );
   } catch (err) {
-    post({ kind: 'error', id: m.kind === 'hole' ? -1 : m.id, message: err instanceof Error ? err.message : String(err) });
+    post({ kind: 'error', id: m.kind === 'hole' || m.kind === 'warm' ? -1 : m.id, message: err instanceof Error ? err.message : String(err) });
   }
-};
+}

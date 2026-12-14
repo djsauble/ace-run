@@ -22,6 +22,7 @@
 import {
   ACESFilmicToneMapping,
   Color,
+  type Object3D,
   PCFShadowMap,
   PerspectiveCamera,
   Quaternion,
@@ -39,6 +40,7 @@ import { ADAPTIVE, ProbePacer, ResolutionGovernor, type WindowStats } from './ad
 import { AssetLoader } from './assets';
 import { EnvironmentController, installShaderPatches, MAX_CASCADES, type EnvironmentInfo } from './environment';
 import { PostChain, TONE_MAPPINGS, type ToneMapId } from './post';
+import { createPreparer } from './prepare';
 import { adaptiveFloorRatio, adaptivePixelRatio, effectivePixelRatio, qualitySettings, type QualitySettings } from './quality';
 
 export interface FrameStats {
@@ -166,6 +168,15 @@ export interface AceRenderer extends GameRenderer {
   renderSize(out: Vector2): Vector2;
   /** Debug: render at this fraction (0.25..1) of the canvas whatever adaptive resolution says, or null to let it choose. */
   pinRenderScale(scale: number | null): void;
+  /**
+   * Make `root` ready to draw before it shows: compile its programs for the main pass and the sun's
+   * shadows in parallel, then upload its textures a few a frame. Resolves when the first frame that
+   * draws it will not stall on either.
+   */
+  prepare(root: Object3D): Promise<void>;
+  /** Keep every program compiled so far, used or not, until releasePrograms (a round's end). */
+  keepPrograms(): void;
+  releasePrograms(): void;
 }
 
 const GPU_FLAGS = ['isTexture', 'isMaterial', 'isBufferGeometry', 'isRenderTarget', 'isInstancedMesh'] as const;
@@ -310,6 +321,7 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
   const assets = new AssetLoader(three, quality.anisotropy);
   const env = new EnvironmentController(three, scene, assets);
   const post = new PostChain(three, scene, camera, quality, opts.toneMapping ?? 'aces');
+  const preparer = createPreparer(three, scene, camera, () => post.target);
   const qualityListeners = new Set<(q: Readonly<QualitySettings>) => void>();
 
   /*
@@ -783,6 +795,17 @@ export async function createAceRenderer(canvas: HTMLCanvasElement, settings: Set
     },
 
     renderSize: (out) => post.renderSize(out),
+    async prepare(root) {
+      await preparer.prepare(root);
+      if (root !== scene || lost) return;
+      // The whole scene, as a round loads: the post chain's own passes compile too, at the scale
+      // the first frames draw at (the scaled-down variant was warmed when the renderer was made),
+      // so the flyover's first frame does not compile its way to the canvas.
+      three.toneMappingExposure = env.exposure();
+      post.render(env.exposure(), env.whiteBalance(wb));
+    },
+    keepPrograms: () => preparer.keepPrograms(),
+    releasePrograms: () => preparer.releasePrograms(),
     pinRenderScale(scale) {
       pinnedScale = scale === null ? null : Math.min(1, Math.max(0.25, scale));
       rescale();

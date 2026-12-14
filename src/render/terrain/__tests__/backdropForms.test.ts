@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createNoise2D } from '../../../core/noise';
-import { createRng } from '../../../core/rng';
+import { createRng, hashSeed } from '../../../core/rng';
 import {
-  DEG, coastTurns, headlandAt, islandAt, makeMesas, mesaAt, mesaColumn, ringColumns, type Headland, type Island, type Mesa,
+  DEG, FAR_BLANK, FAR_HILL, FAR_ROOF, FAR_TREES, FAR_WALL, coastTurns, degDelta, headlandAt, islandAt, loopNoise, makeMesas, makeMoor, makeTown,
+  mesaAt, mesaColumn, ringColumns, type FarItem, type FarPiece, type Headland, type Island, type Mesa,
 } from '../backdropForms';
 
 const noise = createNoise2D(7);
@@ -207,5 +208,180 @@ describe('coast forms', () => {
     expect(islandAt(is, 1 - 2.99 * DEG, flat)!.el).toBeLessThan(is.h * 0.05);
     expect(islandAt(is, 1, flat)!.el).toBeGreaterThan(is.h * 0.7);
     expect(islandAt(is, 1 + 3.2 * DEG, flat)).toBeNull();
+  });
+});
+
+describe('loop noise', () => {
+  it('runs all the way round the horizon without a seam', () => {
+    const n = loopNoise(createRng(3), 90);
+    expect(n(0)).toBeCloseTo(n(360), 6);
+    expect(n(-10)).toBeCloseTo(n(350), 6);
+    let prev = n(0);
+    for (let d = 0.25; d <= 360; d += 0.25) {
+      const v = n(d);
+      expect(Math.abs(v - prev)).toBeLessThan(0.2);
+      prev = v;
+    }
+  });
+});
+
+const pieces = (items: FarItem[]) => items.filter((it): it is FarItem & FarPiece & { strip: false } => !it.strip);
+const topOf = (p: FarPiece) => Math.max(...p.el);
+
+describe('the far town', () => {
+  const towns = Array.from({ length: 18 }, (_, h) => ({ h, legs: [h * 37 % 360, (h * 37 + 8) % 360], town: makeTown(createRng(hashSeed('town-test', h)), { legs: [h * 37 % 360, (h * 37 + 8) % 360] }) }));
+
+  it('builds the same town from the same seed', () => {
+    const a = makeTown(createRng(9), { legs: [10, 15] });
+    const b = makeTown(createRng(9), { legs: [10, 15] });
+    expect(a).toEqual(b);
+  });
+
+  it('stands the works chimney over everything else, clear of the first leg either way', () => {
+    const bearings = new Set<number>();
+    for (const { legs, town } of towns) {
+      const others = pieces(town.items).filter((p) => Math.abs(degDelta(p.az[0], town.chimney.az)) > 1.5 || p.el[2] < town.chimney.top - 1);
+      const highest = Math.max(...others.map(topOf));
+      expect(town.chimney.top).toBeGreaterThan(highest + 0.5);
+      expect(town.chimney.top).toBeGreaterThan(town.spire.top);
+      for (const leg of legs) {
+        expect(Math.abs(degDelta(town.chimney.az, leg))).toBeGreaterThan(35);
+        expect(Math.abs(degDelta(town.chimney.az, leg + 180))).toBeGreaterThan(35);
+      }
+      bearings.add(Math.round(degDelta(town.chimney.az, legs[0]) / 10));
+    }
+    // A different bearing from hole to hole.
+    expect(bearings.size).toBeGreaterThan(8);
+  });
+
+  it('dresses walls, roofs, and trees, with windows in rows of whole bays', () => {
+    for (const { town } of towns.slice(0, 4)) {
+      const kinds = new Set(town.items.map((it) => it.kind));
+      for (const k of [FAR_WALL, FAR_BLANK, FAR_ROOF, FAR_TREES]) expect(kinds.has(k)).toBe(true);
+      for (const p of pieces(town.items)) {
+        for (const v of [...p.az, ...p.el, ...p.u, ...p.v]) expect(Number.isFinite(v)).toBe(true);
+        if (p.kind !== FAR_WALL) continue;
+        // Storeys of a house or a mill, and a whole number of bays across the face.
+        expect(p.win[0]).toBeGreaterThan(2.5);
+        expect(p.win[0]).toBeLessThan(8.5);
+        const bays = p.u[1] / p.win[1];
+        expect(Math.abs(bays - Math.round(bays))).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it('varies heights and tones, so no two neighbors repeat a silhouette', () => {
+    for (const { town } of towns.slice(0, 6)) {
+      // The near row: long fronts of houses and mills (not towers, not the church's tall nave).
+      const walls = pieces(town.items).filter((p) => p.kind === FAR_WALL && p.dist < 640 && p.v[2] > 6 && p.u[1] > 12 && p.win[0] < 5);
+      const near = walls.filter((p) => p.dist < 400);
+      const storeys = near.map((p) => Math.round(p.v[2] / p.win[0]));
+      expect(Math.min(...storeys)).toBeGreaterThanOrEqual(2);
+      expect(Math.max(...storeys)).toBeLessThanOrEqual(6);
+      expect(new Set(storeys).size).toBeGreaterThan(1);
+      let repeats = 0;
+      for (let i = 1; i < walls.length; i++) {
+        const a = walls[i - 1];
+        const b = walls[i];
+        if (Math.abs(a.v[2] - b.v[2]) < 0.05 && Math.abs(a.az[1] - a.az[0] - (b.az[1] - b.az[0])) < 0.01 && a.alb.every((c, k) => Math.abs(c - b.alb[k]) < 1e-3)) repeats++;
+      }
+      expect(repeats).toBe(0);
+    }
+  });
+
+  it('runs the park’s trees in front of the town all the way round, hiding its feet', () => {
+    for (const { town } of towns.slice(0, 4)) {
+      const last = town.items[town.items.length - 1];
+      expect(last.strip && last.kind === FAR_TREES).toBe(true);
+      if (!last.strip) continue;
+      let min = Infinity;
+      for (const t of last.top) min = Math.min(min, t);
+      expect(min).toBeGreaterThan(0.2);
+      // Built sectors and park gaps together go round the compass.
+      expect(town.sectors.length).toBeGreaterThan(2);
+    }
+  });
+});
+
+describe('the far moor', () => {
+  const moors = Array.from({ length: 18 }, (_, h) => makeMoor(createRng(hashSeed('moor-test', h))));
+
+  it('builds the same moor from the same seed', () => {
+    expect(makeMoor(createRng(4))).toEqual(makeMoor(createRng(4)));
+  });
+
+  it('raises the main range far above a forest ridgeline, in layers that stand lower with distance', () => {
+    for (const m of moors) {
+      const [far, main, near] = m.layers;
+      const peak = (L: typeof far) => L.top.reduce((a, b) => Math.max(a, b), -Infinity);
+      // 600 to 900 m at 6 km, crags and all, and more than the forest's highest ridge (about 6.8 degrees).
+      const m6 = (deg: number) => deg * DEG * main.dist;
+      expect(main.dist).toBe(6000);
+      expect(peak(main)).toBeGreaterThan(6.8);
+      expect(m6(peak(main))).toBeGreaterThan(600);
+      expect(m6(peak(main))).toBeLessThanOrEqual(900);
+      expect(peak(far)).toBeLessThan(peak(main));
+      expect(peak(near)).toBeLessThan(peak(far));
+      expect(main.dist).toBeGreaterThan(near.dist);
+      expect(far.dist).toBeGreaterThan(main.dist);
+      for (const L of m.layers) for (const t of L.top) expect(Number.isFinite(t)).toBe(true);
+    }
+  });
+
+  it('opens a glen in the near hills where a loch lies, with the far shore rising from it', () => {
+    const withLoch = moors.filter((m) => m.lochs.length > 0);
+    expect(withLoch.length).toBeGreaterThan(8);
+    for (const m of withLoch) {
+      const [, main, near] = m.layers;
+      for (const l of m.lochs) {
+        const at = (L: typeof near, deg: number) => L.top[Math.round(((((deg % 360) + 360) % 360) / 360) * (L.top.length - 1))];
+        expect(at(near, l.az)).toBeLessThan(0);
+        expect(at(main, l.az)).toBeGreaterThan(l.level + 0.3);
+        const strip = m.items.find((it) => it.strip && it.dist === main.dist);
+        expect(strip?.strip).toBe(true);
+        if (!strip?.strip) continue;
+        const i = Math.round(((((l.az % 360) + 360) % 360) / 360) * (strip.az.length - 1));
+        expect(strip.col2[i * 4 + 1]).toBeCloseTo(l.level, 5);
+      }
+    }
+  });
+
+  it('turns broad flanks smoothly, never column by column', () => {
+    for (const m of moors.slice(0, 6)) {
+      for (const it of m.items) {
+        if (!it.strip || it.kind !== FAR_HILL) continue;
+        const n = it.az.length;
+        for (let i = 1; i < n; i++) expect(Math.abs(it.col2[i * 4] - it.col2[(i - 1) * 4])).toBeLessThan(0.08);
+      }
+    }
+  });
+});
+
+/** Each strip's last column sits at the first one's azimuth: same values, and no step across north. */
+function expectClosed(items: FarItem[]): void {
+  for (const it of items) {
+    if (!it.strip) continue;
+    const n = it.az.length - 1;
+    expect(it.az[0]).toBe(0);
+    expect(it.az[n]).toBe(360);
+    expect(it.top[n]).toBe(it.top[0]);
+    for (let c = 0; c < 4; c++) {
+      expect(it.col[n * 4 + c]).toBe(it.col[c]);
+      expect(it.col2[n * 4 + c]).toBeCloseTo(it.col2[c], 5);
+    }
+    let most = 0;
+    for (let i = 1; i <= n; i++) most = Math.max(most, Math.abs(it.top[i] - it.top[i - 1]));
+    // The step from the column before north to north is one of the ordinary steps.
+    expect(Math.abs(it.top[n - 1] - it.top[0])).toBeLessThanOrEqual(most);
+    expect(Math.abs(it.top[1] - it.top[0])).toBeLessThanOrEqual(most);
+  }
+}
+
+describe('far strips close on themselves at north', () => {
+  it('in every town and moor of 18 holes', () => {
+    for (let h = 0; h < 18; h++) {
+      expectClosed(makeTown(createRng(hashSeed('seam', h)), { legs: [h * 23 % 360, (h * 23 + 5) % 360] }).items);
+      expectClosed(makeMoor(createRng(hashSeed('seam', h))).items);
+    }
   });
 });

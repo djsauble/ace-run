@@ -5,9 +5,13 @@
  */
 import { Group, type Object3D, type PerspectiveCamera } from 'three';
 import type { BasketView, DiscDef, DiscView, GameRenderer, HoleWorld, WindState } from '../../core/types';
+import { job } from '../jobs';
+import { pace } from '../pace';
 import { asAceRenderer } from '../renderer';
 import { createBasketView, type AceBasketView } from './basket';
 import { createDiscView as makeDiscView } from './disc';
+import { farForestTrees } from './farForest';
+import { createHedges, findHedges } from './hedges';
 import { createFernLayer, type FernLayer } from './ferns';
 import { createRockSystem, type RockSystem } from './rocks';
 import { createTeeKit, type TeeKit } from './tee';
@@ -35,30 +39,39 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
   const ace = asAceRenderer(gr);
   const root = new Group();
   root.name = `ace-props-${world.courseId}-${world.number}`;
-  const basket = createBasketView(world.number);
+  const basket = job('build: basket', () => createBasketView(world.number));
+  // The wood past the bounds joins the hole's own trees, drawn only; cheaper tiers get less of it.
+  const far = job('build: far forest', () => farForestTrees(world, { budget: ace.quality().treeFullDetailM / 80 }));
+  // Shrubs in a clipped row are drawn as one hedge instead.
+  const hedgeRuns = findHedges(world);
+  const inHedge = new Set(hedgeRuns.flatMap((r) => r.members));
+  const own = inHedge.size ? world.trees.filter((_, i) => !inHedge.has(i)) : world.trees;
   const parts = await Promise.allSettled([
-    createTreeSystem(ace, world.trees, world),
-    createRockSystem(ace, world.rocks, world.theme),
-    createTeeKit(ace, world),
+    createTreeSystem(ace, far.length ? [...own, ...far] : own, world, { sceneryFrom: own.length }),
+    job('build: rocks', () => createRockSystem(ace, world.rocks, world.theme)),
+    job('build: tee kit', () => createTeeKit(ace, world)),
     // Most holes have no walls; they build nothing for them.
-    (world.walls?.length ?? 0) > 0 ? createWallSystem(ace, world) : Promise.resolve(null),
+    (world.walls?.length ?? 0) > 0 ? job('build: walls', () => createWallSystem(ace, world)) : Promise.resolve(null),
   ]);
   const built = parts.flatMap((p) => (p.status === 'fulfilled' && p.value ? [p.value] : []));
+  await pace();
   let ferns: FernLayer | null = null;
   try {
     const failed = parts.find((p): p is PromiseRejectedResult => p.status === 'rejected');
     if (failed) throw failed.reason;
-    ferns = createFernLayer(world, (built[0] as TreeSystem).wind, Math.min(4, ace.quality().anisotropy));
+    ferns = job('build: ferns', () => createFernLayer(world, (built[0] as TreeSystem).wind, Math.min(4, ace.quality().anisotropy)));
   } catch (err) {
     // Free whatever did build, so a failed hole leaves nothing on the GPU.
     for (const b of built) b.dispose();
+    ferns?.dispose();
     basket.dispose();
     throw err;
   }
   const [trees, rocks, tee] = built as [TreeSystem, RockSystem, TeeKit];
   const walls = (built[3] as WallSystem | undefined) ?? null;
   basket.object.position.set(world.basket.x, world.basket.y, world.basket.z);
-  root.add(trees.object, rocks.object, tee.object, ferns.object, basket.object);
+  const hedges = job('build: hedges', () => createHedges(world, hedgeRuns));
+  root.add(trees.object, rocks.object, tee.object, ferns.object, hedges.object, basket.object);
   if (walls) root.add(walls.object);
 
   let disposed = false;
@@ -90,6 +103,7 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
       r.dispose();
       k.dispose();
       f.dispose();
+      hedges.dispose();
       walls?.dispose();
       basket.dispose();
     },

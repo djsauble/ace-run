@@ -17,6 +17,7 @@
     {"id": "rock_face", "set": "ground/rock_red", "maps": ["albedo", "normal", "rough", "disp"]},
     {"id": "rock_boulder_cracked", "set": "ground/slickrock", "maps": ["albedo", "normal", "rough", "disp"]},
     {"id": "rocky_trail_02", "set": "ground/desert_scree", "maps": ["albedo", "normal", "rough", "disp"]},
-    {"id": "sand_03", "set": "ground/beach_sand", "maps": ["albedo", "normal", "rough", "disp"]}
+    {"id": "sand_03", "set": "ground/beach_sand", "maps": ["albedo", "normal", "rough", "disp"]},
+    {"id": "asphalt_02", "set": "ground/asphalt", "maps": ["albedo", "normal", "rough", "disp"]}
   ]
 }

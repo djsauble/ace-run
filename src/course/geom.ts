@@ -489,12 +489,26 @@ export interface Lattice {
  * with bicubic interpolation. Much cheaper than evaluating costly noise at every raster node.
  */
 export function makeLattice(box: { minX: number; maxX: number; minZ: number; maxZ: number }, step: number, fn: (x: number, z: number) => number): Lattice {
+  const it = makeLatticeSteps(box, step, fn, () => false);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** makeLattice in pieces: it pauses between rows once `due()` says the caller's time is up. */
+export function* makeLatticeSteps(
+  box: { minX: number; maxX: number; minZ: number; maxZ: number }, step: number, fn: (x: number, z: number) => number, due: () => boolean,
+): Generator<void, Lattice> {
   const ox = box.minX - 2 * step;
   const oz = box.minZ - 2 * step;
   const cols = Math.ceil((box.maxX - box.minX) / step) + 5;
   const rows = Math.ceil((box.maxZ - box.minZ) / step) + 5;
   const v = new Float64Array(cols * rows);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) v[r * cols + c] = fn(ox + c * step, oz + r * step);
+  for (let r = 0; r < rows; r++) {
+    if (due()) yield;
+    for (let c = 0; c < cols; c++) v[r * cols + c] = fn(ox + c * step, oz + r * step);
+  }
   const w = [0, 0, 0, 0];
   const weights = (t: number, out: number[]) => {
     const t2 = t * t;

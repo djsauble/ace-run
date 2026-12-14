@@ -3,23 +3,25 @@
  *
  *   /?scene=render-terrain-hole&course=cedar-hollow&hole=1&cam=tee&time=midday&quality=high
  *
- * course: a course id, or stress | stress-links | stress-desert. cam: tee | mid | basket | low |
- * top | water (the nearest water) | at=x,y,z&look=x,y,z. Also: wind=<m/s>, hud=0, props=0 (terrain
- * only), fov=<deg>, fps=<seconds> (measure, then report), mem=<n> (build and dispose n views and
+ * course: a course id, or stress | stress-links | stress-desert | stress-urban | stress-highlands.
+ * cam: tee | mid | basket | low | top | water (the nearest water) | at=x,y,z&look=x,y,z.
+ * Also: wind=<m/s>, hud=0, props=0 (terrain only), theme=<id> (the ground drawn as another theme), fov=<deg>, fps=<seconds> (measure, then report), mem=<n> (build and dispose n views and
  * compare renderer.info.memory), switch=1 (step through every tier), t=<seconds> (advance time),
  * debug=1..4 (ground albedo, roughness, normals, surface slots), hide=<name prefixes>, off=ao,bloom,
  * gpu=1 (with fps: mean, median, and 95th percentile GPU ms per frame from a timer query),
  * bench=<frames> (frames rendered back to back and synced: real ms per frame despite vsync),
  * ab=<frames> (with gpu=1 and fps: alternate blocks between as-is and timing-critical, or with
- * abhide=<name prefixes> hidden, or abmarsh=1 without the marsh, and report GPU ms and draw calls
- * per side in `ab`).
+ * abhide=<name prefixes> hidden, or abmarsh=1 without the marsh, or abdefine=<names> and
+ * abundefine=<names> adding and removing ground shader defines, and report GPU ms and draw calls
+ * per side in `ab`). abbench=<rounds> (with bench and one of abhide, abdefine, abundefine): bench
+ * timings of both sides alternated in one page, in `abBench`.
  * Results land in window.__RENDER_TERRAIN__.
  */
 import { DataTexture, Timer, Vector3, type Material, type Mesh } from 'three';
 import { headingToDir } from '../../core/math';
 import { defaultSettings } from '../../core/storage';
 import type { CourseDef, DebugScene, GraphicsQuality, HoleView, HoleWorld, TimeOfDayId, Vec3, WindState } from '../../core/types';
-import { buildHoleWorld, stressCourse } from '../../course';
+import { buildHoleWorld, STRESS_THEMES, stressCourse } from '../../course';
 import { courseById } from '../../courses';
 import { buildHoleView } from '../../render/holeView';
 import { QUALITY_ORDER } from '../../render/quality';
@@ -40,9 +42,8 @@ function pick<T extends string>(value: string | null, options: readonly T[], fal
 
 function courseFor(id: string): CourseDef {
   if (id === 'stress') return stressCourse('forest');
-  if (id === 'stress-links') return stressCourse('links');
-  if (id === 'stress-desert') return stressCourse('desert');
-  return courseById(id);
+  const theme = STRESS_THEMES.find((t) => id === `stress-${t}`);
+  return theme ? stressCourse(theme) : courseById(id);
 }
 
 const scene: DebugScene = async ({ canvas, root, params, ready }) => {
@@ -58,6 +59,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const settings = { ...defaultSettings(), graphics: quality as GraphicsQuality };
   const gr = await createAceRenderer(canvas, settings, { initialEnvironment: null });
   const world = buildHoleWorld(course, holeNo);
+  // theme=<id>: draw this hole's ground as another theme, so two themes' costs compare on one view.
+  const themeOver = params.get('theme');
+  if (themeOver && (STRESS_THEMES as readonly string[]).includes(themeOver)) (world as { theme: string }).theme = themeOver;
   const t0 = performance.now();
   const build = (): Promise<{ object: HoleView['object']; update: HoleView['update']; dispose: () => void }> =>
     withProps ? buildHoleView(gr, world) : createTerrainView(gr, world);
@@ -113,6 +117,10 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   // abmarsh=1: side B is the hole without its marsh (the ground and blades read an empty marsh
   // map, and the tussocks are hidden), so the marsh's own cost shows on one page.
   const abMarsh = params.get('abmarsh') === '1';
+  // abdefine / abundefine: side B compiles the ground with these defines added or removed.
+  const abDefine = (params.get('abdefine') ?? '').split(',').filter(Boolean);
+  const abUndefine = (params.get('abundefine') ?? '').split(',').filter(Boolean);
+  const groundDefines = new Map<Material, Record<string, unknown>>();
   const noMarsh = new DataTexture(new Uint8Array(4), 1, 1);
   noMarsh.needsUpdate = true;
   let marshTex: unknown = null;
@@ -127,6 +135,19 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
         if (!u) return;
         if (side === 1 && u.value !== noMarsh) marshTex = u.value;
         u.value = side === 1 ? noMarsh : marshTex ?? u.value;
+      });
+    } else if (abDefine.length || abUndefine.length) {
+      view.object.traverse((o) => {
+        const mat = (o as Mesh).material as Material | undefined;
+        if (!mat || Array.isArray(mat) || mat.name !== 'ace-ground') return;
+        if (!groundDefines.has(mat)) groundDefines.set(mat, { ...(mat.defines ?? {}) });
+        const d = { ...groundDefines.get(mat)! };
+        if (side === 1) {
+          for (const k of abDefine) d[k] = '';
+          for (const k of abUndefine) delete d[k];
+        }
+        mat.defines = d;
+        mat.needsUpdate = true;
       });
     } else if (abHide.length) view.object.traverse((o) => { if (abHide.some((h) => o.name.startsWith(h))) o.visible = side === 0; });
     else gr.holdResolution(side === 1);
@@ -227,6 +248,32 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     // The first run warms caches and is dropped.
     const kept = runs.slice(1).sort((a, b) => a - b);
     out.benchMs = { best: +kept[0].toFixed(2), median: +kept[1].toFixed(2), runs: runs.map((v) => +v.toFixed(2)) };
+    // abbench=<rounds>: the same timing, alternating sides A and B (abdefine, abundefine, abhide)
+    // in the one page, the order flipped each round, so the machine's drift falls on both alike.
+    const abRounds = Number(params.get('abbench') ?? 0);
+    if (abRounds > 0) {
+      const timed = async (side: number) => {
+        setSide(side);
+        for (let i = 0; i < 10; i++) { view.update(1 / 60, cam, wind); gr.render(1 / 60); }
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        await frames(2);
+        const t0 = performance.now();
+        for (let i = 0; i < benchN; i++) { view.update(1 / 60, cam, wind); gr.render(1 / 60); }
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const ms = (performance.now() - t0) / benchN;
+        await frames(2);
+        return ms;
+      };
+      const a: number[] = [];
+      const b: number[] = [];
+      for (let r = 0; r < abRounds; r++) {
+        if (r % 2 === 0) { a.push(await timed(0)); b.push(await timed(1)); }
+        else { b.push(await timed(1)); a.push(await timed(0)); }
+      }
+      const med = (v: number[]) => { const s = [...v].sort((x, y) => x - y); return +s[Math.floor(s.length / 2)].toFixed(2); };
+      out.abBench = { a: med(a), b: med(b), bMinusA: med(b.map((v, i) => v - a[i])), aMin: +Math.min(...a).toFixed(2), bMin: +Math.min(...b).toFixed(2) };
+      setSide(0);
+    }
   }
 
   const fpsSeconds = Number(params.get('fps') ?? 0);
@@ -244,7 +291,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
       };
       out.ab = {
         a: { gpuMs: sum(abMs[0]), cpuMs: sum(abCpu[0]), draws: sum(abDraws[0]) },
-        b: { gpuMs: sum(abMs[1]), cpuMs: sum(abCpu[1]), draws: sum(abDraws[1]) }, paired: pairedDiff(abBlockMs), pairedLow: pairedDiff(abBlockMs, 0.1), pairedMin: pairedDiff(abBlockMs, 0), b_is: abMarsh ? 'no marsh' : abHide.length ? `hidden ${abHide.join(',')}` : 'timing-critical' };
+        b: { gpuMs: sum(abMs[1]), cpuMs: sum(abCpu[1]), draws: sum(abDraws[1]) }, paired: pairedDiff(abBlockMs), pairedLow: pairedDiff(abBlockMs, 0.1), pairedMin: pairedDiff(abBlockMs, 0), b_is: abMarsh ? 'no marsh' : abDefine.length || abUndefine.length ? `defines +${abDefine.join(',')} -${abUndefine.join(',')}` : abHide.length ? `hidden ${abHide.join(',')}` : 'timing-critical' };
       setSide(0);
     }
     if (gpuMs.length) {

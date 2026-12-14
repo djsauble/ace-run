@@ -22,3 +22,4 @@ Written by tools/fetch-assets.mjs from assets/manifests/render-terrain.json.
 | Rock Boulder Cracked | https://polyhaven.com/a/rock_boulder_cracked | CC0 1.0 | `ground/slickrock_albedo.jpg`, `ground/slickrock_normal.jpg`, `ground/slickrock_rough.jpg`, `ground/slickrock_disp.jpg` |
 | Rocky Trail 02 | https://polyhaven.com/a/rocky_trail_02 | CC0 1.0 | `ground/desert_scree_albedo.jpg`, `ground/desert_scree_normal.jpg`, `ground/desert_scree_rough.jpg`, `ground/desert_scree_disp.jpg` |
 | Sand 03 | https://polyhaven.com/a/sand_03 | CC0 1.0 | `ground/beach_sand_albedo.jpg`, `ground/beach_sand_normal.jpg`, `ground/beach_sand_rough.jpg`, `ground/beach_sand_disp.jpg` |
+| Asphalt 02 | https://polyhaven.com/a/asphalt_02 | CC0 1.0 | `ground/asphalt_albedo.jpg`, `ground/asphalt_normal.jpg`, `ground/asphalt_rough.jpg`, `ground/asphalt_disp.jpg` |

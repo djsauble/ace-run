@@ -21,9 +21,10 @@ import {
   type IUniform,
 } from 'three';
 import { createRng } from '../../core/rng';
-import type { HoleWorld, WindState } from '../../core/types';
+import type { HoleWorld, ThemeId, WindState } from '../../core/types';
 import { THEME_GROUND, type BladeLook, type Slot } from './layers';
-import type { SplatData } from './splat';
+import { EDGE_WEIGHTS, FRAY, HEATH_ALT, WALL_SD } from './groundShader';
+import { PAVE_SCALE, type SplatData } from './splat';
 
 interface LayerSpec {
   /** Tile size (m); blades live within half of it of the camera. */
@@ -43,6 +44,13 @@ const LAYERS: LayerSpec[] = [
 
 const BLADE_SLOTS: Slot[] = ['fairway', 'green', 'rough', 'off', 'offAlt'];
 
+/** Tall grass that lays over in the ground's rolling gusts: the open, windy themes. */
+const WIND_WAVES: Record<ThemeId, boolean> = { forest: false, links: true, desert: false, urban: false, highlands: true };
+/** Off the fairway the blades are heather sprigs, not grass (see ACE_HEATHER below). */
+const HEATHER: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: false, highlands: true };
+/** Open country frays its surface edges (groundShader.ts FRAY); the blades follow the ground's. */
+const FRAYED: Record<ThemeId, boolean> = { forest: false, links: true, desert: true, urban: false, highlands: true };
+
 const GRASS_VERTEX_PARS = /* glsl */ `
 attribute vec4 aTuft;   // x, z in the tile, yaw, random
 attribute vec4 aBlade;  // dx, dz, yaw, random
@@ -59,6 +67,7 @@ uniform vec2 uTeeHalf;
 uniform vec4 uGreen;
 uniform vec4 uLook;
 uniform vec4 uTile;      // tile, fade start, fade end, blade width
+uniform float uSpread;   // a tuft's radius
 uniform vec4 uWind;      // dir x, dir z, strength, time
 uniform vec4 uWindG;     // the ground's wind: dir x, dir z, strength 0..1, time
 uniform vec4 uClump;     // a, b, lo, hi: density *= a + b * smoothstep( lo, hi, n )
@@ -67,13 +76,25 @@ uniform float uBladeH[ 5 ];
 uniform float uBladeD[ 5 ];
 uniform vec3 uBladeBase[ 5 ];
 uniform vec3 uBladeTip[ 5 ];
+#ifdef ACE_PAVING
+uniform sampler2D tSplatC;
+#endif
+#ifdef ACE_WALLS
+uniform highp sampler2D tWall;
+${WALL_SD}
+#endif
 #ifdef ACE_MARSH
 uniform sampler2D tMarsh;
 uniform vec2 uMarshBlade;  // height, density
 uniform vec3 uMarshBase;
 uniform vec3 uMarshTip;
 #endif
-varying vec3 vGrassColor;
+// Centroid: with MSAA a blade a pixel wide is sampled off its own sliver, and the color read
+// there is extrapolated far past its ends into a lone white speck.
+centroid varying vec3 vGrassColor;
+#ifdef ACE_FRAY
+${FRAY}
+#endif
 
 float aceGroundHeight( vec2 xz ) {
 	vec2 f = ( xz - uGrid.xy ) / uGridCell.x;
@@ -98,7 +119,13 @@ vec3 aceGrassPos;
 	vec2 p = aTuft.xy + T * floor( ( cam - aTuft.xy ) / T + 0.5 );
 	float tc = cos( aTuft.z );
 	float ts = sin( aTuft.z );
-	vec2 bp = p + mat2( tc, ts, - ts, tc ) * aBlade.xy;
+	vec2 bOff = aBlade.xy;
+	#ifdef ACE_HEATHER
+		// Tufts spread wider on the moor: heather grows in low domes a hand or two across that
+		// close up into a carpet.
+		bOff *= 1.9;
+	#endif
+	vec2 bp = p + mat2( tc, ts, - ts, tc ) * bOff;
 	float dist = length( bp - cam );
 	float fade = 1.0 - smoothstep( uTile.y, uTile.z, dist );
 
@@ -110,11 +137,16 @@ vec3 aceGrassPos;
 	vec4 nzF = texture( tGroundNoise, bp * ( 1.0 / 37.0 ) );
 	vec4 nzM = texture( tGroundNoise, bp * ( 1.0 / 811.0 ) + vec2( 0.37, 0.71 ) );
 	float nEdge = ( nzF.g - 0.5 ) * 1.3 + ( nzF.a - 0.5 ) * 1.0;
-	float wFair = 1.0 - smoothstep( -0.07, 0.07, fm + 0.1 * nEdge );
-	float wRough = ( 1.0 - wFair ) * ( 1.0 - smoothstep( -0.3, 0.3, rm + 0.55 * nEdge + 0.7 * ( nzF.r - 0.5 ) ) );
+	#define FRAY_AT bp
+	${EDGE_WEIGHTS}
+	float wRough = ( 1.0 - wFair ) * wRoughEdge;
 	float wOff = 1.0 - wFair - wRough;
 	float litter = sB.a * uLook.x;
-	float alt = clamp( smoothstep( 0.42, 0.72, nzM.b + 0.35 * ( nzF.r - 0.5 ) ) + litter, 0.0, 1.0 );
+	#ifdef ACE_HEATHER
+		float alt = ${HEATH_ALT};
+	#else
+		float alt = clamp( smoothstep( 0.42, 0.72, nzM.b + 0.35 * ( nzF.r - 0.5 ) ) + litter, 0.0, 1.0 );
+	#endif
 	float wGreen = 0.0;
 	if ( uGreen.w > 0.5 ) {
 		float edge = uGreen.z - 0.45 - 0.45 * ( nzF.g - 0.5 ) * 2.0;
@@ -149,11 +181,20 @@ vec3 aceGrassPos;
 		dens = mix( dens, uMarshBlade.y, m );
 		cBase = mix( cBase, uMarshBase, m );
 		cTip = mix( cTip, uMarshTip, m );
-		marshBare = smoothstep( 0.36, 0.5, mk.g + 0.2 * ( nzF.g - 0.5 ) ) * m;
+		// Bare on the open mud as well as in the pools (marsh.ts MUD_LEVEL).
+		marshBare = smoothstep( 0.12, 0.22, mk.g + 0.2 * ( nzF.g - 0.5 ) ) * m;
 	}
 	#endif
 	// No blades on sand, rock, dirt, tee pads, in water, or past the bounds.
 	float bare = max( max( max( sB.r, sB.g ), sB.b ), marshBare );
+	#ifdef ACE_PAVING
+		// Nor on paving or the ground under a wall, to the edge.
+		bare = max( bare, step( ( texture( tSplatC, suv ).a * 255.0 - 128.0 ) / ${PAVE_SCALE}.0, 0.03 ) );
+		#ifdef ACE_WALLS
+			float wStone;
+			bare = max( bare, step( aceWallSd( bp, wStone ), 0.03 ) );
+		#endif
+	#endif
 	bare = max( bare, smoothstep( 0.35, 0.6, sA.a ) );
 	vec2 ob = max( uBounds.xy - bp, bp - uBounds.zw );
 	bare = max( bare, step( 0.0, max( ob.x, ob.y ) ) );
@@ -166,13 +207,29 @@ vec3 aceGrassPos;
 	dens *= 1.0 - 0.5 * sA.b;
 	// Clumps: density and height swell and fade over a meter or so.
 	float clump = smoothstep( uClump.z, uClump.w, nzF.a * 0.7 + nzF.b * 0.3 );
-	dens *= uClump.x + uClump.y * clump;
+	#ifdef ACE_HEATHER
+		// Heather is a carpet, not tussocks: even cover, a little thinner between plants.
+		float heath = wts[ 3 ] * ( 1.0 - marshBare );
+		dens *= mix( uClump.x + uClump.y * clump, 0.85 + 0.15 * clump, heath );
+	#else
+		dens *= uClump.x + uClump.y * clump;
+	#endif
 	// Thin out by a hash, so density is a fraction of the blades that stand.
 	float keep = step( fract( aBlade.w * 7.13 + aTuft.w * 3.71 ), dens );
 	float var = 0.45 + 0.9 * fract( aBlade.w * 13.7 + aTuft.w );
+	float clumpH = 0.6 + 0.6 * clump;
 	// Mown blades only matter up close; farther out they read as specks.
 	float shortFade = 1.0 - smoothstep( 3.5, 6.5, dist ) * ( 1.0 - smoothstep( 0.05, 0.1, hgt ) );
-	float H = hgt * var * fade * shortFade * keep * ( 0.6 + 0.6 * clump ) * ( 0.85 + 0.3 * nzF.b );
+	#ifdef ACE_HEATHER
+		// A dome: sprigs at the middle stand tallest, all of them near one height.
+		float rIn = clamp( length( aBlade.xy ) / uSpread, 0.0, 1.0 );
+		var = mix( var, ( 0.95 + 0.2 * fract( aBlade.w * 13.7 ) ) * ( 1.0 - 0.35 * rIn * rIn ), heath );
+		clumpH = mix( clumpH, 0.85 + 0.3 * clump, heath );
+		// The far layer is too sparse to read as a carpet: lower there, it roughens the ground's top
+		// instead of standing up as single sprigs.
+		clumpH *= 1.0 - 0.45 * heath * step( 0.1, uSpread );
+	#endif
+	float H = hgt * var * fade * shortFade * keep * clumpH * ( 0.85 + 0.3 * nzF.b );
 	float t = position.y;
 	float by = aceGroundHeight( bp );
 	float yaw = aBlade.z + aTuft.z;
@@ -182,6 +239,13 @@ vec3 aceGrassPos;
 	float wdt = uTile.w * ( 1.0 + dist * 0.06 ) * ( 0.7 + 0.6 * fract( aBlade.w * 5.3 ) ) * ( 1.0 + uTuft.x * smoothstep( 0.15, 0.6, hgt ) );
 	// Tall blades droop more than short ones.
 	float lean = ( 0.12 + 0.45 * fract( aBlade.w * 3.1 ) ) * ( 1.0 + 1.6 * smoothstep( 0.15, 0.5, hgt ) );
+	float profile = 1.0 - t * 0.85;
+	#ifdef ACE_HEATHER
+		// Heather: stiff, leafy sprigs, upright at the middle of a dome and splaying out at its edge,
+		// broad enough that neighbors close into a mass.
+		lean = mix( lean, 0.06 + 0.5 * rIn * rIn + 0.08 * fract( aBlade.w * 3.1 ), heath );
+		wdt *= 1.0 + 0.8 * heath;
+	#endif
 	// Lean away from the tuft's middle, like a real clump.
 	vec2 out2 = length( aBlade.xy ) > 1e-4 ? normalize( mat2( tc, ts, - ts, tc ) * aBlade.xy ) : face;
 	face = normalize( face + out2 * 1.5 );
@@ -193,11 +257,19 @@ vec3 aceGrassPos;
 		float ph = dot( bp, uWindG.xy ) * 0.11 - uWindG.w * ( 0.6 + 0.9 * uWindG.z ) + ( nzM.g - 0.5 ) * 9.0 + ( nzF.a - 0.5 ) * 2.5;
 		sway += smoothstep( 0.15, 1.0, sin( ph ) ) * ( 0.3 + 0.7 * uWindG.z ) * 0.35;
 	}
+	#ifdef ACE_HEATHER
+		// Woody sprigs hardly move in the wind.
+		sway *= 1.0 - 0.7 * heath;
+	#endif
 	vec2 bend = face * lean * t * t + uWind.xy * sway * t * t;
 	float bl = length( bend );
 	if ( bl > 0.85 ) bend *= 0.85 / bl;
+	#ifdef ACE_HEATHER
+		// A leafy stem under a spike of bells that swells along its upper part to a rounded top.
+		profile = mix( profile, ( 0.5 + 0.5 * smoothstep( 0.2, 0.55, t ) ) * ( 1.0 - 0.55 * smoothstep( 0.8, 1.0, t ) ), heath );
+	#endif
 	aceGrassPos = vec3( bp.x, by, bp.y )
-		+ vec3( across.x, 0.0, across.y ) * position.x * wdt * ( 1.0 - t * 0.85 )
+		+ vec3( across.x, 0.0, across.y ) * position.x * wdt * profile
 		+ vec3( bend.x, sqrt( 1.0 - dot( bend, bend ) ), bend.y ) * t * H;
 	// Normals lean toward the sky so the backs of blades are not black.
 	objectNormal = normalize( mix( vec3( face.x, 0.0, face.y ), vec3( 0.0, 1.0, 0.0 ), 0.75 ) );
@@ -205,9 +277,20 @@ vec3 aceGrassPos;
 	vec3 tipC = cTip;
 	// A share of dead, straw-colored blades.
 	float dead = step( 0.84, fract( aBlade.w * 17.3 + aTuft.w * 5.1 ) );
+	#ifdef ACE_HEATHER
+		// Heather keeps few dead sprigs: most of the old growth is under the new.
+		dead *= 1.0 - 0.7 * heath;
+	#endif
 	tipC = mix( tipC, vec3( dot( cTip, vec3( 0.5, 0.4, 0.1 ) ) ) * vec3( 1.35, 1.05, 0.55 ), dead * 0.85 );
+	float tc0 = t;
+	#ifdef ACE_HEATHER
+		// The bloom covers the upper half of most sprigs, thicker in patches; elsewhere the green shows.
+		float bloomB = smoothstep( 0.3, 0.72, nzF.a * 0.45 + nzF.b * 0.55 );
+		float bells = fract( aBlade.w * 23.7 + aTuft.w * 3.3 );
+		tc0 = mix( t, smoothstep( 0.35, 0.7, t ) * mix( 0.5, 1.0, bloomB ) * step( 0.12, bells ) * ( 0.45 + 0.55 * bells ), heath );
+	#endif
 	// Blades catch more light than the soil between them.
-	vGrassColor = 1.35 * mix( cBase, tipC, t ) * drift * ( 0.8 + 0.4 * fract( aTuft.w * 9.1 ) ) * mix( 0.8, 1.0, t ) * ( 1.0 - 0.3 * sA.b );
+	vGrassColor = 1.35 * mix( cBase, tipC, tc0 ) * drift * ( 0.8 + 0.4 * fract( aTuft.w * 9.1 ) ) * mix( 0.8, 1.0, t ) * ( 1.0 - 0.3 * sA.b );
 }
 `;
 
@@ -322,13 +405,22 @@ export function createGrass(inp: GrassInputs): GrassView {
     uBladeTip: { value: BLADE_SLOTS.map((s) => new Vector3(...blade(s).tip)) },
     uWindG: inp.shared.uWindG,
     uClump: { value: new Vector4(...look.clump) },
-    uTuft: { value: { x: look.tuftWidth, y: world.theme === 'links' ? 1 : 0 } },
+    uTuft: { value: { x: look.tuftWidth, y: WIND_WAVES[world.theme] ? 1 : 0 } },
+    tSplatC: { value: splat.splatC },
+    tWall: { value: splat.wall },
     tMarsh: inp.shared.tMarsh ?? { value: null },
     uMarshBlade: { value: { x: look.marsh.blades.height, y: look.marsh.blades.density } },
     uMarshBase: { value: new Vector3(...look.marsh.blades.base) },
     uMarshTip: { value: new Vector3(...look.marsh.blades.tip) },
   };
   const marsh = inp.marsh === true && inp.shared.tMarsh?.value != null;
+  const defines: Record<string, string> = {};
+  if (marsh) defines.ACE_MARSH = '';
+  if (splat.paving) defines.ACE_PAVING = '';
+  if (splat.wall) defines.ACE_WALLS = '';
+  if (HEATHER[world.theme]) defines.ACE_HEATHER = '';
+  if (FRAYED[world.theme]) defines.ACE_FRAY = '';
+  const cacheKey = ['ace-grass', ...Object.keys(defines).sort()].join('-').toLowerCase();
 
   const meshes: Mesh[] = [];
   const geos: InstancedBufferGeometry[] = [];
@@ -339,10 +431,11 @@ export function createGrass(inp: GrassInputs): GrassView {
     const uniforms: Record<string, IUniform> = {
       ...common,
       uTile: { value: new Vector4(spec.tile, half * spec.fade[0], half * spec.fade[1], spec.width) },
+      uSpread: { value: spec.spread },
     };
     const mat = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0, side: DoubleSide });
     mat.name = `ace-grass-${li}`;
-    if (marsh) mat.defines = { ACE_MARSH: '' };
+    if (Object.keys(defines).length) mat.defines = { ...defines };
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader
@@ -350,14 +443,14 @@ export function createGrass(inp: GrassInputs): GrassView {
         .replace('#include <beginnormal_vertex>', `vec3 objectNormal = vec3( 0.0, 1.0, 0.0 );\n${GRASS_VERTEX}`)
         .replace('#include <begin_vertex>', 'vec3 transformed = aceGrassPos;');
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vGrassColor;')
+        .replace('#include <common>', '#include <common>\ncentroid varying vec3 vGrassColor;')
         .replace('#include <color_fragment>', 'diffuseColor.rgb *= vGrassColor;')
         // Blades shadow their own grazing sheen.
         .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= 0.4;\nmaterial.specularF90 = 0.2;')
         // Both faces light from the same sky-leaning normal.
         .replace('#include <normal_fragment_maps>', 'normal = normalize( vNormal );\n#include <normal_fragment_maps>');
     };
-    mat.customProgramCacheKey = () => (marsh ? 'ace-grass-marsh' : 'ace-grass');
+    mat.customProgramCacheKey = () => cacheKey;
     const mesh = new Mesh(geo, mat);
     mesh.name = `ace-grass-${li}`;
     mesh.frustumCulled = false;

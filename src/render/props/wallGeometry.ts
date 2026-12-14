@@ -6,7 +6,7 @@
  * rubble, cope stones, iron, lantern glass, kerb), so a hole's walls cost one draw per pass. The
  * fine iron of railings (bars, rails, posts) is marked near-only: past a distance the vertex shader
  * folds it away and a flat card with the same bars, filtered analytically, takes over. Standing
- * stones and lamp halos are listed for their own meshes.
+ * stones, cairns, and lamp halos are listed for their own meshes.
  *
  * Every mesh is in world coordinates. UVs are in meters on the face's own axes: along the run and
  * up for the sides, so brick courses stay level and bricks keep their size whatever the box.
@@ -15,6 +15,11 @@ import { createRng, hashSeed, type Rng } from '../../core/rng';
 import type { WallBox } from '../../core/types';
 
 export const WALL_MAT = { brick: 0, dressed: 1, rubble: 2, cope: 3, iron: 4, glass: 5, kerb: 6 } as const;
+/**
+ * Brick and dressed stone carry soot and staining in the fraction of their material id: id +
+ * GRIME_SPAN · grime, grime 0..1. Kept under a half so the id still rounds to the material.
+ */
+export const GRIME_SPAN = 0.45;
 
 /** Brick course height (65 mm brick and 10 mm bed) and where the bed joints fall, for ragged ends. */
 export const BRICK_COURSE_M = 0.075;
@@ -87,6 +92,20 @@ export interface WallBuild {
   lamps: Float32Array;
   /** Box indexes whose run end is drawn ragged (tests and debug). */
   ragged: { box: number; end: -1 | 1 }[];
+  /** Cairns: loose stones heaped over a dark core, drawn with the standing stones. */
+  heap: HeapArrays;
+}
+
+export interface HeapArrays {
+  position: Float32Array;
+  normal: Float32Array;
+  /** Per vertex, how open to the sky it is, 0..1: dark in the gaps between stones. */
+  shade: Float32Array;
+  index: Uint32Array;
+  /** Per vertex, the box it belongs to (tests). */
+  owner: Int32Array;
+  /** How many cairns. */
+  count: number;
 }
 
 export interface WallBuildOptions {
@@ -164,6 +183,8 @@ class Solid {
   half = 0;
   uOff = 0;
   vOff = 0;
+  /** Soot and weather staining by point, 0..1, for brick and dressed stone; null for none. */
+  grime: ((p: V3) => number) | null = null;
 
   vertex(p: V3, n: V3, T: V3, B: V3, tw: number): number {
     const i = this.count++;
@@ -173,7 +194,7 @@ class Solid {
     N.a[N.n++] = n[0]; N.a[N.n++] = n[1]; N.a[N.n++] = n[2];
     U.a[U.n++] = dot(p, T) + this.uOff; U.a[U.n++] = dot(p, B) + this.vOff;
     Ta.a[Ta.n++] = T[0]; Ta.a[Ta.n++] = T[1]; Ta.a[Ta.n++] = T[2]; Ta.a[Ta.n++] = tw;
-    M.a[M.n++] = this.m;
+    M.a[M.n++] = this.m + (this.grime && this.m <= WALL_MAT.dressed ? GRIME_SPAN * Math.max(0, Math.min(1, this.grime(p))) : 0);
     A.a[A.n++] = this.anchor[0]; A.a[A.n++] = this.anchor[1]; A.a[A.n++] = this.anchor[2]; A.a[A.n++] = this.near;
     if (this.half > 0) {
       let o = sub(p, this.axisP);
@@ -407,12 +428,82 @@ function footBase(b: WallBox, f: Frame, heightAt: WallBuildOptions['heightAt']):
 const COPE_H = 0.1;
 const COPE_OVER = 0.03;
 
+/** A brick pillar at least this tall (m), and four times as tall as it is wide, is a works chimney. */
+const CHIMNEY_MIN_M = 6;
+
+const smooth01 = (x: number) => {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+};
+
+/** The four sides of a square frustum on the frame's origin: half width h0 at y0 to h1 at y1. */
+function frustum(S: Solid, f: Frame, y0: number, h0: number, y1: number, h1: number): void {
+  const C = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let k = 0; k < 4; k++) {
+    const a = C[k], c = C[(k + 1) % 4];
+    const p0 = at(f, a[0] * h0, a[1] * h0, y0), p1 = at(f, c[0] * h0, c[1] * h0, y0);
+    const p2 = at(f, c[0] * h1, c[1] * h1, y1), p3 = at(f, a[0] * h1, a[1] * h1, y1);
+    const o = at(f, (a[0] + c[0]) / 2, (a[1] + c[1]) / 2, 0);
+    S.poly([p0, p1, p2, p3], [o[0] - f.x, 0, o[2] - f.z], norm(sub(p1, p0)), UP);
+  }
+}
+
+/**
+ * A works chimney inside a tall square brick box: a plinth the full width of the box under a
+ * stone weathering, a shaft tapering up from it, and a corbelled cap round an open flue. Soot
+ * darkens it from the cap down, and damp the foot.
+ */
+function chimney(S: Solid, b: WallBox, f: Frame, base: number): void {
+  const h = b.halfThickness, H = b.top, y = b.y;
+  const top = y + H;
+  const plinth = y + Math.min(2, Math.max(0.8, H * 0.09));
+  const capY = top - Math.min(1.6, Math.max(0.8, H * 0.08));
+  const course = 2 * BRICK_COURSE_M;
+  S.grime = (p) => Math.max(0.95 * smooth01((p[1] - y - H * 0.35) / (H * 0.55)) ** 1.4, 0.3 * (1 - smooth01((p[1] - y) / 1.4)));
+  S.m = WALL_MAT.brick;
+  block(S, f, -h, h, -h, h, base, plinth);
+  S.m = WALL_MAT.dressed;
+  frustum(S, f, plinth, h, plinth + 0.2, h * 0.9);
+  S.m = WALL_MAT.brick;
+  frustum(S, f, plinth + 0.2, h * 0.9, capY, h * 0.76);
+  // The cap: four corbel courses stepping out, a plain band, an oversailing course, a stone coping.
+  for (let k = 0; k < 4; k++) {
+    const w = h * (0.79 + 0.03 * k);
+    block(S, f, -w, w, -w, w, capY + course * k, capY + course * (k + 1), true);
+  }
+  const band = capY + course * 4;
+  block(S, f, -h * 0.88, h * 0.88, -h * 0.88, h * 0.88, band, top - 0.25);
+  block(S, f, -h * 0.92, h * 0.92, -h * 0.92, h * 0.92, top - 0.25, top - 0.12, true);
+  // The coping is a frame round the flue; the flue shows black from above.
+  S.m = WALL_MAT.dressed;
+  const o = h * 0.9, fl = h * 0.42;
+  block(S, f, -o, o, -o, -fl, top - 0.12, top, true);
+  block(S, f, -o, o, fl, o, top - 0.12, top, true);
+  block(S, f, -o, -fl, -fl, fl, top - 0.12, top, true);
+  block(S, f, fl, o, -fl, fl, top - 0.12, top, true);
+  S.grime = null;
+  S.m = WALL_MAT.iron;
+  S.poly([at(f, -fl, -fl, top - 0.11), at(f, fl, -fl, top - 0.11), at(f, fl, fl, top - 0.11), at(f, -fl, fl, top - 0.11)], UP, [f.ax, 0, f.az], [f.rx, 0, f.rz]);
+}
+
 /** Snap a height to the nearest brick bed joint at or below it. */
 function jointBelow(y: number): number {
   return (Math.floor(y / BRICK_COURSE_M - BRICK_JOINT_PHASE) + BRICK_JOINT_PHASE) * BRICK_COURSE_M;
 }
 
-function brickBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, rng: Rng, ragged: WallBuild['ragged'], boxIndex: number): void {
+/** Half a brick's length: the width of a column of broken brickwork (m). */
+const HALF_BRICK_M = 0.1125;
+
+/** How far from a broken end copings may have fallen (m): the rest of a long wall stays whole. */
+const RUIN_REACH_M = 4;
+
+/**
+ * `breaks`: when the box belongs to a brick wall that ends in a free run end somewhere, the plan
+ * points (x, z pairs) of those broken ends, so it is drawn weathered: stained, and near a break a
+ * coping fallen now and then with the courses under it broken back. Null for a whole wall.
+ */
+function brickBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, rng: Rng, ragged: WallBuild['ragged'], boxIndex: number, breaks: number[] | null = null): void {
+  const ruin = breaks !== null;
   const hl = b.halfLength, ht = b.halfThickness;
   const top = b.y + b.top;
   const isLintel = b.bottom > 0;
@@ -429,6 +520,10 @@ function brickBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, r
     S.m = WALL_MAT.dressed;
     block(S, f, lo, hi, -ht, ht, y0, y0 + lh, true);
     brickFrom = y0 + lh;
+  }
+  if (info.pillar && b.top >= CHIMNEY_MIN_M && b.top >= 8 * ht) {
+    chimney(S, b, f, base);
+    return;
   }
   // Ragged ends: a ruin broken off in steps of whole bricks, inside the box.
   if (info.pillar) {
@@ -448,49 +543,118 @@ function brickBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, r
     return;
   }
   const full = !isLintel && !isSill;
+  // A ruin is stained: rain run-off darkest under the top, damp at the foot.
+  if (ruin) S.grime = (p) => 0.1 + 0.26 * smooth01((p[1] - (top - 1.6)) / 1.6);
   for (const [k, e] of [[0, -1], [1, 1]] as const) {
     if (!full || !info.runEnd[k]) continue;
     ragged.push({ box: boxIndex, end: e });
-    const L = Math.min(rng.range(0.9, 1.7), hl * 2 - 0.15);
+    // A short wall standing alone keeps most of its length: each end breaks back a share of it.
+    const L = Math.min(rng.range(1.1, 2.1), info.runEnd[0] && info.runEnd[1] ? hl * 0.5 : hl * 2 - 0.15);
     if (L < 0.2) continue;
-    const drop = rng.range(0.5, 0.8) * (bodyTop - b.y);
-    const colW = 0.1125;
-    const cols = Math.max(1, Math.round(L / colW));
-    const w = L / cols;
-    for (let c = 0; c < cols; c++) {
-      const d0 = c * w, d1 = (c + 1) * w;
-      const frac = 1 - (c + 0.5) / cols;
-      for (const [t0, t1] of [[-ht, 0], [0, ht]] as const) {
-        // Broken back in a rough stair, a few courses either way, and lowest at the very end.
-        const want = bodyTop - drop * Math.pow(frac, 0.8) - rng.int(4) * BRICK_COURSE_M * (frac > 0.1 ? 1 : 0) + (frac < 0.1 ? 0 : rng.range(-1, 1) * 2 * BRICK_COURSE_M);
-        const yTop = Math.max(b.y + 0.1, jointBelow(want));
+    // Broken back as it fell: from the whole wall out to the end, column by column (one to three
+    // half bricks wide), each a random fall below the last and now and then a little higher, the
+    // two leaves of the wall broken apart. No two ends alike, and never an even stair.
+    const drop = rng.range(0.5, 0.85) * (bodyTop - b.y);
+    const widths: number[] = [];
+    for (let d = 0; d < L - 1e-6; ) {
+      const w = Math.min(L - d, HALF_BRICK_M * (1 + rng.int(3)));
+      widths.push(w);
+      d += w;
+    }
+    // Uneven falls that add up to the whole drop, so the end is always the lowest part.
+    // No one fall more than about five times another, so no sheer cliff takes most of the drop.
+    const falls = widths.map((w) => (0.35 + 1.3 * rng.next() ** 2) * w);
+    const sum = falls.reduce((a, x) => a + x, 0) || 1;
+    let hA = bodyTop, hB = bodyTop - rng.int(3) * BRICK_COURSE_M;
+    let d1 = L;
+    for (let c = 0; c < widths.length; c++) {
+      const w = widths[c];
+      const d0 = d1 - w;
+      hA -= (drop * falls[c]) / sum;
+      hB = Math.min(hA + 3 * BRICK_COURSE_M, Math.max(hA - 3 * BRICK_COURSE_M, hB - (drop * rng.range(0.4, 1.6) * falls[c]) / sum));
+      // Here and there a brick or two left standing proud of the break.
+      const proud = () => (rng.next() < 0.15 ? rng.range(1, 2.5) * BRICK_COURSE_M : 0);
+      for (const [t0, t1, h] of [[-ht, 0, hA + proud()], [0, ht, hB + proud()]] as const) {
+        const yTop = Math.min(bodyTop, Math.max(b.y + 0.1, jointBelow(h)));
         // Columns sit side by side from the free end inward.
         const sA = e < 0 ? -hl + d0 : hl - d1;
         const sB = e < 0 ? -hl + d1 : hl - d0;
         S.m = WALL_MAT.brick;
         block(S, f, sA, sB, t0, t1, brickFrom, yTop);
+        // Now and then a loose brick left on the step, set back from the face and askew along
+        // the run, so the steps do not read as clean-cut blocks.
+        if (rng.next() < 0.35 && yTop + BRICK_COURSE_M <= bodyTop) {
+          const len = 0.2;
+          const s0 = Math.max(-hl, Math.min(hl - len, rng.range(sA - 0.06, sB - len + 0.06)));
+          const outer = t0 < 0 ? t0 : t1;
+          const back = rng.range(0.02, 0.07);
+          const tIn = outer - Math.sign(outer) * back, tOut = outer - Math.sign(outer) * (back + Math.min(0.1, ht * 0.8));
+          block(S, f, s0, s0 + len, Math.min(tIn, tOut), Math.max(tIn, tOut), yTop, yTop + BRICK_COURSE_M * 0.87);
+        }
       }
+      d1 = d0;
     }
     if (e < 0) lo = -hl + L;
     else hi = hl - L;
   }
-  if (hi - lo < 1e-3) return;
-  S.m = WALL_MAT.brick;
-  block(S, f, lo, hi, -ht, ht, brickFrom, bodyTop);
-  S.m = WALL_MAT.dressed;
+  if (hi - lo < 1e-3) {
+    S.grime = null;
+    return;
+  }
   const over = Math.min(COPE_OVER, 0.05);
+  if (isSill || !ruin) {
+    S.m = WALL_MAT.brick;
+    block(S, f, lo, hi, -ht, ht, brickFrom, bodyTop);
+  }
+  S.m = WALL_MAT.dressed;
   if (isSill) block(S, f, lo, hi, -ht - over, ht + over, bodyTop, top, true);
   else {
-    // Coping in short stones, so joints show.
+    // Coping in short stones, so joints show. Near a ruin's broken end one has fallen now and then
+    // and taken a few courses with it, never more than a small share of the wall's height. Far
+    // from a break the coping stays whole: seen from below, the shaded returns of a dip read as
+    // dark teeth along a clean wall top.
     const n = Math.max(1, Math.round((hi - lo) / 0.6));
+    const deepest = Math.max(0, Math.floor(Math.min(5 * BRICK_COURSE_M, 0.1 * b.top) / BRICK_COURSE_M));
+    let fallen = 0, depth = 0, run0 = 0, runL = 0;
     for (let k = 0; k < n; k++) {
       const s0 = lo + ((hi - lo) * k) / n;
       const s1 = lo + ((hi - lo) * (k + 1)) / n - (k < n - 1 ? 0.006 : 0);
+      const e1 = k < n - 1 ? s1 + 0.006 : s1;
+      if (breaks) {
+        let near = Infinity;
+        const c = at(f, (s0 + s1) / 2, 0, 0);
+        for (let j = 0; j < breaks.length; j += 2) near = Math.min(near, Math.hypot(c[0] - breaks[j], c[2] - breaks[j + 1]));
+        const chance = 0.22 * Math.max(0, 1 - near / RUIN_REACH_M);
+        if (fallen === 0 && rng.next() < chance) {
+          fallen = 1 + rng.int(2);
+          depth = rng.range(0.3, 1) * deepest;
+          run0 = s0;
+          runL = Math.min(hi, s0 + ((hi - lo) / n) * fallen) - s0;
+        }
+        S.m = WALL_MAT.brick;
+        if (fallen === 0) block(S, f, s0, e1, -ht, ht, brickFrom, bodyTop);
+        else {
+          // Under a fallen stone the courses broke back in a rough dip, column by column.
+          for (let c0 = s0; c0 < e1 - 1e-6; ) {
+            const c1 = Math.min(e1, c0 + HALF_BRICK_M * (1 + rng.int(3)));
+            const u = ((c0 + c1) / 2 - run0) / Math.max(1e-6, runL);
+            const lost = depth * Math.sin(Math.PI * Math.max(0, Math.min(1, u))) + rng.range(-1, 1);
+            const yTop = lost >= 1 ? Math.max(brickFrom + 0.1, jointBelow(bodyTop - Math.round(lost) * BRICK_COURSE_M)) : bodyTop;
+            block(S, f, c0, c1, -ht, ht, brickFrom, yTop);
+            c0 = c1;
+          }
+          fallen--;
+          S.m = WALL_MAT.dressed;
+          continue;
+        }
+        S.m = WALL_MAT.dressed;
+      }
       S.uOff = rng.range(0, 10);
       block(S, f, s0, s1, -ht - over, ht + over, bodyTop, top, true);
     }
     S.uOff = 0;
   }
+  S.grime = null;
 }
 
 function stoneBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, rng: Rng): void {
@@ -539,6 +703,141 @@ function stoneBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, r
     S.poly([c[3], c[0], c[4], c[7]], [-A[0], 0, -A[2]], R, UP);
     S.poly([c[4], c[5], c[6], c[7]], UP, A, R);
     s = sB + rng.range(0.002, 0.01);
+  }
+  S.uOff = 0;
+  S.vOff = 0;
+}
+
+/**
+ * How far the drawn top of a dry-stone wall may run above or below its box's own top (m). Boxes
+ * step down a slope in stairs of up to WALL_STEP_M; the drawn wall runs through them as one line.
+ */
+export const STONE_TOP_SLACK_M = 0.15;
+/** A dyke's half width at the top of its body, as a share of its half width at the foot. */
+const DYKE_TOP_FRAC = 0.6;
+/** Spacing of the sections a dyke is lofted through (m). */
+const DYKE_STEP_M = 0.5;
+
+/**
+ * A free-standing dry-stone wall over a box: battered from the ground up to a narrower top, with a
+ * row of copes on edge. Its top runs along the ground (smoothed over a couple of metres) at the
+ * wall's height rather than at the box's own level, so a run down a slope reads as one wall. Free
+ * ends are rounded off in plan and fall a little at the top, inside the box.
+ */
+function dykeBox(S: Solid, b: WallBox, f: Frame, info: BoxInfo, base: number, rng: Rng, heightAt: WallBuildOptions['heightAt']): void {
+  const hl = b.halfLength, ht = b.halfThickness;
+  const boxTop = b.y + b.top;
+  const copeH = Math.min(0.32, Math.max(0.12, b.top * 0.25));
+  const A: V3 = [f.ax, 0, f.az], R: V3 = [f.rx, 0, f.rz];
+  const ground = (s: number, t: number) => {
+    const p = at(f, s, t, 0);
+    return heightAt(p[0], p[2]);
+  };
+  // Free ends: [start, end]; d is the distance in from the nearer free end.
+  const endDist = (s: number) => Math.min(info.free[0] ? s + hl : Infinity, info.free[1] ? hl - s : Infinity);
+  const top = (s: number): number => {
+    // The ground along the centerline, averaged over 2 m, so the top keeps a mason's line.
+    const g = (ground(s - 1, 0) + ground(s, 0) * 2 + ground(s + 1, 0)) / 4;
+    let y = g + b.top;
+    // A free end slumps a little over its last 0.8 m.
+    const d = endDist(s);
+    if (d < 0.8) y -= STONE_TOP_SLACK_M * (1 - d / 0.8) ** 2;
+    return Math.max(boxTop - STONE_TOP_SLACK_M, Math.min(boxTop + STONE_TOP_SLACK_M, y));
+  };
+  // Rounded ends: the corners come in over the last R metres of a free end.
+  const R0 = Math.min(0.3, hl);
+  const roundAt = (s: number) => {
+    const d = endDist(s);
+    if (d >= R0) return 1;
+    const u = 1 - d / R0;
+    return 1 - 0.4 * (1 - Math.sqrt(Math.max(0, 1 - u * u)));
+  };
+  // Sections: evenly along the box, and closer in toward a free end so its rounding shows.
+  const ss = new Set<number>();
+  const n = Math.max(1, Math.ceil((2 * hl) / DYKE_STEP_M));
+  for (let k = 0; k <= n; k++) ss.add(-hl + (2 * hl * k) / n);
+  for (const [k, e] of [[0, -1], [1, 1]] as const) {
+    if (!info.free[k]) continue;
+    for (const d of [0.02, 0.06, 0.12, 0.2]) if (d < hl) ss.add(e * (hl - d));
+  }
+  const samples = [...ss].sort((p, q) => p - q);
+  const tops = samples.map(top);
+  // The top between sections, for the copes: the ground is read only at the sections.
+  const topLerp = (s: number) => {
+    let k = 0;
+    while (k < samples.length - 2 && samples[k + 1] < s) k++;
+    const u = Math.max(0, Math.min(1, (s - samples[k]) / Math.max(1e-6, samples[k + 1] - samples[k])));
+    return tops[k] + (tops[k + 1] - tops[k]) * u;
+  };
+  // Each section: six points, foot and batter on each side, listed as the stone prism lists them.
+  const secs: V3[][] = samples.map((s, k) => {
+    const w = roundAt(s);
+    const yb = tops[k] - copeH;
+    const gL = Math.min(ground(s, -ht), yb - 0.05);
+    const gR = Math.min(ground(s, ht), yb - 0.05);
+    const hf = ht * w, htop = ht * DYKE_TOP_FRAC * w;
+    // The end face leans in a little going up, never more than the 5 cm an opening may differ;
+    // eased over the last 0.3 m so the sections never fold over one another.
+    const lean = -Math.sign(s) * 0.04 * Math.max(0, 1 - endDist(s) / 0.3);
+    return [
+      at(f, s, -hf, base), at(f, s, hf, base), at(f, s, hf, gR),
+      at(f, s + lean, htop, yb), at(f, s + lean, -htop, yb), at(f, s, -hf, gL),
+    ];
+  });
+  S.m = WALL_MAT.rubble;
+  for (let k = 0; k < samples.length - 1; k++) {
+    const p = secs[k], q = secs[k + 1];
+    for (let i = 1; i < 6; i++) {
+      const j = (i + 1) % 6;
+      const hint: V3 = i === 3 ? UP : i === 1 || i === 2 ? R : [-R[0], 0, -R[2]];
+      S.poly([p[i], q[i], q[j], p[j]], hint, A, i === 3 ? R : UP);
+    }
+  }
+  // Both end faces, even where joined: where a run closes on itself without a mitre the corner
+  // is left open, and the face is all that shows there.
+  S.poly(secs[0], [-A[0], 0, -A[2]], R, UP);
+  S.poly(secs[secs.length - 1], A, R, UP);
+
+  // Copes: rough stones on edge along the top, all leaning a little the same way, as a waller sets them.
+  S.m = WALL_MAT.cope;
+  const leanDir = hashSeed('cope-lean', b.wall) % 2 === 0 ? 1 : -1;
+  // Copes stop short of a free end, where the head leans in.
+  const c0 = -hl + (info.free[0] ? 0.045 : 0.005), c1 = hl - (info.free[1] ? 0.045 : 0.005);
+  let s = c0;
+  while (s < c1 - 0.035) {
+    const t = Math.min(rng.range(0.09, 0.22), c1 - s);
+    if (t < 0.035) break;
+    const sA = s, sB = s + t;
+    const tA = topLerp(sA), tB = topLerp(sB);
+    const wr = Math.min(roundAt(sA), roundAt(sB));
+    // A little wider than the wall head, so a line of shadow shows under the copes.
+    const w = Math.min(ht * wr, ht * DYKE_TOP_FRAC * wr * rng.range(1.1, 1.4));
+    const h = rng.range(0.72, 1);
+    const lean = leanDir * copeH * rng.range(0.08, 0.3);
+    const lA = Math.max(c0 - sA, Math.min(c1 - sB, lean));
+    const byA = tA - copeH - 0.03, byB = tB - copeH - 0.03;
+    // A rounded crown: the corners lower than the middle, each at its own height.
+    const yA = tA - copeH * (1 - h) - rng.range(0.02, 0.07);
+    const yB = tB - copeH * (1 - h) - rng.range(0.02, 0.07);
+    const yM = Math.min((tA + tB) / 2, (yA + yB) / 2 + rng.range(0.02, 0.05));
+    const sM = (sA + sB) / 2 + lA;
+    const off = rng.range(0, 20);
+    S.uOff = off;
+    S.vOff = off * 0.7;
+    const c = [
+      at(f, sA, -w, byA), at(f, sB, -w, byB), at(f, sB, w, byB), at(f, sA, w, byA),
+      at(f, sA + lA, -w, yA), at(f, sB + lA, -w, yB), at(f, sB + lA, w, yB), at(f, sA + lA, w, yA),
+      at(f, sM, -w, yM), at(f, sM, w, yM),
+    ];
+    // Sides as pentagons (bottom, then up over the crown), the two ends, and the two crown slopes.
+    // The stone texture turned on its side on the faces, so its beds stand upright as copes do.
+    S.poly([c[0], c[1], c[5], c[8], c[4]], [-R[0], 0, -R[2]], UP, A);
+    S.poly([c[2], c[3], c[7], c[9], c[6]], R, UP, A);
+    S.poly([c[1], c[2], c[6], c[5]], A, R, UP);
+    S.poly([c[3], c[0], c[4], c[7]], [-A[0], 0, -A[2]], R, UP);
+    S.poly([c[4], c[8], c[9], c[7]], [-A[0], 1, -A[2]], A, R);
+    S.poly([c[8], c[5], c[6], c[9]], [A[0], 1, A[2]], A, R);
+    s = sB + rng.range(0.004, 0.02);
   }
   S.uOff = 0;
   S.vOff = 0;
@@ -694,6 +993,19 @@ export function buildWalls(boxes: WallBox[], opts: WallBuildOptions): WallBuild 
   const stones: StandingStone[] = [];
   const lamps: number[] = [];
   const ragged: WallBuild['ragged'] = [];
+  const heap = new HeapBuilder();
+  // A brick wall with a free run end is a ruin: stained all along, broken near its ends.
+  const ruins = new Map<number, number[]>();
+  boxes.forEach((b, i) => {
+    const info = infos[i];
+    if (b.kind !== 'brick' || info.pillar || b.bottom !== 0 || b.top < info.wallTop - 1e-6) return;
+    for (const [k, e] of [[0, -1], [1, 1]] as const) {
+      if (!info.runEnd[k]) continue;
+      let l = ruins.get(b.wall);
+      if (!l) ruins.set(b.wall, (l = []));
+      l.push(...endPoint(b, frames[i], e));
+    }
+  });
   boxes.forEach((b, i) => {
     const f = frames[i];
     const info = infos[i];
@@ -705,12 +1017,15 @@ export function buildWalls(boxes: WallBox[], opts: WallBuildOptions): WallBuild 
     S.anchor = [b.x, b.y + b.top * 0.5, b.z];
     switch (b.kind) {
       case 'brick':
-        brickBox(S, b, f, info, base, rng, ragged, i);
+        brickBox(S, b, f, info, base, rng, ragged, i, ruins.get(b.wall) ?? null);
         break;
       case 'stone':
-        if (info.pillar) {
+        if (info.pillar && b.top < CAIRN_RATIO * 2 * b.halfThickness) {
+          cairn(heap, b, base, rng, i);
+        } else if (info.pillar) {
           stones.push({ box: i, x: b.x, z: b.z, base, top: b.y + b.top, half: b.halfThickness, variant: Math.abs(hashSeed('standing', b.wall)) % 3, quarter: Math.abs(hashSeed('turn', b.wall)) % 4 });
-        } else stoneBox(S, b, f, info, base, rng);
+        } else if (b.bottom > 0 || b.top < info.wallTop - 1e-6) stoneBox(S, b, f, info, base, rng);
+        else dykeBox(S, b, f, info, base, rng, opts.heightAt);
         break;
       case 'railing':
         railingBox(S, b, f, info, base, card, i);
@@ -724,7 +1039,185 @@ export function buildWalls(boxes: WallBox[], opts: WallBuildOptions): WallBuild 
         break;
     }
   });
-  return { solid: S.arrays(), card: card.arrays(), stones, lamps: Float32Array.from(lamps), ragged };
+  return { solid: S.arrays(), card: card.arrays(), stones, lamps: Float32Array.from(lamps), ragged, heap: heap.arrays() };
+}
+
+/* ───────────────────────────── Cairns ───────────────────────────── */
+
+/** A one-point stone wall less than this many times as tall as it is wide is a cairn, not a standing stone. */
+export const CAIRN_RATIO = 1.75;
+
+class HeapBuilder {
+  pos: number[] = [];
+  nor: number[] = [];
+  shade: number[] = [];
+  idx: number[] = [];
+  own: number[] = [];
+  count = 0;
+  arrays(): HeapArrays {
+    return {
+      position: new Float32Array(this.pos), normal: new Float32Array(this.nor), shade: new Float32Array(this.shade),
+      index: new Uint32Array(this.idx), owner: Int32Array.from(this.own), count: this.count,
+    };
+  }
+  /** Append a mesh, with normals from its faces, and every vertex kept inside the box. */
+  add(pos: number[], idx: number[], shadeOf: (x: number, y: number, z: number, nx: number, ny: number, nz: number) => number, owner: number, clampP: (p: number[]) => void): void {
+    const base = this.pos.length / 3;
+    for (let i = 0; i < pos.length; i += 3) {
+      const p = [pos[i], pos[i + 1], pos[i + 2]];
+      clampP(p);
+      pos[i] = p[0]; pos[i + 1] = p[1]; pos[i + 2] = p[2];
+    }
+    const nor = new Array<number>(pos.length).fill(0);
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+      const n = cross([pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]], [pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]]);
+      for (const v of [a, b, c]) {
+        nor[v] += n[0];
+        nor[v + 1] += n[1];
+        nor[v + 2] += n[2];
+      }
+    }
+    for (let i = 0; i < pos.length; i += 3) {
+      const l = Math.hypot(nor[i], nor[i + 1], nor[i + 2]) || 1;
+      const nx = nor[i] / l, ny = nor[i + 1] / l, nz = nor[i + 2] / l;
+      this.pos.push(pos[i], pos[i + 1], pos[i + 2]);
+      this.nor.push(nx, ny, nz);
+      this.shade.push(shadeOf(pos[i], pos[i + 1], pos[i + 2], nx, ny, nz));
+      this.own.push(owner);
+    }
+    for (const k of idx) this.idx.push(base + k);
+  }
+}
+
+/** A rough stone: a squashed, jittered ball, n around and four bands, about a unit across. */
+function roughStone(rng: Rng, n: number): { pos: number[]; idx: number[] } {
+  const pos: number[] = [0, -1, 0];
+  const bands = [-0.55, 0.05, 0.6];
+  for (const y of bands) {
+    const r = Math.sqrt(1 - y * y);
+    const ph = rng.range(0, Math.PI * 2);
+    for (let k = 0; k < n; k++) {
+      const a = ph + (k / n) * Math.PI * 2;
+      const j = rng.range(0.78, 1.08);
+      pos.push(Math.cos(a) * r * j, y * rng.range(0.85, 1.1), Math.sin(a) * r * j);
+    }
+  }
+  pos.push(rng.range(-0.15, 0.15), 1, rng.range(-0.15, 0.15));
+  const idx: number[] = [];
+  const top = 1 + bands.length * n;
+  const ring = (b: number, k: number) => 1 + b * n + (k % n);
+  for (let k = 0; k < n; k++) idx.push(0, ring(0, k), ring(0, k + 1));
+  for (let b = 0; b < bands.length - 1; b++) {
+    for (let k = 0; k < n; k++) idx.push(ring(b, k), ring(b + 1, k), ring(b + 1, k + 1), ring(b, k), ring(b + 1, k + 1), ring(b, k + 1));
+  }
+  for (let k = 0; k < n; k++) idx.push(top, ring(bands.length - 1, k + 1), ring(bands.length - 1, k));
+  return { pos, idx };
+}
+
+/**
+ * A cairn inside a square stone box: a dark core heaped round with loose stones, broad at the foot
+ * and rounding over at the top, every stone inside the box.
+ */
+function cairn(heap: HeapBuilder, b: WallBox, base: number, rng: Rng, owner: number): void {
+  heap.count++;
+  const lim = b.halfThickness - 0.005;
+  const y0 = base + 0.3 - 0.05;
+  const yT = b.y + b.top;
+  const H = yT - y0;
+  const R = lim;
+  // Half width of the heap at height fraction v, in the direction a: a squarish round at the foot.
+  const radius = (v: number, a: number) => {
+    const n = 2.8 - 0.8 * v;
+    const sq = 1 / Math.pow(Math.abs(Math.cos(a)) ** n + Math.abs(Math.sin(a)) ** n, 1 / n);
+    return R * sq * Math.pow(Math.max(0, 1 - v ** 2.6), 0.5);
+  };
+  const clampP = (p: number[]) => {
+    p[0] = b.x + Math.max(-lim, Math.min(lim, p[0] - b.x));
+    p[2] = b.z + Math.max(-lim, Math.min(lim, p[2] - b.z));
+    p[1] = Math.max(base, Math.min(yT - 0.002, p[1]));
+  };
+  // Open to the sky: faces turned out and up are lit, those turned into the heap dark.
+  const shadeOf = (x: number, y: number, z: number, nx: number, ny: number, nz: number) => {
+    const ox = x - b.x, oz = z - b.z;
+    const l = Math.hypot(ox, oz) || 1;
+    const out = (nx * ox + nz * oz) / l * 0.75 + ny * 0.5;
+    return 0.35 + 0.65 * smooth01(0.55 + out * 0.6);
+  };
+  // The core: a lathe of the heap's own outline, a little inside it, dark between the stones.
+  const SIDES = 16, RINGS = 8;
+  const core: number[] = [];
+  const cidx: number[] = [];
+  for (let r = 0; r <= RINGS; r++) {
+    const v = r / RINGS;
+    for (let k = 0; k < SIDES; k++) {
+      const a = (k / SIDES) * Math.PI * 2;
+      const rr = radius(Math.min(v, 0.97), a) * 0.82;
+      core.push(b.x + Math.cos(a) * rr, y0 + v * H * 0.97, b.z + Math.sin(a) * rr);
+    }
+  }
+  for (let r = 0; r < RINGS; r++) {
+    for (let k = 0; k < SIDES; k++) {
+      const a = r * SIDES + k, c = r * SIDES + ((k + 1) % SIDES);
+      cidx.push(a, c + SIDES, c, a, a + SIDES, c + SIDES);
+    }
+  }
+  heap.add(core, cidx, () => 0.3, owner, clampP);
+  // Courses of stones round the heap, smaller toward the top, each set at its own angle.
+  const size = Math.max(0.12, Math.min(0.3, R * 0.36));
+  let v = 0.02;
+  let course = 0;
+  while (v < 0.97) {
+    const sz = size * (1 - 0.3 * v) * rng.range(0.9, 1.1);
+    const hgt = sz * rng.range(0.6, 0.8);
+    const yc = y0 + v * H + hgt * 0.5;
+    const vc = (yc - y0) / H;
+    const ring = radius(Math.min(vc, 0.98), 0);
+    const count = Math.max(3, Math.round((Math.PI * 2 * ring) / (sz * 1.05)));
+    const ph = rng.range(0, Math.PI * 2) + course * 0.7;
+    for (let k = 0; k < count; k++) {
+      const a = ph + ((k + rng.range(-0.3, 0.3)) / count) * Math.PI * 2;
+      // Loose stones, not courses: each its own size, and up or down a little off the course.
+      const big = rng.range(0.7, 1.35);
+      const ys = yc + hgt * rng.range(-0.45, 0.45);
+      const rr = radius(Math.min(Math.max(0, (ys - y0) / H), 0.98), a);
+      const st = roughStone(rng, 6 + rng.int(2));
+      const sl = sz * rng.range(0.5, 0.8) * 1.2 * big;
+      const sw = sz * rng.range(0.38, 0.55) * big;
+      const sh = hgt * 0.5 * rng.range(0.85, 1.25) * big;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      // Long side along the course, tipped a little out and down, as stones settle on a heap.
+      const tip = rng.range(-0.15, 0.45);
+      const twist = rng.range(-0.5, 0.5);
+      const ct = Math.cos(twist), stw = Math.sin(twist);
+      // Set in so the stone's face is on the heap's outline: the box clips nothing to a flat.
+      const cx = b.x + ca * (rr - sw * 0.85), cz = b.z + sa * (rr - sw * 0.85);
+      for (let i = 0; i < st.pos.length; i += 3) {
+        // Local: x along the course, y up, z out from the heap.
+        let lx = st.pos[i] * sl, ly = st.pos[i + 1] * sh, lz = st.pos[i + 2] * sw;
+        [lx, lz] = [lx * ct - lz * stw, lx * stw + lz * ct];
+        [ly, lz] = [ly * Math.cos(tip) - lz * Math.sin(tip), ly * Math.sin(tip) + lz * Math.cos(tip)];
+        st.pos[i] = cx + sa * lx + ca * lz;
+        st.pos[i + 1] = ys + ly;
+        st.pos[i + 2] = cz - ca * lx + sa * lz;
+      }
+      heap.add(st.pos, st.idx, shadeOf, owner, clampP);
+    }
+    v = vc + (hgt * 0.5) / H + 0.004;
+    course++;
+  }
+  // A few stones on the crown.
+  for (let k = 0; k < 3; k++) {
+    const st = roughStone(rng, 6);
+    const sz = size * 0.7;
+    const a = rng.range(0, Math.PI * 2), r = rng.range(0, R * 0.15);
+    for (let i = 0; i < st.pos.length; i += 3) {
+      st.pos[i] = b.x + Math.cos(a) * r + st.pos[i] * sz * 0.6;
+      st.pos[i + 1] = yT - sz * 0.32 + st.pos[i + 1] * sz * 0.3;
+      st.pos[i + 2] = b.z + Math.sin(a) * r + st.pos[i + 2] * sz * 0.5;
+    }
+    heap.add(st.pos, st.idx, shadeOf, owner, clampP);
+  }
 }
 
 /* ───────────────────────────── Standing stones ───────────────────────────── */

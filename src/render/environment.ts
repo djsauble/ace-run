@@ -70,6 +70,12 @@ export interface SkyDef {
   minSunFraction: number;
   /** Multiplies the PCF radius: hazy suns cast softer shadows. */
   shadowSoftness: number;
+  /**
+   * Scales the sky's own light (the sun excluded) against the sun. A clear photographed sky beside
+   * a sun it was exposed for is darker than the eye sees it: shade goes black and the sky navy.
+   * Default 1.
+   */
+  skyGain?: number;
   /** The Sky shader stands in when the HDRI is missing. */
   fallback: { elevationDeg: number; turbidity: number; rayleigh: number; mie: number; mieG: number; clouds: number; sunRatio: number };
 }
@@ -77,7 +83,7 @@ export interface SkyDef {
 export const SKIES: Readonly<Record<SkyId, SkyDef>> = {
   clear: {
     id: 'clear', source: 'qwantani_noon_puresky', hdr: 'sky/clear_1k.hdr', jpg: 'sky/clear_4k.jpg',
-    minSunFraction: 0, shadowSoftness: 1,
+    minSunFraction: 0, shadowSoftness: 1, skyGain: 2.8,
     fallback: { elevationDeg: 55, turbidity: 2.5, rayleigh: 1.2, mie: 0.004, mieG: 0.8, clouds: 0, sunRatio: 5 },
   },
   partlyCloudy: {
@@ -102,7 +108,7 @@ export const SKIES: Readonly<Record<SkyId, SkyDef>> = {
   },
   morning: {
     id: 'morning', source: 'syferfontein_18d_clear_puresky', hdr: 'sky/morning_1k.hdr', jpg: 'sky/morning_4k.jpg',
-    minSunFraction: 0, shadowSoftness: 1,
+    minSunFraction: 0, shadowSoftness: 1, skyGain: 2.8,
     fallback: { elevationDeg: 18, turbidity: 4, rayleigh: 1.8, mie: 0.005, mieG: 0.8, clouds: 0.05, sunRatio: 4 },
   },
 };
@@ -121,15 +127,35 @@ export interface EnvPreset {
   ground: [number, number, number];
   /** Camera white balance as RGB gains, like a daylight preset that leaves golden light golden. Normalized to unit luminance. */
   whiteBalance?: [number, number, number];
+  /** Gains on the sun's color, luminance kept: a low sun through more air is redder than the photo's. */
+  sunTint?: [number, number, number];
+  /**
+   * A glow low in the sky toward the sun, as a share of the horizon's own radiance per channel,
+   * fading upward over about 9 degrees: the amber band of a low sun.
+   */
+  glow?: [number, number, number];
 }
 
 const WB_GOLDEN: [number, number, number] = [1.12, 1.0, 0.84];
+/** Golden hour with the sun low ahead of play: warmer still, as the eye remembers it. */
+const WB_GOLDEN_LOW: [number, number, number] = [1.2, 1.0, 0.74];
+const GOLDEN_LOW: Pick<EnvPreset, 'sunTint' | 'glow'> = { sunTint: [1, 0.86, 0.66], glow: [1.6, 0.62, 0.1] };
 const WB_MORNING: [number, number, number] = [1.04, 1.0, 0.94];
 const WB_OVERCAST: [number, number, number] = [1.03, 1.0, 0.95];
 
 const FOREST_GROUND: [number, number, number] = [0.05, 0.065, 0.035];
 const LINKS_GROUND: [number, number, number] = [0.11, 0.13, 0.07];
 const DESERT_GROUND: [number, number, number] = [0.3, 0.17, 0.1];
+/** Mown lawns, paths, and the town around them. */
+const URBAN_GROUND: [number, number, number] = [0.09, 0.1, 0.06];
+/** Heather and peat, grey-green turf. */
+const HIGHLANDS_GROUND: [number, number, number] = [0.075, 0.068, 0.045];
+const WB_URBAN: [number, number, number] = [1.04, 1.0, 0.95];
+const WB_URBAN_MORNING: [number, number, number] = [1.07, 1.0, 0.91];
+const WB_URBAN_OVERCAST: [number, number, number] = [1.05, 1.0, 0.94];
+const WB_COLD: [number, number, number] = [0.96, 1.0, 1.06];
+const WB_HIGHLANDS: [number, number, number] = [0.99, 1.0, 1.02];
+const WB_HIGHLANDS_OVERCAST: [number, number, number] = [0.97, 1.0, 1.05];
 
 /** Holes open toward -Z, so a sun near ±90° lights the tee shot from the side. */
 export const ENVIRONMENTS: Readonly<Record<ThemeId, Record<TimeOfDayId, EnvPreset>>> = {
@@ -142,7 +168,7 @@ export const ENVIRONMENTS: Readonly<Record<ThemeId, Record<TimeOfDayId, EnvPrese
   links: {
     morning: { sky: 'morning', sunHeadingDeg: -70, haze: 0.0005, hazeHeight: 60, ev: 0.5, ground: LINKS_GROUND, whiteBalance: WB_MORNING },
     midday: { sky: 'partlyCloudy', sunHeadingDeg: 160, haze: 0.0004, hazeHeight: 100, ev: 0, ground: LINKS_GROUND },
-    golden: { sky: 'golden', sunHeadingDeg: 95, haze: 0.0005, hazeHeight: 70, ev: 0, ground: LINKS_GROUND, whiteBalance: WB_GOLDEN },
+    golden: { sky: 'golden', sunHeadingDeg: 50, haze: 0.0005, hazeHeight: 70, ev: 0, ground: LINKS_GROUND, whiteBalance: WB_GOLDEN_LOW, ...GOLDEN_LOW },
     overcast: { sky: 'overcast', sunHeadingDeg: -130, haze: 0.0008, hazeHeight: 100, ev: 0, ground: LINKS_GROUND, whiteBalance: WB_OVERCAST },
   },
   desert: {
@@ -151,10 +177,20 @@ export const ENVIRONMENTS: Readonly<Record<ThemeId, Record<TimeOfDayId, EnvPrese
     golden: { sky: 'golden', sunHeadingDeg: -95, haze: 0.0004, hazeHeight: 100, ev: 0, ground: DESERT_GROUND, whiteBalance: WB_GOLDEN },
     overcast: { sky: 'overcast', sunHeadingDeg: 110, haze: 0.0006, hazeHeight: 150, ev: 0, ground: DESERT_GROUND, whiteBalance: WB_OVERCAST },
   },
-  // Placeholder: borrowed from links until the urban look is built.
-  get urban(): Record<TimeOfDayId, EnvPreset> { return ENVIRONMENTS.links; },
-  // Placeholder: borrowed from links until the highlands look is built.
-  get highlands(): Record<TimeOfDayId, EnvPreset> { return ENVIRONMENTS.links; },
+  // A city park: a little hazy and warm at every hour, the town's smoke in the air.
+  urban: {
+    morning: { sky: 'morning', sunHeadingDeg: 80, haze: 0.0011, hazeHeight: 70, ev: 0.35, ground: URBAN_GROUND, whiteBalance: WB_URBAN_MORNING },
+    midday: { sky: 'partlyCloudy', sunHeadingDeg: -140, haze: 0.0008, hazeHeight: 110, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_URBAN },
+    golden: { sky: 'golden', sunHeadingDeg: -50, haze: 0.0009, hazeHeight: 80, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_GOLDEN_LOW, ...GOLDEN_LOW },
+    overcast: { sky: 'overcast', sunHeadingDeg: 135, haze: 0.0012, hazeHeight: 110, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_URBAN_OVERCAST },
+  },
+  // Open moor: clear and cold in the morning, heavy and low under cloud, haze held in the glens.
+  highlands: {
+    morning: { sky: 'morning', sunHeadingDeg: -75, haze: 0.00028, hazeHeight: 35, ev: 0.3, ground: HIGHLANDS_GROUND, whiteBalance: WB_COLD },
+    midday: { sky: 'partlyCloudy', sunHeadingDeg: 165, haze: 0.0003, hazeHeight: 90, ev: 0, ground: HIGHLANDS_GROUND, whiteBalance: WB_HIGHLANDS },
+    golden: { sky: 'golden', sunHeadingDeg: 55, haze: 0.00035, hazeHeight: 60, ev: 0, ground: HIGHLANDS_GROUND, whiteBalance: WB_GOLDEN_LOW, ...GOLDEN_LOW },
+    overcast: { sky: 'overcast', sunHeadingDeg: -120, haze: 0.0013, hazeHeight: 45, ev: -0.15, ground: HIGHLANDS_GROUND, whiteBalance: WB_HIGHLANDS_OVERCAST },
+  },
 };
 
 /** A gray card under the scene's horizontal irradiance maps to scene-linear 0.18 times this. */
@@ -228,7 +264,9 @@ const FOG_FRAGMENT = /* glsl */ `
 			float aceFlat = length( aceRay.xz );
 			aceDepth += 4.0 * smoothstep( aceFogHeight.z, aceFogHeight.w, aceFlat );
 			fogFactor = 1.0 - exp( - aceDepth );
-			vec2 aceHz = aceRay.xz / max( aceFlat, 1e-3 );
+			// The glow lies along the horizon toward the sun: a ray looking down at the ground has none,
+			// or from overhead it fans out from the point under the camera as a wedge.
+			vec2 aceHz = aceRay.xz / max( aceDist, 1e-3 );
 			aceFogTint += aceFogInscatter * pow( max( dot( aceHz, aceFogSun.xz ), 0.0 ), aceFogSun.w );
 		} else {
 			fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
@@ -617,6 +655,10 @@ function analyzeSky(work: Float32Array, w: number, h: number, def: SkyDef, known
   }
 
   if (sharp && !knownSun) removeLensStar(work, w, h, sunDir, 0.5 * rSun, 20 * DEG);
+
+  // The sky's light against the sun's, before anything is measured from it.
+  const gain = def.skyGain ?? 1;
+  if (gain !== 1) for (let i = 0; i < upper * w * 4; i++) if ((i & 3) !== 3) work[i] *= gain;
 
   const sky = [0, 0, 0];
   for (let r = 0; r < upper; r++) {
@@ -1229,6 +1271,24 @@ export class EnvironmentController {
     const groundRad = [(g[0] * irr[0]) / Math.PI, (g[1] * irr[1]) / Math.PI, (g[2] * irr[2]) / Math.PI];
     const hzSun = new Vector3(sunDir.x, 0, sunDir.z).normalize();
 
+    // The preset's own warmth: the sun's color, and a glow along the horizon toward it.
+    let anOut = an;
+    const glow = preset.glow;
+    if (glow || preset.sunTint) {
+      anOut = { ...an, sunIrradiance: an.sunIrradiance.clone(), horizonGlow: an.horizonGlow.clone() };
+      const t = preset.sunTint;
+      if (t) {
+        const s = anOut.sunIrradiance;
+        const l0 = lum(s.r, s.g, s.b);
+        s.setRGB(s.r * t[0], s.g * t[1], s.b * t[2]);
+        s.multiplyScalar(l0 / Math.max(lum(s.r, s.g, s.b), 1e-9));
+      }
+    }
+    const hl = lum(an.horizon.r, an.horizon.g, an.horizon.b);
+    const add = glow ? [glow[0] * hl, glow[1] * hl, glow[2] * hl] : null;
+    if (add) anOut.horizonGlow.setRGB(an.horizonGlow.r + add[0], an.horizonGlow.g + add[1], an.horizonGlow.b + add[2]);
+    const glowW = 9 * DEG;
+
     const out = new Float32Array(w * h * 4);
     for (let r = 0; r < h; r++) {
       const el = Math.PI / 2 - ((r + 0.5) * Math.PI) / h;
@@ -1239,19 +1299,28 @@ export class EnvironmentController {
           out[o] = work[src];
           out[o + 1] = work[src + 1];
           out[o + 2] = work[src + 2];
+          if (add) {
+            pixelDir(c, r, w, h, _tmp);
+            const hz = Math.hypot(_tmp.x, _tmp.z) || 1;
+            const k = Math.pow(Math.max(0, (_tmp.x * hzSun.x + _tmp.z * hzSun.z) / hz), an.horizonExponent) * Math.exp(-el / glowW);
+            out[o] += add[0] * k;
+            out[o + 1] += add[1] * k;
+            out[o + 2] += add[2] * k;
+          }
         } else {
           pixelDir(c, r, w, h, _tmp);
           const hl = Math.hypot(_tmp.x, _tmp.z) || 1;
           const k = Math.pow(Math.max(0, (_tmp.x * hzSun.x + _tmp.z * hzSun.z) / hl), an.horizonExponent);
           const t = smooth(0, -10 * DEG, el);
-          out[o] = an.horizon.r + an.horizonGlow.r * k + (groundRad[0] - an.horizon.r - an.horizonGlow.r * k) * t;
-          out[o + 1] = an.horizon.g + an.horizonGlow.g * k + (groundRad[1] - an.horizon.g - an.horizonGlow.g * k) * t;
-          out[o + 2] = an.horizon.b + an.horizonGlow.b * k + (groundRad[2] - an.horizon.b - an.horizonGlow.b * k) * t;
+          const g = anOut.horizonGlow;
+          out[o] = an.horizon.r + g.r * k + (groundRad[0] - an.horizon.r - g.r * k) * t;
+          out[o + 1] = an.horizon.g + g.g * k + (groundRad[1] - an.horizon.g - g.g * k) * t;
+          out[o + 2] = an.horizon.b + g.b * k + (groundRad[2] - an.horizon.b - g.b * k) * t;
         }
         out[o + 3] = 1;
       }
     }
-    return { data: out, w, h, analysis: an, sunDir, shift, detail, source };
+    return { data: out, w, h, analysis: anOut, sunDir, shift, detail, source };
   }
 
   private apply(b: Built, theme: ThemeId, time: TimeOfDayId, preset: EnvPreset, def: SkyDef): void {

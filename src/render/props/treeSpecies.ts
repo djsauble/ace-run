@@ -33,7 +33,7 @@ export interface SpeciesLook {
    * `gain` brightens a dark bark photo past what a tint can. `paint` draws the bark's color in the
    * shader over the set's relief: 'birch' is white with dark lenticels and a black, furrowed base.
    */
-  bark: { set: BarkSet; tint: string; tileM: number; flare: number; flareHeightM: number; gain?: number; paint?: 'birch' };
+  bark: { set: BarkSet; tint: string; tileM: number; flare: number; flareHeightM: number; gain?: number; paint?: 'birch'; moss?: number };
   leaf: LeafLook | null;
   /** Card shape and size, and how round the crown shades. */
   card: { aspect: number; scale: number; round: number };
@@ -76,7 +76,7 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     },
     variants: 3,
     crown: { shape: 'cone', strength: 0.7 },
-    bark: { set: 'pine', tint: '#e0c8b8', tileM: 1.4, flare: 0.25, flareHeightM: 0.7, gain: 1.3 },
+    bark: { set: 'pine', tint: '#e0c8b8', tileM: 1.4, flare: 0.25, flareHeightM: 0.7, gain: 1.3, moss: 0.7 },
     leaf: { source: 'ez:pine', color: '#2c4428', recolor: 0.55, gain: 0.95, translucency: 0.25 },
     card: { aspect: 0.8, scale: 1, round: 0.6 },
     colorJitter: 0.12,
@@ -92,7 +92,7 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     },
     variants: 3,
     crown: { shape: 'cone', strength: 0.85 },
-    bark: { set: 'cedar', tint: '#f0c8b0', tileM: 1.2, flare: 0.7, flareHeightM: 1.1, gain: 2.2 },
+    bark: { set: 'cedar', tint: '#f0c8b0', tileM: 1.2, flare: 0.7, flareHeightM: 1.1, gain: 2.2, moss: 0.6 },
     leaf: { source: 'paint:cedar', color: '#3f5a26', recolor: 0.35, gain: 1.0, translucency: 0.3 },
     card: { aspect: 0.85, scale: 1, round: 0.55 },
     colorJitter: 0.1,
@@ -109,7 +109,7 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     },
     variants: 3,
     crown: { shape: 'ellipsoid', strength: 0.5 },
-    bark: { set: 'brown', tint: '#d8d8c8', tileM: 1.3, flare: 0.2, flareHeightM: 0.6 },
+    bark: { set: 'brown', tint: '#d8d8c8', tileM: 1.3, flare: 0.2, flareHeightM: 0.6, moss: 0.5 },
     leaf: { source: 'ez:oak', color: '#4f7a2a', recolor: 0.6, gain: 1.05, translucency: 0.45 },
     card: { aspect: 1, scale: 1, round: 0.6 },
     colorJitter: 0.15,
@@ -126,7 +126,7 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     },
     variants: 3,
     crown: { shape: 'ellipsoid', strength: 0.5 },
-    bark: { set: 'smooth', tint: '#b4bcc2', tileM: 1.0, flare: 0.12, flareHeightM: 0.5 },
+    bark: { set: 'smooth', tint: '#b4bcc2', tileM: 1.0, flare: 0.12, flareHeightM: 0.5, moss: 0.7 },
     leaf: { source: 'ez:aspen', color: '#4a7330', recolor: 0.9, gain: 1.0, translucency: 0.45 },
     card: { aspect: 1, scale: 1, round: 0.6 },
     colorJitter: 0.12,

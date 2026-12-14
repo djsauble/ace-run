@@ -1,10 +1,11 @@
 /**
  * Walls on a test ground: every kind, each sort of opening, a pier, a ring of standing stones, a
- * brick ruin, a dry-stone dyke over a slope, railings with a gate, and lamp posts.
+ * brick ruin, a dry-stone dyke over a slope, railings with a gate, lamp posts, a works chimney,
+ * and a cairn.
  *
  *   /?scene=render-props-walls&kind=brick&dist=15&time=golden&quality=high
  *
- * Params: kind=brick|ruin|end|pier|stone|ring|railing|post|all, dist=<m> (camera distance),
+ * Params: kind=brick|ruin|end|pier|stone|ring|railing|post|chimney|cairn|all, dist=<m> (camera distance),
  * side=<deg> (turn the view about the subject), wire=1 (collider boxes over the walls),
  * cost=1 (a hole of about 400 boxes; measures the draws the walls add, and with frames=<n> their
  * GPU time, on and off frame by frame in a scrambled order),
@@ -41,6 +42,9 @@ const SCENE: WallDef[] = [
   }),
   // Railings along a street, with a gate.
   { kind: 'railing', path: [{ x: 16, z: 4 }, { x: 16, z: -26 }], height: 1.1, openings: [{ from: 12, to: 15 }] },
+  // A works chimney (a tall square brick pillar) and a cairn (a stone pillar not much taller than wide).
+  { kind: 'brick', path: [{ x: -30, z: -24 }], height: 16, thickness: 2.6 },
+  { kind: 'stone', path: [{ x: -2, z: -46 }], height: 2.2, thickness: 1.4 },
   // Lamp posts beside the path.
   { kind: 'post', path: [{ x: 12.5, z: -4 }], height: 4.4 },
   { kind: 'post', path: [{ x: 12.5, z: -16 }], height: 4.4 },
@@ -70,6 +74,8 @@ const SUBJECT: Record<string, { at: [number, number, number]; from: number }> = 
   ring: { at: [-28, 1, -48], from: 160 },
   railing: { at: [16, 0.7, -14], from: 105 },
   post: { at: [12.5, 3.2, -16], from: 250 },
+  chimney: { at: [-30, 7, -24], from: 150 },
+  cairn: { at: [-2, 1.1, -46], from: 170 },
   all: { at: [0, 1, -24], from: 170 },
 };
 

@@ -20,6 +20,7 @@ import { buildHoleView } from '../../render/holeView';
 import { QUALITY_ORDER } from '../../render/quality';
 import { createAceRenderer } from '../../render/renderer';
 import { createTerrainView } from '../../render/terrain';
+import { farLandmarks } from '../../render/terrain/backdrop';
 
 declare global {
   interface Window {
@@ -77,7 +78,8 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   requestAnimationFrame(loop);
   await new Promise<void>((r) => { const w = () => (frame >= 8 ? r() : requestAnimationFrame(w)); w(); });
 
-  const out: Record<string, unknown> = { gr, world, camera: cam };
+  // The far scenery's landmarks, so a probe can aim at the chimney, the spire, or a loch.
+  const out: Record<string, unknown> = { gr, world, camera: cam, landmarks: farLandmarks(world) };
   const benchN = Number(params.get('bench') ?? 0);
   if (benchN > 0) {
     const backdrop: Object3D[] = [];

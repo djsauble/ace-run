@@ -41,6 +41,14 @@ export interface MarshField {
 export const MARSH_INSET = 7;
 /** Standing water keeps at least this far inside the painted line (m), clear of its stakes. */
 export const POOL_INSET = 3;
+/**
+ * The pool field's level for bare, wet mud with no water on it: the pans' margins and drifts
+ * between the stands. Under the shader's waterline (0.5) by more than its noise, so mud never
+ * floods; over the tussocks' limit (TUFT_POOL), so none stand in it.
+ */
+export const MUD_LEVEL = 0.27;
+/** Tussocks stand only where the pool field is under this: off the water and the bare mud. */
+export const TUFT_POOL = 0.2;
 
 /** The marsh over the hole's grid, or null when the hole has none. */
 export function marshField(world: HoleWorld): MarshField | null {
@@ -103,7 +111,13 @@ export function marshField(world: HoleWorld): MarshField | null {
       const slope = gridSlope(g.heights, cols, rows, c, r, cell);
       // Water lies level: on a visible grade it would read as a tilted sheet.
       const level = smooth(0.13, 0.05, slope);
-      pool[i] = Math.max(hollow, pan) * level * smooth(0.5, 0.85, w) * smooth(POOL_INSET, POOL_INSET + 1.5, dist[i]);
+      const clear = smooth(0.5, 0.85, w) * smooth(POOL_INSET, POOL_INSET + 1.5, dist[i]);
+      const water = Math.max(hollow, pan) * level * clear;
+      // Bare mud: a margin round each pan (the same noise at a looser threshold), and drifts of
+      // open, wet ground between the stands. It is what makes a saltmarsh dark from afar.
+      const margin = smooth(0.4, 0.5, 0.7 * n3(x / 13, z / 13) + 0.3 * n2(x / 4.1, z / 4.1)) * smooth(0.2, 0.11, slope);
+      const drift = smooth(0.64, 0.7, 0.6 * n4(x / 9.3 + 3.1, z / 9.3 + 7.7) + 0.4 * n1(x / 3.7 + 11.3, z / 3.7 + 2.9));
+      pool[i] = Math.max(water, MUD_LEVEL * Math.max(margin, drift) * clear);
     }
   }
   return { cols, rows, weight, pool, grain };
@@ -173,15 +187,17 @@ export function placeMarshTufts(world: HoleWorld, field: MarshField, look: ReedL
       const keep = rng.next();
       const hr = rng.next();
       const w = sampleField(world, field.weight, px, pz);
-      // Thinner toward the ragged edge, and in stands with open lanes between.
-      const stand = smooth(0.32, 0.55, stands(px / 6.5, pz / 6.5));
+      // Thinner toward the ragged edge, and in stands with open lanes between: two scales, so the
+      // stands are ragged clumps of every size rather than a scatter of even dots.
+      const stand = smooth(0.42, 0.58, 0.7 * stands(px / 7.5, pz / 7.5) + 0.3 * stands(px / 2.3 + 19.1, pz / 2.3 + 7.3));
       if (keep > smooth(0.45, 0.85, w) * (1 - look.gaps + look.gaps * stand)) continue;
-      if (sampleField(world, field.pool, px, pz) > 0.3) continue;
+      if (sampleField(world, field.pool, px, pz) > TUFT_POOL) continue;
       if (world.obAt(px, pz) !== 2 || world.waterLevelAt(px, pz) > -Infinity) continue;
       if (short.has(world.surfaceAt(px, pz))) continue;
       if (tees.some((t) => Math.hypot(px - t.x, pz - t.z) < TEE_CLEAR)) continue;
       const ground = meshHeightAt(world, px, pz);
-      const H = (h0 + (h1 - h0) * hr) * (0.7 + 0.3 * stand);
+      // Tall and rank in the stands, short where they thin out toward the edge.
+      const H = (h0 + (h1 - h0) * hr) * (0.62 + 0.38 * stand * smooth(0.5, 0.9, w));
       out.push(px, ground, pz, H, yaw, rnd, 0, 0);
     }
   }

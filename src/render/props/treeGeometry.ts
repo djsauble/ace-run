@@ -152,8 +152,9 @@ function buildWood(sk: Skeleton, spec: LodSpec, look: BuildLook, flareR: (y: num
     if (rings[rings.length - 1] !== br.n - 1) rings.push(br.n - 1);
     const isTrunk = br.level === 0;
     if (!isTrunk && spec.straightTol > 0) rings = straighten(br, rings, spec.straightTol);
-    // Bury the trunk base so slopes never show daylight under it.
-    const bury = isTrunk ? 0.7 / mpu : 0;
+    // Bury the trunk base so slopes never show daylight under it, nor the tube's end on the
+    // downhill side of a thick trunk on a steep bank.
+    const bury = isTrunk ? 1.6 / mpu : 0;
     const uRep = Math.max(1, Math.round((2 * Math.PI * br.r[0] * mpu) / look.barkTileM));
     let along = 0;
     let prevX = 0;

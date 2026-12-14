@@ -206,6 +206,63 @@ describe('walls on the map', () => {
   });
 });
 
+describe('the bounds on the map', () => {
+  const VEIL = 'rgba(52, 50, 49, 0.55)';
+  const near = (segs: [number, number, number, number][], x: number, y: number, tol: number) => segs.some(([ax, ay, bx, by]) => {
+    const ex = bx - ax, ey = by - ay;
+    const l2 = ex * ex + ey * ey;
+    const u = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / l2)) : 0;
+    return Math.hypot(x - (ax + ex * u), y - (ay + ey * u)) <= tol;
+  });
+  it('fences dry ground but leaves the edge out where water runs on past it', () => {
+    const b = makeTestWorld().bounds;
+    const zm = (b.minZ + b.maxZ) / 2;
+    // A pond across the left edge, as the sea or a creek runs on past the bounds.
+    const wet = makeTestWorld({ pond: { minX: b.minX - 20, maxX: b.minX + 20, minZ: zm - 15, maxZ: zm + 15, level: -0.2 } });
+    const size = 600;
+    const f = holeMapFrame(wet, { width: size, height: size, fit: 'bounds' }, size, size);
+    const pen = penContext(size, size);
+    drawHoleMap(pen.ctx, wet, { width: size, height: size, fit: 'bounds' });
+    const veil = pen.strokes.filter((k) => k.style === VEIL).flatMap((k) => k.segs);
+    const at = (x: number, z: number) => f.toScreen(x, z);
+    expect(near(veil, at(b.minX, zm).x, at(b.minX, zm).y, 1)).toBe(false);
+    expect(near(veil, at(b.minX, zm + 30).x, at(b.minX, zm + 30).y, 1)).toBe(true);
+    expect(near(veil, at(b.maxX, zm).x, at(b.maxX, zm).y, 1)).toBe(true);
+    expect(near(veil, at((b.minX + b.maxX) / 2, b.minZ).x, at((b.minX + b.maxX) / 2, b.minZ).y, 1)).toBe(true);
+    // Dry all round: the whole rectangle (the pen double skips closePath, so test the edges it draws).
+    const dry = makeTestWorld();
+    const pd = penContext(size, size);
+    drawHoleMap(pd.ctx, dry, { width: size, height: size, fit: 'bounds' });
+    const fd = holeMapFrame(dry, { width: size, height: size, fit: 'bounds' }, size, size);
+    const dv = pd.strokes.filter((k) => k.style === VEIL).flatMap((k) => k.segs);
+    expect(near(dv, fd.toScreen(b.maxX, zm).x, fd.toScreen(b.maxX, zm).y, 1)).toBe(true);
+    expect(near(dv, fd.toScreen(b.maxX, b.minZ + 1).x, fd.toScreen(b.maxX, b.minZ + 1).y, 1)).toBe(true);
+  });
+  it('carries the ground on past the bounds instead of a flat fill', () => {
+    const world = buildHoleWorld(STRESS_COURSE, 1);
+    const size = 400;
+    const { ctx, image } = fakeContext(size, size);
+    // North up and framed to the whole world plus margin, so there is ground past the bounds.
+    drawHoleMap(ctx, world, { width: size, height: size, teeUp: false, fit: 'bounds', padding: 60 });
+    const f = holeMapFrame(world, { width: size, height: size, teeUp: false, fit: 'bounds', padding: 60 }, size, size);
+    const data = image()!.data;
+    const b = world.bounds;
+    const lum = (x: number, z: number) => {
+      const p = f.toScreen(x, z);
+      const o = (Math.round(p.y) * size + Math.round(p.x)) * 4;
+      return data[o] + data[o + 1] + data[o + 2];
+    };
+    // Outside the left edge, down its length: not one flat value.
+    const vals = new Set<number>();
+    for (let z = b.minZ + 10; z < b.maxZ - 10; z += 7) {
+      const x = b.minX - 25;
+      if (world.waterLevelAt(x, z) > -Infinity) continue;
+      vals.add(lum(x, z));
+    }
+    expect(vals.size).toBeGreaterThan(3);
+  });
+});
+
 describe('species', () => {
   it('has all thirteen with real-world sizes', () => {
     const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'snag', 'shrub', 'sage'];

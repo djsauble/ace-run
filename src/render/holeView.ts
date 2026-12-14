@@ -6,6 +6,8 @@
 import { Group, Object3D, type PerspectiveCamera } from 'three';
 import type { BasketView, GameRenderer, HoleView, HoleWorld, Vec3, WindState } from '../core/types';
 import type { PropsView } from './props';
+import { job } from './jobs';
+import { pace } from './pace';
 import { createTerrainView } from './terrain';
 import { createHoleWildlife, type WildlifeView } from './wildlife';
 
@@ -47,7 +49,8 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
   object.name = `ace-hole-${world.courseId}-${world.number}`;
   object.add(terrain.object);
   if (props) object.add(props.object);
-  const wildlife = loadWildlife(gr, world);
+  await pace();
+  const wildlife = job('build: wildlife', () => loadWildlife(gr, world));
   if (wildlife) object.add(wildlife.object);
   const basket = props?.basket ?? nullBasket();
   let disposed = false;

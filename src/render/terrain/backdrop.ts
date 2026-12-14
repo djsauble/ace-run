@@ -14,15 +14,19 @@
  * Rock layers (mesas, headland cliffs) are shaded as landforms: talus under cliffs under a
  * caprock, benches of softer beds between cliffs, sandstone beds that tilt with the caprock,
  * fluted walls, and facets and side walls lit or shadowed by where the sun is.
+ *
+ * The town and the moor are one mesh each, also at infinity: a city's faces (walls with windows,
+ * slate roofs, a spire, a works chimney) and tree lines over the park, or ranges of bare mountains
+ * with a loch in a glen. Pieces are drawn far first, so nearer ones cover them.
  */
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, NoBlending, ShaderMaterial, UniformsLib, Vector2, Vector3, Vector4, type IUniform } from 'three';
 import { createNoise2D } from '../../core/noise';
 import { createRng, hashSeed } from '../../core/rng';
-import type { HoleWorld, ThemeId, Vec2 } from '../../core/types';
+import type { HoleWorld, ThemeId, TimeOfDayId, Vec2 } from '../../core/types';
 import type { AceRenderer } from '../renderer';
 import {
-  DEG, carryOn, coastTurns, fbm, formChanged, headlandAt, islandAt, makeMesas, mesaColumn, pointInPoly, ringNoise,
-  type Column, type Headland, type Island,
+  DEG, carryOn, coastTurns, fbm, formChanged, headlandAt, islandAt, makeMesas, makeMoor, makeTown, mesaColumn, pointInPoly, ringNoise,
+  type Column, type FarItem, type Headland, type Island,
 } from './backdropForms';
 import { THEME_GROUND } from './layers';
 // The sea's distance curtain, as the water draws it: landforms in the sea take the same haze.
@@ -79,6 +83,8 @@ export interface BackdropSea {
 }
 
 function layersFor(theme: ThemeId, world: HoleWorld, sea: BackdropSea | null): LayerDef[] {
+  // The town and the moor draw their far world as one mesh of their own (farScenery).
+  if (theme === 'urban' || theme === 'highlands') return [];
   const seed = hashSeed(world.courseId, world.number, 'backdrop');
   const n1 = ringNoise(hashSeed(seed, 1));
   const n2 = ringNoise(hashSeed(seed, 2));
@@ -92,14 +98,23 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: BackdropSea | null): L
         kind: 'ring', segments: 6144, haze: 0.46, tint: [0.035, 0.055, 0.035],
         profile: (a) => {
           const ridge = 1.0 + 0.9 * fbm(n3, a, 4.5, 3);
-          // Conifer crowns along the near ridge: spires of uneven height in uneven stands.
-          const x = a * 140;
+          // Conifer crowns along the near ridge, in uneven stands: unevenly spaced, each its own
+          // width, height, and taper, neighbors overlapping, so no row of like triangles shows.
+          const x = a * 140 + 0.9 * fbm(n4, a, 33, 2);
           const cell = Math.floor(x);
-          const f = x - cell;
-          const rnd = 0.5 + 0.5 * n4(cell * 0.71, 2.1);
           const stand = Math.max(0, 0.35 + fbm(n4, a, 14, 2));
-          const spire = Math.max(0, 1 - Math.abs(f - 0.5) * 2.4);
-          return { el: ridge + spire * (0.15 + 0.7 * rnd) * Math.min(1, stand * 1.6) };
+          let crown = 0;
+          for (let k = cell - 1; k <= cell + 1; k++) {
+            const r1 = 0.5 + 0.5 * n4(k * 0.71, 2.1);
+            const r2 = 0.5 + 0.5 * n4(k * 0.53, 7.3);
+            const r3 = 0.5 + 0.5 * n4(k * 0.37, 11.9);
+            const t = Math.abs(x - (k + 0.5 + (r2 - 0.5) * 0.6)) / (0.3 + 0.5 * r3);
+            if (t >= 1) continue;
+            // A narrow top over fuller lower boughs; some crowns blunt, some spired.
+            const shape = Math.pow(1 - t, 0.8 + 0.9 * r2);
+            crown = Math.max(crown, shape * (0.12 + 0.8 * r1 * r1));
+          }
+          return { el: ridge + crown * Math.min(1, stand * 1.6) };
         },
       },
     ];
@@ -256,6 +271,10 @@ attribute vec4 aForm3; // the same two for a lower form standing in front
 attribute vec4 aForm4; // the front form's bench band and degrees; w: the wall's facing below a bench, or a coast form's mist
 attribute float aFrontLo; // the front form's own facing below its bench
 uniform float uDepth;
+#ifdef STAND
+uniform vec4 uCover;   // where the ground skirt ends (min x, min z, max x, max z)
+uniform vec2 uStand;   // the ground's base height, the eye height the layers were drawn for (m)
+#endif
 varying vec3 vDir;
 varying float vTop;
 varying vec4 vForm;
@@ -282,9 +301,21 @@ void main() {
 	vec3 d = vec3( sin( aDir.x ) * c, sin( aDir.y ), - cos( aDir.x ) * c );
 	vDir = d;
 	vY = 0.0;
+#ifdef STAND
+	// Standing on the ground where its skirt ends, at the height that keeps the drawn angles from a
+	// standing eye: a camera higher up looks down on their feet instead of on a plain under them.
+	vec2 h = vec2( sin( aDir.x ), - cos( aDir.x ) );
+	vec2 hs = vec2( abs( h.x ) < 1e-4 ? 1e-4 : h.x, abs( h.y ) < 1e-4 ? 1e-4 : h.y );
+	vec2 t = max( ( uCover.xy - cameraPosition.xz ) / hs, ( uCover.zw - cameraPosition.xz ) / hs );
+	float R = max( min( t.x, t.y ), 100.0 );
+	float Rp = min( R, 3900.0 );
+	float y = uStand.x + uStand.y + tan( aDir.y ) * R;
+	vec4 p = projectionMatrix * viewMatrix * vec4( cameraPosition.x + h.x * Rp, cameraPosition.y + ( y - cameraPosition.y ) * ( Rp / R ), cameraPosition.z + h.y * Rp, 1.0 );
+#else
 	vec4 p = projectionMatrix * viewMatrix * vec4( cameraPosition + d * 1000.0, 1.0 );
 	// At infinity, just in front of the sky dome's depth; nearer layers a few depth steps nearer.
 	p.z = p.w * uDepth;
+#endif
 	gl_Position = p;
 #endif
 }
@@ -491,6 +522,449 @@ void main() {
 }
 `;
 
+/* ───────────────────── The town and the moor ───────────────────── */
+
+const FAR_VERTEX = /* glsl */ `
+attribute vec2 aDir;  // azimuth (heading), elevation (radians)
+attribute vec2 aUV;   // pieces: meters along the face and up it; strips: degrees along, the column's top (degrees)
+attribute vec4 aFace; // pieces: normal heading, normal tilt; strips: facing, loch; then distance (m), kind
+attribute vec4 aAlb;  // albedo, seed
+attribute vec4 aWin;  // pieces: storey, bay, window shares (or soot start); hills: the ridge in front, the layer's peak
+attribute vec2 aRows; // pieces: window rows run between these heights (m)
+uniform vec4 uCover;  // the hole's bounds grown by a margin (min x, min z, max x, max z): nothing far stands inside
+uniform vec2 uSkirt;  // the ground's base height, and the eye height the pieces were drawn for (m)
+varying vec3 vDir;
+varying vec2 vUV;
+varying vec4 vFace;
+varying vec4 vAlb;
+varying vec4 vWin;
+varying vec2 vRows;
+varying vec2 vRay;    // meters to this point, and how far it stands above (+) or below the eye
+void main() {
+	vUV = aUV;
+	vFace = aFace;
+	vAlb = aAlb;
+	vWin = aWin;
+	vRows = aRows;
+	float c = cos( aDir.y );
+	vec3 d = vec3( sin( aDir.x ) * c, sin( aDir.y ), - cos( aDir.x ) * c );
+	// Shading keeps the angles each piece was drawn at.
+	vDir = d;
+	// Each piece stands on the ground at its own distance, or past the hole's edge if that is
+	// farther, at the height that puts it at its drawn angle from a standing eye. The ground in front
+	// hides its foot and it hides the ground behind it; a camera higher up looks down on it.
+	vec2 h = vec2( sin( aDir.x ), - cos( aDir.x ) );
+	vec2 hs = vec2( abs( h.x ) < 1e-4 ? 1e-4 : h.x, abs( h.y ) < 1e-4 ? 1e-4 : h.y );
+	vec2 t = max( ( uCover.xy - cameraPosition.xz ) / hs, ( uCover.zw - cameraPosition.xz ) / hs );
+	float R = max( aFace.z, min( t.x, t.y ) );
+	// Inside the far plane; the angle from the eye is kept, so only the drop from a high camera changes a little.
+	float Rp = min( R, 3800.0 );
+	float y = uSkirt.x + uSkirt.y + tan( aDir.y ) * R;
+	vRay = vec2( length( vec2( R, y - cameraPosition.y ) ), y - cameraPosition.y );
+	vec3 wp = vec3( cameraPosition.x + h.x * Rp, cameraPosition.y + ( y - cameraPosition.y ) * ( Rp / R ), cameraPosition.z + h.y * Rp );
+	gl_Position = projectionMatrix * viewMatrix * vec4( wp, 1.0 );
+}
+`;
+
+const FAR_FRAGMENT = /* glsl */ `
+uniform vec3 uFogColor;
+uniform vec3 uInscatter;
+uniform vec4 uSun;      // horizontal sun direction x, z, inscatter exponent, sun up 0..1
+uniform vec3 uSunDir;
+uniform vec3 uSunIrr;
+uniform vec2 uHazeK;    // optical depth: a base, and a share of the ground's own haze along the ray
+uniform vec4 uFogK;     // the ground's haze: density (its scale applied), height falloff, base height, 1 for height fog
+uniform vec3 uLit;      // a lit window's radiance
+uniform float uLitShare;
+uniform float uMist;    // mist lying in the glens, 0..1
+uniform vec2 uCloud;    // cloud base (m above the moor) and how much it hides
+varying vec3 vDir;
+varying vec2 vUV;
+varying vec4 vFace;
+varying vec4 vAlb;
+varying vec4 vWin;
+varying vec2 vRows;
+varying vec2 vRay;
+
+// Integer hashes: steady at the large coordinates a whole horizon reaches.
+uint aceIh( uint x ) {
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+float aceH1( float x, uint s ) {
+	return float( aceIh( uint( int( floor( x ) ) + 1048576 ) ^ aceIh( s ) ) ) * ( 1.0 / 4294967295.0 );
+}
+float aceH2( vec2 p, uint s ) {
+	return float( aceIh( uint( int( floor( p.x ) ) + 1048576 ) ^ aceIh( uint( int( floor( p.y ) ) + 1048576 ) ^ aceIh( s ) ) ) ) * ( 1.0 / 4294967295.0 );
+}
+float aceN1( float x, uint s ) {
+	float i = floor( x );
+	float f = fract( x );
+	f = f * f * ( 3.0 - 2.0 * f );
+	return mix( aceH1( i, s ), aceH1( i + 1.0, s ), f );
+}
+float aceN2( vec2 p, uint s ) {
+	vec2 i = floor( p );
+	vec2 f = fract( p );
+	f = f * f * ( 3.0 - 2.0 * f );
+	return mix( mix( aceH2( i, s ), aceH2( i + vec2( 1.0, 0.0 ), s ), f.x ), mix( aceH2( i + vec2( 0.0, 1.0 ), s ), aceH2( i + vec2( 1.0 ), s ), f.x ), f.y );
+}
+// Noise around the horizon closes on itself: a whole number of cells in a turn, so north has no seam.
+float aceN2L( vec2 p, float n, uint s ) {
+	vec2 i = floor( p );
+	vec2 f = fract( p );
+	f = f * f * ( 3.0 - 2.0 * f );
+	float x0 = mod( i.x, n );
+	float x1 = mod( i.x + 1.0, n );
+	return mix( mix( aceH2( vec2( x0, i.y ), s ), aceH2( vec2( x1, i.y ), s ), f.x ), mix( aceH2( vec2( x0, i.y + 1.0 ), s ), aceH2( vec2( x1, i.y + 1.0 ), s ), f.x ), f.y );
+}
+// Cells of about 'cell' meters along the horizon at this strip's distance, shifted 'dx' meters;
+// y is the other coordinate, already in cells.
+float aceWN( float cell, float dx, float y, uint s ) {
+	float n = max( 1.0, floor( 6.2831853 * vFace.z / cell + 0.5 ) );
+	return aceN2L( vec2( vUV.x / 360.0 * n + dx / cell, y ), n, s );
+}
+// A pulse train (share w of each unit, centered), box-filtered over a pixel, so rows of windows
+// fade to their mean tone with distance instead of shimmering.
+float acePulseInt( float x, float w ) {
+	return floor( x ) * w + clamp( fract( x ) - 0.5 * ( 1.0 - w ), 0.0, w );
+}
+float acePulse( float x, float w, float fw ) {
+	return ( acePulseInt( x + 0.5 * fw, w ) - acePulseInt( x - 0.5 * fw, w ) ) / fw;
+}
+float aceFstep( float edge, float x, float fw ) {
+	return clamp( ( x - edge ) / fw + 0.5, 0.0, 1.0 );
+}
+
+void main() {
+	vec3 dir = normalize( vDir );
+	vec2 hz = normalize( dir.xz + 1e-6 );
+	vec2 tang = vec2( - hz.y, hz.x );
+	vec3 fogC = uFogColor + uInscatter * pow( max( dot( hz, uSun.xy ), 0.0 ), uSun.z );
+	float sunUp = clamp( uSun.w, 0.0, 1.0 );
+	float kind = vFace.w;
+	float dist = vFace.z;
+	uint seed = uint( vAlb.w * 65535.0 + 0.5 );
+	float elDeg = degrees( asin( clamp( dir.y, - 1.0, 1.0 ) ) );
+	// The ground's own haze along the ray to this point (its height fog), so a foot
+	// standing on the ground takes the haze of the ground just in front of it, and the air thins up
+	// a mountain's flank.
+	float tau = uFogK.x * vRay.x;
+	if ( uFogK.w > 0.5 ) {
+		float rise = clamp( uFogK.y * vRay.y, - 30.0, 30.0 );
+		tau *= exp( clamp( - uFogK.y * ( cameraPosition.y - uFogK.z ), - 30.0, 30.0 ) ) * ( abs( rise ) > 1e-4 ? ( 1.0 - exp( - rise ) ) / rise : 1.0 );
+	}
+	tau = uHazeK.x + uHazeK.y * tau;
+	vec3 c;
+#ifdef TOWN
+	if ( kind < 2.5 ) {
+		float h = vFace.x;
+		float e = vFace.y;
+		vec3 n = vec3( sin( h ) * cos( e ), sin( e ), - cos( h ) * cos( e ) );
+		vec2 uv = vUV;
+		vec3 alb = vAlb.rgb;
+		float lam = max( dot( n, uSunDir ), 0.0 );
+		// Sky light, and the sunlit ground and street below bouncing onto walls.
+		vec3 light = uSunIrr * lam * sunUp + uFogColor * ( 1.5 + 1.1 * n.y ) + uSunIrr * max( uSunDir.y, 0.0 ) * sunUp * 0.06 * ( 1.0 - n.y );
+		if ( kind > 1.5 ) {
+			// Slate: courses of a slightly different tone, weathered in patches.
+			alb *= 0.82 + 0.3 * aceN2( uv * vec2( 0.25, 0.9 ), seed + 7u ) + 0.08 * ( aceN1( uv.y * 3.0, seed + 9u ) - 0.5 );
+			c = alb * light * 0.3183;
+		} else {
+			// Brick and stone: each house its own batch, mottled.
+			alb *= 0.88 + 0.16 * aceN2( uv * vec2( 0.5, 0.8 ), seed ) + 0.1 * ( aceH1( uv.x / max( vWin.y * 2.0, 1.0 ), seed + 3u ) - 0.5 );
+			if ( vWin.x < 0.5 && vWin.y > 0.0 ) alb *= 1.0 - 0.6 * smoothstep( vWin.y - 3.0, vWin.y + 4.0, uv.y );
+			// Walls darken toward their foot, where the street's grime is.
+			alb *= 0.8 + 0.2 * smoothstep( 0.0, 12.0, uv.y );
+			c = alb * light * 0.3183;
+			if ( kind < 0.5 ) {
+				vec2 cell = vec2( uv.x / vWin.y, ( uv.y - vRows.x ) / vWin.x );
+				vec2 fw = max( fwidth( cell ), vec2( 1e-4 ) );
+				float rows = floor( ( vRows.y - vRows.x ) / vWin.x + 0.25 );
+				float win = acePulse( cell.x, vWin.z, fw.x ) * acePulse( cell.y, vWin.w, fw.y ) * aceFstep( 0.0, cell.y, fw.y ) * aceFstep( cell.y, rows, fw.y );
+				// Each window its own: dark rooms, sky in the glass, the odd curtain or lit lamp.
+				// Below a couple of pixels a window is its mean.
+				float detail = 1.0 - smoothstep( 0.2, 0.5, max( fw.x, fw.y ) );
+				float r = mix( 0.35, aceH2( cell, seed + 11u ), detail );
+				float r2 = aceH2( cell, seed + 13u );
+				// Glass facing the viewer mirrors the sky behind the viewer, not the glow toward the sun.
+				vec3 glass = uFogColor * ( 0.08 + 0.3 * r * r ) + vec3( 0.02 ) * light * 0.3183;
+				glass = mix( glass, vec3( 0.22, 0.19, 0.15 ) * light * 0.3183 * 0.7, step( 0.86, r2 ) * detail * 0.7 );
+				float lit = mix( uLitShare, step( aceH2( cell, seed + 17u ), uLitShare ), detail );
+				glass += uLit * lit * ( 0.6 + 0.8 * r2 );
+				c = mix( c, glass, win );
+			}
+		}
+	} else {
+		// Trees: clumps of foliage lit on top and dark beneath, in the haze like distant ground.
+		float top = vUV.y;
+		// Below the horizon (seen from above) the canopy runs on toward the haze.
+		float f = clamp( elDeg / max( top, 0.05 ), 0.35, 1.0 );
+		float Y = radians( elDeg ) * dist;
+		float b = 0.6 * aceWN( 3.2, 0.0, Y / 2.6, seed ) + 0.4 * aceWN( 1.3, 0.0, Y / 1.1, seed + 5u );
+		// Each crown lit over its dome, just under the outline, and in shade deeper in the canopy.
+		float under = radians( max( top - elDeg, 0.0 ) ) * dist;
+		// Deeper in, crowns merge into one shaded canopy, so a crown's own tint does not run down to the ground as a stripe.
+		vec3 alb = mix( vAlb.rgb, vec3( 0.054, 0.076, 0.03 ), 0.7 * smoothstep( 1.5, 7.0, under ) );
+		alb *= ( 0.6 + 0.75 * b ) * ( 0.5 + 0.5 * smoothstep( 0.0, 0.9, f ) ) * ( 0.75 + 0.45 * ( 1.0 - smoothstep( 0.5, 4.0, under ) ) );
+		// Seen with the sun behind, crowns show their lit side; toward it, their shaded one.
+		vec3 light = uSunIrr * ( 0.2 + 0.5 * max( - dot( hz, uSun.xy ), 0.0 ) ) * sunUp * ( 0.55 + 0.7 * b ) + uFogColor * 2.0;
+		c = alb * light * 0.3183;
+	}
+	c = mix( c, fogC, 1.0 - exp( - tau ) );
+#endif
+#ifdef MOOR
+	float alt = radians( max( elDeg, 0.0 ) ) * dist;
+	float top = vUV.y;
+	float front = vWin.x;
+	// Height up the column's own slope: the lower shoulders are smooth, the upper slopes cut up.
+	float rel = clamp( elDeg / max( top, 0.05 ), 0.0, 1.0 );
+	// Only mountains are cut up: a low ridge keeps smooth flanks however high up it one looks.
+	float steepK = smoothstep( 220.0, 480.0, radians( top ) * dist );
+	float relief = smoothstep( 0.1, 0.65, rel ) * steepK;
+	// Cover on a steep mountain runs down the fall line; on a gentle hill it lies foreshortened,
+	// wider than tall: meters up the face per meter along it.
+	float fall = mix( 0.3, 1.6, steepK );
+	// Meters per pixel across the face, so detail finer than a pixel or two fades to its mean.
+	float mpp = max( fwidth( elDeg ), 1e-4 ) * 0.017453 * dist;
+	// Broad spurs and hollows: the flank turns toward and away from the light over hundreds of meters.
+	float wander = ( aceWN( 900.0, 0.0, alt / 600.0, seed + 1u ) - 0.5 ) * 500.0;
+	float g = aceWN( 230.0, wander, alt / 700.0, seed + 2u );
+	// Gullies: creases down the fall line, wandering and each only so long; across one the light
+	// changes from one side's facing to the other's.
+	float v1 = aceWN( 95.0, wander * 0.8, alt / 380.0 + 0.37, seed + 4u );
+	float v2 = aceWN( 40.0, wander * 0.6, alt / 170.0 + 0.71, seed + 13u );
+	float w1 = 0.05 + 2.0 * mpp / 95.0;
+	float w2 = 0.05 + 2.0 * mpp / 40.0;
+	float crease = ( smoothstep( - w1, w1, v1 - 0.5 ) * 2.0 - 1.0 ) * 0.55 + ( smoothstep( - w2, w2, v2 - 0.5 ) * 2.0 - 1.0 ) * 0.3 * smoothstep( 6.0, 2.0, mpp );
+	float slant = clamp( vFace.x * 1.6 + ( ( g - 0.5 ) * 0.9 + crease * relief ) * ( 0.35 + 0.65 * relief ), - 2.0, 2.0 );
+	vec2 nH = normalize( - hz + tang * slant );
+	vec3 n = normalize( vec3( nH.x * 0.8, 0.6, nH.y * 0.8 ) );
+	// Many facets too small to see: light falls off softly toward the terminator.
+	float lam = clamp( ( dot( n, uSunDir ) + 0.45 ) / 1.45, 0.0, 1.0 );
+	// Fine texture of the ground cover, faded where it would be finer than a pixel.
+	float fine = ( aceWN( 18.0, 0.0, alt / ( 18.0 * fall ), seed + 14u ) - 0.5 ) * smoothstep( 9.0, 3.0, mpp ) + ( aceWN( 55.0, wander * 0.3, alt / ( 55.0 * fall ), seed + 15u ) - 0.5 );
+	// Cover in long patches down the fall line, two scales summed so no lattice shows.
+	float p1 = aceWN( 260.0, wander * 0.5, alt / ( 260.0 * fall ) + 0.61, seed + 5u );
+	float p = 0.65 * p1 + 0.35 * aceWN( 110.0, wander, alt / ( 110.0 * fall ) + 0.23, seed + 10u );
+	// Heather brown and grey-green grass on the lower slopes.
+	vec3 alb = mix( vAlb.rgb, vec3( 0.086, 0.088, 0.054 ), smoothstep( 0.3, 0.75, p ) * 0.8 );
+	alb *= 1.0 + 0.22 * fine;
+	// Gullies hold shade and wet ground.
+	float gully = 1.0 - smoothstep( 0.0, w1 * 2.5, abs( v1 - 0.5 ) );
+	alb *= 1.0 - 0.18 * gully * relief;
+	// Bare ground high up: grey scree and broken rock, reaching down the gullies in tongues and
+	// running out along the spurs, never along a contour.
+	float bare = alt + ( p - 0.5 ) * 220.0 + ( g - 0.5 ) * 180.0 + gully * 120.0 * relief + fine * 60.0;
+	float scree = smoothstep( 440.0, 620.0, bare ) * smoothstep( 0.25, 0.5, rel );
+	alb = mix( alb, vec3( 0.112, 0.108, 0.1 ) * ( 1.0 + 0.25 * fine ), scree * 0.9 );
+	// Crags: dark rock in broken bands near the tops and down the steep sides of the creases.
+	float band = aceWN( 70.0, wander, alt / 22.0, seed + 16u );
+	float crag = smoothstep( 600.0, 720.0, alt + ( g - 0.5 ) * 200.0 + ( band - 0.5 ) * 140.0 ) * smoothstep( 0.35, 0.65, band + 0.25 * fine );
+	crag = max( crag, smoothstep( 0.62, 0.85, rel ) * steepK * smoothstep( 0.3, 0.7, abs( crease ) ) * smoothstep( 0.45, 0.65, band ) * 0.8 );
+	alb = mix( alb, vec3( 0.068, 0.068, 0.068 ) * ( 0.9 + 0.3 * fine ), crag );
+	// A few snow patches lying in the high gullies, longer down the fall line than across it.
+	float sn = gully * smoothstep( 580.0, 660.0, alt + ( p - 0.5 ) * 160.0 ) * smoothstep( 0.62, 0.8, rel ) * ( 1.0 - smoothstep( 0.86, 0.95, rel ) );
+	sn *= smoothstep( 0.68, 0.78, aceWN( 22.0, wander * 0.8, alt / 75.0, seed + 6u ) ) * smoothstep( 0.5, 0.65, p1 );
+	alb = mix( alb, vec3( 0.5, 0.52, 0.56 ), sn * 0.85 );
+	vec3 light = uSunIrr * lam * sunUp + uFogColor * ( 2.0 + 0.8 * n.y );
+	c = alb * light * 0.3183;
+	// Moist air lies in each glen, just over the ridge in front (not on the open moor before the nearest hills).
+	float above = elDeg - front;
+	float glenK = smoothstep( 0.05, 0.3, front );
+	tau += 0.15 * ( 1.0 - smoothstep( 0.0, 1.2, above ) ) * glenK;
+	c = mix( c, fogC, 1.0 - exp( - tau ) );
+	// The loch: pale with the sky, the far shore's hills dark in it, ripples running across.
+	float loch = vFace.y;
+	float wk = 0.0;
+	if ( loch > 0.0 ) {
+		float fwE = max( fwidth( elDeg ), 1e-4 );
+		wk = aceFstep( elDeg, loch, fwE );
+		// Still water at a grazing angle mirrors the sky just over the far shore, brighter than the
+		// haze on the land; the far shore's hills lie dark in it, and a wet margin draws the shoreline.
+		float shore = smoothstep( loch * 0.35, loch, elDeg );
+		vec3 water = fogC * ( 1.22 + 0.08 * aceWN( 45.0, 0.0, elDeg * 260.0, seed + 9u ) );
+		water = mix( water, vAlb.rgb * uFogColor * 2.0 * 0.3183, 0.55 * shore * shore );
+		water *= 1.0 - 0.35 * smoothstep( loch - 3.0 * fwE, loch - fwE, elDeg );
+		water += uSunIrr * 0.05 * pow( max( dot( hz, uSun.xy ), 0.0 ), 30.0 ) * sunUp;
+		// Water lies at its own distance: the band of haze at the horizon is the land's, not its.
+		float wHaze = 1.0 - exp( - tau * 0.6 );
+		c = mix( c, mix( water, fogC, wHaze ), wk );
+	}
+	float mistN = aceWN( 700.0, 0.0, 0.5, seed + 7u ) * 0.7 + aceWN( 160.0, 0.0, 0.5, seed + 12u ) * 0.3;
+	// Thin over open water, which the morning breeze keeps clearer than the glen's floor.
+	float mist = uMist * glenK * ( 1.0 - smoothstep( - 0.1, 0.15 + 0.75 * mistN, above ) ) * ( 1.0 - 0.55 * wk );
+	c = mix( c, fogC * 1.12, mist );
+	float cloud = uCloud.y * smoothstep( uCloud.x - 50.0, uCloud.x + 70.0, alt + ( aceWN( 320.0, 0.0, alt / 70.0, seed + 8u ) - 0.5 ) * 160.0 );
+	c = mix( c, fogC * 1.04, cloud );
+#endif
+	gl_FragColor = vec4( c, 1.0 );
+}
+`;
+
+/** Time-of-day dress for the far town and moor: lit windows, glen mist, and cloud on the tops. */
+interface FarWeather {
+  /** Share of windows lit. */
+  lit: number;
+  mist: number;
+  /** Cloud base (m above the moor) and how much of what is above it the cloud hides. */
+  cloud: [number, number];
+}
+const FAR_WEATHER: Record<'urban' | 'highlands', Record<TimeOfDayId, FarWeather>> = {
+  urban: {
+    morning: { lit: 0.03, mist: 0, cloud: [0, 0] },
+    midday: { lit: 0, mist: 0, cloud: [0, 0] },
+    golden: { lit: 0.1, mist: 0, cloud: [0, 0] },
+    overcast: { lit: 0.07, mist: 0, cloud: [0, 0] },
+  },
+  highlands: {
+    morning: { lit: 0, mist: 0.85, cloud: [0, 0] },
+    midday: { lit: 0, mist: 0.08, cloud: [0, 0] },
+    golden: { lit: 0, mist: 0.2, cloud: [0, 0] },
+    overcast: { lit: 0, mist: 0.6, cloud: [560, 0.85] },
+  },
+};
+/**
+ * Optical depth of the far scenery: a base, and a share of the ground's own haze along the ray. At
+ * 1 a foot meets the ground in front of it in the same air.
+ */
+const FAR_HAZE: Record<'urban' | 'highlands', [number, number]> = {
+  urban: [0.02, 1],
+  highlands: [0.05, 1],
+};
+/** How far past the hole's bounds the far scenery stands at least (m): the park's own edge, the moor's. */
+const FAR_COVER: Record<'urban' | 'highlands', number> = { urban: 60, highlands: 400 };
+/** The eye height the far scenery's angles were drawn for (m). */
+const FAR_EYE = 1.7;
+/** A lit window's color, and its brightness on screen. */
+const LIT_WINDOW = [1, 0.62, 0.3] as const;
+const LIT_DISPLAY = 0.35;
+
+/** The town or the moor for this hole; null for the themes drawn as layers. */
+function farScenery(world: HoleWorld): FarItem[] | null {
+  switch (world.theme) {
+    case 'urban': {
+      const legs = [world.tees.pro.heading / DEG, world.tees.am.heading / DEG];
+      return makeTown(createRng(hashSeed(world.courseId, world.number, 'town')), { legs }).items;
+    }
+    case 'highlands':
+      return makeMoor(createRng(hashSeed(world.courseId, world.number, 'moor'))).items;
+    case 'forest':
+    case 'links':
+    case 'desert':
+      return null;
+  }
+}
+
+/** Landmarks of the far scenery on this hole (degrees), for checks: the town's chimney and spire, the moor's lochs. */
+export function farLandmarks(world: HoleWorld): {
+  chimney?: { az: number; top: number }; spire?: { az: number; top: number }; skyline?: number; lochs?: { az: number; half: number; level: number }[];
+} | null {
+  if (world.theme === 'urban') {
+    const t = makeTown(createRng(hashSeed(world.courseId, world.number, 'town')), { legs: [world.tees.pro.heading / DEG, world.tees.am.heading / DEG] });
+    return { chimney: t.chimney, spire: t.spire, skyline: t.skyline };
+  }
+  if (world.theme === 'highlands') return { lochs: makeMoor(createRng(hashSeed(world.courseId, world.number, 'moor'))).lochs };
+  return null;
+}
+
+/** One geometry for every far piece and strip, in draw order. */
+function farGeometry(items: FarItem[]): BufferGeometry {
+  let verts = 0;
+  let quads = 0;
+  for (const it of items) {
+    if (it.strip) {
+      verts += it.az.length * 2;
+      quads += it.az.length - 1;
+    } else {
+      verts += 4;
+      quads += 1;
+    }
+  }
+  const dir = new Float32Array(verts * 2);
+  const uv = new Float32Array(verts * 2);
+  const face = new Float32Array(verts * 4);
+  const alb = new Float32Array(verts * 4);
+  const win = new Float32Array(verts * 4);
+  const rows = new Float32Array(verts * 2);
+  const idx = verts > 65535 ? new Uint32Array(quads * 6) : new Uint16Array(quads * 6);
+  let v = 0;
+  let o = 0;
+  const quad = (b0: number, b1: number, t1: number, t0: number) => {
+    idx[o++] = b0;
+    idx[o++] = b1;
+    idx[o++] = t1;
+    idx[o++] = b0;
+    idx[o++] = t1;
+    idx[o++] = t0;
+  };
+  for (const it of items) {
+    if (it.strip) {
+      const n = it.az.length;
+      // Low enough that the ground in front, not the strip's own foot, ends it from a flyover's height.
+      const below = -15 * DEG;
+      for (let i = 0; i < n; i++) {
+        for (let k = 0; k < 2; k++) {
+          const w = v + k;
+          dir[w * 2] = it.az[i] * DEG;
+          dir[w * 2 + 1] = k ? it.top[i] * DEG : below;
+          uv[w * 2] = it.az[i];
+          uv[w * 2 + 1] = it.top[i];
+          face[w * 4] = it.col2[i * 4];
+          face[w * 4 + 1] = it.col2[i * 4 + 1];
+          face[w * 4 + 2] = it.dist;
+          face[w * 4 + 3] = it.kind;
+          for (let c = 0; c < 4; c++) alb[w * 4 + c] = it.col[i * 4 + c];
+          win[w * 4] = it.col2[i * 4 + 2];
+          win[w * 4 + 1] = it.col2[i * 4 + 3];
+        }
+        if (i > 0) quad(v - 2, v, v + 1, v - 1);
+        v += 2;
+      }
+    } else {
+      for (let k = 0; k < 4; k++) {
+        const w = v + k;
+        dir[w * 2] = it.az[k] * DEG;
+        dir[w * 2 + 1] = it.el[k] * DEG;
+        uv[w * 2] = it.u[k];
+        uv[w * 2 + 1] = it.v[k];
+        face[w * 4] = it.normal;
+        face[w * 4 + 1] = it.up;
+        face[w * 4 + 2] = it.dist;
+        face[w * 4 + 3] = it.kind;
+        alb[w * 4] = it.alb[0];
+        alb[w * 4 + 1] = it.alb[1];
+        alb[w * 4 + 2] = it.alb[2];
+        alb[w * 4 + 3] = it.seed;
+        for (let c = 0; c < 4; c++) win[w * 4 + c] = it.win[c];
+        rows[w * 2] = it.rows[0];
+        rows[w * 2 + 1] = it.rows[1];
+      }
+      quad(v, v + 1, v + 2, v + 3);
+      v += 4;
+    }
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('aDir', new BufferAttribute(dir, 2));
+  geo.setAttribute('aUV', new BufferAttribute(uv, 2));
+  geo.setAttribute('aFace', new BufferAttribute(face, 4));
+  geo.setAttribute('aAlb', new BufferAttribute(alb, 4));
+  geo.setAttribute('aWin', new BufferAttribute(win, 4));
+  geo.setAttribute('aRows', new BufferAttribute(rows, 2));
+  // three wants a position attribute to count vertices; the shader ignores it.
+  geo.setAttribute('position', new BufferAttribute(new Float32Array(verts * 3), 3));
+  geo.setIndex(new BufferAttribute(idx, 1));
+  return geo;
+}
+
+/**
+ * Layers that stand on the ground where its skirt ends, rather than at infinity: from a flyover the
+ * buttes' feet meet the far ground instead of a plain painted under them.
+ */
+const STAND_ON_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false };
+/** Rock layers read the plain below them as running on past the skirt, in its haze, only in the desert. */
+const PLAIN_PAST_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false };
+
 export interface BackdropView {
   object: Mesh[];
   update(): void;
@@ -667,6 +1141,10 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
   const floor = { value: new Vector4(floorAlb[0], floorAlb[1], floorAlb[2], 0.5) };
   // The plain past the skirt sits about this far away; its haze matches the skirt's far edge.
   const floorDist = look.skirtReach + 0.5 * Math.max(world.bounds.maxX - world.bounds.minX, world.bounds.maxZ - world.bounds.minZ);
+  // Where the skirt ends, for layers that stand on it.
+  const sb = world.bounds;
+  const standCover = { value: new Vector4(sb.minX - look.skirtReach, sb.minZ - look.skirtReach, sb.maxX + look.skirtReach, sb.maxZ + look.skirtReach) };
+  const stand = { value: new Vector2(0, FAR_EYE) };
   // Farthest first, so nearer ridges draw over them.
   layers.forEach((L, li) => {
     const isWorld = L.kind === 'world';
@@ -683,6 +1161,8 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
       uBedRef: { value: (L.bedRef ?? 1) * (isWorld ? 1 : DEG) },
       uSea: { value: isWorld ? L.sea : 0 },
       uDepth: { value: 1 - (2 + 3 * li) * 1e-6 },
+      uCover: standCover,
+      uStand: stand,
     };
     // Drawn after the sky (transparent pass). Layers at infinity write no depth, so ambient
     // occlusion treats them as sky and nearer layers cover farther ones; rock standing in the sea
@@ -691,7 +1171,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
     const mat = new ShaderMaterial({
       uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT, fog: false,
       transparent: true, blending: NoBlending, depthWrite: isWorld, side: DoubleSide,
-      defines: isWorld ? { WORLD: '' } : {},
+      defines: isWorld ? { WORLD: '' } : STAND_ON_SKIRT[world.theme] ? { STAND: '' } : {},
     });
     mat.name = `ace-backdrop-${li}`;
     const mesh = new Mesh(geo, mat);
@@ -702,14 +1182,60 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
     meshes.push(mesh);
   });
 
+  // The town or the moor: one mesh, its own shader, and a few uniforms the time of day sets.
+  const farItems = farScenery(world);
+  const farTheme = world.theme === 'urban' || world.theme === 'highlands' ? world.theme : null;
+  const lit = { value: new Vector3() };
+  const litShare = { value: 0 };
+  const mist = { value: 0 };
+  const cloud = { value: new Vector2() };
+  const b = world.bounds;
+  const coverM = farTheme ? FAR_COVER[farTheme] : 0;
+  const cover = { value: new Vector4(b.minX - coverM, b.minZ - coverM, b.maxX + coverM, b.maxZ + coverM) };
+  const skirt = { value: new Vector2(0, FAR_EYE) };
+  if (farItems && farTheme) {
+    const mat = new ShaderMaterial({
+      uniforms: {
+        ...shared,
+        uHazeK: { value: new Vector2(...FAR_HAZE[farTheme]) },
+        uCover: cover,
+        uLit: lit,
+        uLitShare: litShare,
+        uMist: mist,
+        uCloud: cloud,
+        uSkirt: skirt,
+      },
+      vertexShader: FAR_VERTEX, fragmentShader: FAR_FRAGMENT, fog: false,
+      transparent: true, blending: NoBlending, depthWrite: false, side: DoubleSide,
+      defines: farTheme === 'urban' ? { TOWN: '' } : { MOOR: '' },
+    });
+    mat.name = 'ace-backdrop-far';
+    const mesh = new Mesh(farGeometry(farItems), mat);
+    mesh.name = 'ace-backdrop-far';
+    mesh.frustumCulled = false;
+    mesh.raycast = () => {};
+    mesh.renderOrder = -10;
+    meshes.push(mesh);
+  }
+
   const fogUniforms = UniformsLib.fog as unknown as Record<string, IUniform<{ x: number; y: number; z: number; w?: number }>>;
   const sunDir = new Vector3();
   const tmp = new Color();
   const update = () => {
     ace.fogColor(fogColor);
     const density = (ace.scene.fog as { density?: number } | null)?.density ?? 0;
+    stand.value.x = fogUniforms.aceFogHeight?.value.y ?? 0;
+    if (farTheme) {
+      const w = FAR_WEATHER[farTheme][ace.environmentInfo()?.time ?? 'midday'];
+      const k = LIT_DISPLAY / Math.max(ace.exposure(), 1e-4);
+      lit.value.set(LIT_WINDOW[0] * k, LIT_WINDOW[1] * k, LIT_WINDOW[2] * k);
+      litShare.value = w.lit;
+      mist.value = w.mist;
+      cloud.value.set(w.cloud[0], w.cloud[1]);
+      skirt.value.x = fogUniforms.aceFogHeight?.value.y ?? 0;
+    }
     // Out to sea the water itself runs to the horizon; only the desert plain continues past the skirt.
-    floor.value.w = world.theme === 'desert' ? 1 - Math.exp(-density * look.fogScale * floorDist) : 1;
+    floor.value.w = PLAIN_PAST_SKIRT[world.theme] ? 1 - Math.exp(-density * look.fogScale * floorDist) : 1;
     const fh = fogUniforms.aceFogHeight?.value;
     fogK.set(density * look.fogScale, fh?.x ?? 0, fh?.y ?? 0, (fh?.w ?? 0) > 0 ? 1 : 0);
     ace.sunColor(sunIrr).multiplyScalar(ace.sunIntensity());

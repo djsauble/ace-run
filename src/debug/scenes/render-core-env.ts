@@ -43,7 +43,7 @@ declare global {
   }
 }
 
-const THEMES: ThemeId[] = ['forest', 'links', 'desert'];
+const THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands'];
 const TIMES: TimeOfDayId[] = ['morning', 'midday', 'golden', 'overcast'];
 
 function pick<T extends string>(value: string | null, options: readonly T[], fallback: T): T {

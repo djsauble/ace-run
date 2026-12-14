@@ -40,6 +40,8 @@ const TEE_CLEAR = 4.5;
 const PAST_BOUNDS = 50;
 /** Length of the open and grown runs along a shore (m). */
 const GAP_CELL = 3.2;
+/** The least share of a shore left open between stands. */
+const MIN_GAPS = 0.3;
 
 interface Outline {
   body: WaterBody;
@@ -108,11 +110,16 @@ export function placeReeds(world: HoleWorld, look: ReedLook = THEME_GROUND[world
     const sign = area2 > 0 ? 1 : -1;
     const bodySeed = hashSeed('ace-reeds-gaps', world.courseId, world.number, bi);
     const cell = (i: number) => hashSeed(bodySeed, i) / 4294967296;
-    const grown = (s: number) => {
-      const f = s / GAP_CELL;
+    const noise = (s: number, size: number, salt: number) => {
+      const f = s / size;
       const i = Math.floor(f);
-      return cell(i) + (cell(i + 1) - cell(i)) * smooth01(f - i);
+      return cell(i * 7 + salt) + (cell(i * 7 + 7 + salt) - cell(i * 7 + salt)) * smooth01(f - i);
     };
+    // Stands come and go at two scales, so the shore is clumps with bare mud between and long open
+    // reaches here and there, never a fence; each stand rises taller or lower as a whole.
+    const grown = (s: number) => 0.65 * noise(s, GAP_CELL, 0) + 0.35 * noise(s, GAP_CELL * 3.7, 3);
+    const stand = (s: number) => noise(s, GAP_CELL * 1.6, 5);
+    const gaps = Math.max(look.gaps, MIN_GAPS);
     let along = 0;
     let carry = rng.next() * look.spacing;
     for (let i = 0; i < poly.length; i++) {
@@ -134,7 +141,7 @@ export function placeReeds(world: HoleWorld, look: ReedLook = THEME_GROUND[world
         const u = -reachIn + (reachIn + reachOut) * rng.next();
         const j = (rng.next() - 0.5) * look.spacing * 0.9;
         const hr = rng.next();
-        if (g < look.gaps) continue;
+        if (g < gaps) continue;
         const px = a.x + dx * d;
         const pz = a.z + dz * d;
         // A seam between two reaches of one creek has water on both sides: no shore there.
@@ -150,7 +157,7 @@ export function placeReeds(world: HoleWorld, look: ReedLook = THEME_GROUND[world
         const depth = Math.max(0, body.level - ground);
         if (depth > 0.9) continue;
         // Stands thin out toward the ends of a run.
-        const H = (h0 + (h1 - h0) * hr) * (0.55 + 0.45 * smooth01((g - look.gaps) / 0.18));
+        const H = (h0 + (h1 - h0) * (0.4 * hr + 0.6 * stand(along + d))) * (0.55 + 0.45 * smooth01((g - gaps) / 0.18));
         out.push(x, ground, z, H + depth, yaw, rnd, depth, 0);
       }
       carry = d - L;
@@ -195,6 +202,10 @@ vec3 aceReedPos;
 	// Only the part above the water arches and sways.
 	float te = clamp( ( t * H - depth ) / max( H - depth, 1e-3 ), 0.0, 1.0 );
 	float lean = uReedArch.x + uReedArch.y * fract( aStem.w * 3.7 + aClump2.y );
+	// Looked down on from high overhead (the map) an upright stem is a dot: the clump splays open,
+	// so the ring of reeds round a pond still shows.
+	float over = cameraPosition.y - aClump.y;
+	lean += 0.9 * smoothstep( 40.0, 100.0, over ) * smoothstep( 0.6, 0.9, over / max( dist, 1e-3 ) );
 	float gust = 0.55 + 0.45 * sin( uWindG.w * 1.3 + dot( bp, vec2( 0.21, 0.17 ) ) );
 	float sway = uWindG.z * 0.32 * gust + 0.035 * sin( uWindG.w * 2.1 + aStem.w * 6.28 + aClump2.y * 6.28 );
 	vec2 bend = ( outv * lean + uWindG.xy * sway ) * te * te;

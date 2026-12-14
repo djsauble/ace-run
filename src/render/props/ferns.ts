@@ -25,6 +25,7 @@ import type { WindUniforms } from './treeMaterials';
 const VARIANTS = 3;
 const DRAW_M = 55;
 const FOREST_FLOOR = SURFACE_TYPES.indexOf('forestFloor');
+const ROUGH = SURFACE_TYPES.indexOf('rough');
 
 export interface FernLayer {
   readonly object: Group;
@@ -116,11 +117,18 @@ export function createFernLayer(world: HoleWorld, wind: WindUniforms, anisotropy
   if (world.theme === 'forest') {
     for (let r = 0; r < g.rows; r += STEP) {
       for (let c = 0; c < g.cols; c += STEP) {
-        if (g.surface[r * g.cols + c] !== FOREST_FLOOR) continue;
-        if (rng.next() > 0.45) continue;
+        const surf = g.surface[r * g.cols + c];
+        if (surf !== FOREST_FLOOR && surf !== ROUGH) continue;
+        // The rough under the trees' edge gets ferns too, thinner, and never on the fairway's lip.
+        if (rng.next() > (surf === ROUGH ? 0.3 : 0.45)) continue;
         const x = g.originX + (c + rng.range(-0.9, 0.9)) * g.cell;
         const z = g.originZ + (r + rng.range(-0.9, 0.9)) * g.cell;
-        if (world.surfaceAt(x, z) !== 'forestFloor') continue;
+        const at = world.surfaceAt(x, z);
+        if (at !== 'forestFloor' && at !== 'rough') continue;
+        if (at === 'rough') {
+          const p = world.pathInfo(x, z);
+          if (Math.abs(p.offset) - p.halfWidth < 1.2) continue;
+        }
         if (Math.hypot(x - world.basket.x, z - world.basket.z) < 4) continue;
         // Not on a trunk.
         world.treesNear(x, z, 0.6, near);

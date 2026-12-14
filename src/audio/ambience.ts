@@ -5,9 +5,10 @@
  * little ahead and clean up after themselves.
  */
 import { clamp } from '../core/math';
-import type { Rng } from '../core/rng';
+import { hashSeed, type Rng } from '../core/rng';
 import type { ThemeId } from '../core/types';
 import { addBandpass, addGlide, edgeFade, link, noiseBurst, normalize, note, renderModes, soften, Voice, type NoiseBank } from './dsp';
+import { renderOffThread } from './renderClient';
 
 export interface AmbienceBed {
   readonly theme: ThemeId;
@@ -150,10 +151,16 @@ const MIX: Record<ThemeId, ThemeMix> = {
 /** The limiter curve maps ±span to ±limit at this ratio, so every soft-limited control shares it. */
 const LIMIT_RATIO = BABBLE.wanderSpanHz / BABBLE.wanderLimitHz;
 
+/**
+ * `seed` is the seed `rng` was made from (createRng(seed)), when the bed may render its far calls
+ * in the worker: each call's stream is then rebuilt there from it, so the samples are the same.
+ */
 export function createBed(
   ctx: BaseAudioContext, noise: NoiseBank, rng: Rng, theme: ThemeId,
-  dest: AudioNode, windSpeed: number, at: number,
+  dest: AudioNode, windSpeed: number, at: number, seed?: number,
 ): AmbienceBed {
+  const base = seed === undefined ? 0 : hashSeed(seed);
+  const voiceSeeds = new WeakMap<Voice, number>();
   const mix = MIX[theme];
   const nodes: AudioNode[] = [];
   const sources: AudioScheduledSourceNode[] = [];
@@ -336,7 +343,9 @@ export function createBed(
   const wavesOut = theme === 'links' ? layer('waves') : callsOut;
   const farOut = rareGap ? layer('far') : callsOut;
   const event = (t: number, pan: number, to: AudioNode = callsOut): Voice => {
-    const v = new Voice(ctx, noise, rng.fork(serial++), t);
+    const v = new Voice(ctx, noise, rng.fork(serial), t);
+    if (seed !== undefined) voiceSeeds.set(v, hashSeed(base, 'fork', serial));
+    serial++;
     const p = ctx.createStereoPanner();
     p.pan.value = pan;
     v.nodes.push(p);
@@ -410,6 +419,21 @@ export function createBed(
 
   /** A new-theme call, rendered on the event's own stream so its content never moves the schedule. */
   const playCall = (v: Voice, kind: BedCall, t: number, scale = 1) => {
+    const vs = voiceSeeds.get(v);
+    if (vs !== undefined) {
+      // Scheduled seconds ahead: the worker's samples are back long before the call is due. The
+      // voice stays connected until they have played.
+      v.end = Math.max(v.end, t + 6);
+      void renderOffThread({ kind: 'call', call: kind, seed: vs, sr: ctx.sampleRate, scale }).then((data) => {
+        if (fading && ctx.currentTime >= t) return;
+        if (data) v.samples(data, Math.max(t, ctx.currentTime), v.out);
+        else drawCall(v, kind, Math.max(t, ctx.currentTime), scale);
+      });
+      return;
+    }
+    drawCall(v, kind, t, scale);
+  };
+  const drawCall = (v: Voice, kind: BedCall, t: number, scale: number) => {
     const [lo, hi] = BED_CALL_PEAK[kind];
     v.samples(normalize(edgeFade(renderBedCall(kind, ctx.sampleRate, v.rng), ctx.sampleRate, 0.002, 0.05), scale * v.rng.range(lo, hi)), t, v.out);
   };

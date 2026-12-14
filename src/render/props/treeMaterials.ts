@@ -154,6 +154,81 @@ export interface BarkOptions {
   fade?: boolean;
   /** Paint the bark's color in the shader (BIRCH_F), keeping the set's relief. */
   paint?: 'birch';
+  /** Moss on the lower trunk and the tops of limbs, 0..1 (MOSS_F): wet forests. */
+  moss?: number;
+}
+
+/**
+ * Moss: patches on the trunk's foot, more on one side (the same compass side on every tree),
+ * thinning out upward over a meter or two with an edge broken by noise at two scales, and a few
+ * on the tops of limbs. Noise is in the tree's fitted space (meters), offset per tree, so there is
+ * no seam around the trunk and no two trees share a pattern. Keeps the bark's relief as shade.
+ */
+const MOSS_PARS_V = /* glsl */ `
+varying vec3 vAceMossP;
+varying vec3 vAceMossQ;
+varying vec3 vAceMossN;
+`;
+const MOSS_V = /* glsl */ `
+vAceMossP = aceTreeFit( vec3( position ) );
+vAceMossQ = vAceMossP;
+vAceMossN = normal;
+#ifdef USE_INSTANCING
+vAceMossQ += vec3( instanceMatrix[ 3 ].x, 0.0, instanceMatrix[ 3 ].z ) * 0.37;
+vAceMossN = mat3( instanceMatrix ) * normal;
+#endif
+`;
+const MOSS_PARS_F = /* glsl */ `
+uniform float uAceMoss;
+varying vec3 vAceMossP;
+varying vec3 vAceMossQ;
+varying vec3 vAceMossN;
+float aceMH( vec3 p ) {
+  p = fract( p * 0.3183099 + 0.1 ) * 17.0;
+  return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) );
+}
+float aceMN( vec3 x ) {
+  vec3 i = floor( x ), f = fract( x );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix(
+    mix( mix( aceMH( i ), aceMH( i + vec3( 1, 0, 0 ) ), f.x ), mix( aceMH( i + vec3( 0, 1, 0 ) ), aceMH( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+    mix( mix( aceMH( i + vec3( 0, 0, 1 ) ), aceMH( i + vec3( 1, 0, 1 ) ), f.x ), mix( aceMH( i + vec3( 0, 1, 1 ) ), aceMH( i + vec3( 1, 1, 1 ) ), f.x ), f.y ),
+    f.z );
+}
+`;
+const MOSS_F = /* glsl */ `
+#include <map_fragment>
+{
+  // Tongues that run up the bark, broken by a finer mottle.
+  float big = aceMN( vAceMossQ * vec3( 2.2, 0.45, 2.2 ) );
+  float fine = aceMN( vAceMossQ * vec3( 7.0, 3.0, 7.0 ) + 7.3 );
+  float patchy = 0.6 * big + 0.4 * fine;
+  vec2 nh = vAceMossN.xz;
+  float side = -nh.y / max( 1e-3, length( nh ) );
+  float h = vAceMossP.y;
+  // The edge wanders between about 0.4 and 2.5 m, higher on the mossy side, and the coat thins
+  // over 1.7 m below it, so it never stops at a line.
+  float edge = 0.4 + 1.5 * big + 0.5 * fine + 0.4 * side;
+  float rise = 1.0 - smoothstep( edge - 1.4, edge + 0.3, h );
+  // Share of bark covered: under half at the foot, less on the dry side.
+  float cover = ( 0.26 + 0.14 * side ) * rise;
+  float m = smoothstep( 0.82 - cover, 1.15 - cover, patchy + 0.12 * rise );
+  float top = smoothstep( 0.55, 0.9, vAceMossN.y ) * smoothstep( 0.6, 0.78, patchy ) * 0.7;
+  m = max( m, top ) * min( 0.85, uAceMoss * 1.2 );
+  float relief = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
+  vec3 moss = mix( vec3( 0.06, 0.08, 0.022 ), vec3( 0.15, 0.19, 0.055 ), clamp( relief * 2.2 + ( fine - 0.5 ) * 0.5, 0.0, 1.0 ) );
+  diffuseColor.rgb = mix( diffuseColor.rgb, moss, m );
+}
+`;
+
+function patchMoss(shader: WebGLProgramParametersWithUniforms, amount: number): void {
+  shader.uniforms.uAceMoss = { value: amount };
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\n${MOSS_PARS_V}`)
+    .replace('#include <project_vertex>', `#include <project_vertex>\n${MOSS_V}`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\n${MOSS_PARS_F}`)
+    .replace('#include <map_fragment>', MOSS_F);
 }
 
 /**
@@ -243,9 +318,10 @@ export function createBarkMaterial(opts: BarkOptions, wind: WindUniforms): TreeM
     patchVertex(shader, wind);
     if (opts.fade) patchFade(shader);
     if (opts.paint === 'birch') patchBirch(shader);
+    else if (opts.moss) patchMoss(shader, opts.moss);
   };
-  // A painted bark is its own program; the others keep theirs exactly.
-  const key = (opts.fade ? 'ace-bark-fade' : 'ace-bark') + (opts.paint ? `-${opts.paint}` : '');
+  // A painted or mossy bark is its own program; the others keep theirs exactly.
+  const key = (opts.fade ? 'ace-bark-fade' : 'ace-bark') + (opts.paint ? `-${opts.paint}` : opts.moss ? `-moss${opts.moss}` : '');
   material.customProgramCacheKey = () => key;
   const depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
   depth.onBeforeCompile = (shader) => patchVertex(shader, wind);

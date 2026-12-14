@@ -221,6 +221,19 @@ function shading(world: HoleWorld, rot: number): Shading {
   return out;
 }
 
+/**
+ * Folds a coordinate back into [lo, hi] as a mirror would, again and again: past the bounds the map
+ * borrows the hillshade at the mirrored point. The world's own heights there cost far too much to
+ * sample per map, and a flat fill read as a slab.
+ */
+function fold(v: number, lo: number, hi: number): number {
+  const L = hi - lo;
+  if (!(L > 0)) return lo;
+  let u = (v - lo) % (2 * L);
+  if (u < 0) u += 2 * L;
+  return lo + (u > L ? 2 * L - u : u);
+}
+
 const GROUND_CACHE = new WeakMap<HoleWorld, { key: string; image: OffscreenCanvas }>();
 
 function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, pr: number): void {
@@ -262,9 +275,23 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
     if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) {
       const wet = internals ? internals.water.count > 0 && internals.water.contains(x, z) : false;
       // Water past the bounds is the open sea or a creek running on: show it at depth.
-      const base = wet ? deep : off;
-      const k = wet ? 1 : 0.72;
-      out[0] = base[0] * k; out[1] = base[1] * k; out[2] = base[2] * k;
+      if (wet) { out[0] = deep[0]; out[1] = deep[1]; out[2] = deep[2]; return; }
+      // Past the bounds there is only the off-fairway ground, and a flat fill there read as a slab.
+      // Keep a relief going (see fold), ease the edge's own colour into that ground over the first
+      // metres, and dim it gradually.
+      const ex = Math.min(b.maxX, Math.max(b.minX, x)), ez = Math.min(b.maxZ, Math.max(b.minZ, z));
+      const d = Math.hypot(x - ex, z - ez);
+      const ci = Math.min(g.cols - 1, Math.max(0, Math.round((fold(x, b.minX, b.maxX) - g.originX) / g.cell)));
+      const ri = Math.min(g.rows - 1, Math.max(0, Math.round((fold(z, b.minZ, b.maxZ) - g.originZ) / g.cell)));
+      const ni = ri * g.cols + ci;
+      // The borrowed relief eases to half its strength farther out, so its mirroring does not show.
+      const sh = g.surface[ni] === waterCode ? 1 : 1 + (shade[ni] - 1) * (1 - 0.5 * Math.min(1, d / 60));
+      const ei = Math.min(g.rows - 1, Math.max(0, Math.round((ez - g.originZ) / g.cell))) * g.cols
+        + Math.min(g.cols - 1, Math.max(0, Math.round((ex - g.originX) / g.cell)));
+      nodeColor(ei, rgb);
+      const t = Math.min(1, d / 8);
+      const k = 1 - 0.22 * Math.min(1, d / 40);
+      for (let q = 0; q < 3; q++) out[q] = (rgb[q] + (off[q] * sh - rgb[q]) * t) * k;
       return;
     }
     const fx = (x - g.originX) / g.cell;
@@ -636,9 +663,61 @@ function drawWalls(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame,
   ctx.restore();
 }
 
+const BOUNDS_RUNS = new WeakMap<HoleWorld, Vec2[][] | null>();
+
+/**
+ * The bounds' edge in runs over dry ground, or null when it is dry all round. The sea and a creek
+ * running on past the bounds have no fence: a ruled line across open water read as a drawing error.
+ * Found once per hole (the HUD redraws the map on every aim change).
+ */
+function dryBoundsRuns(world: HoleWorld): Vec2[][] | null {
+  if (BOUNDS_RUNS.has(world)) return BOUNDS_RUNS.get(world)!;
+  const b = world.bounds;
+  const corners = [{ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ }];
+  const pts: Vec2[] = [];
+  const dry: boolean[] = [];
+  for (let e = 0; e < 4; e++) {
+    const a = corners[e], c = corners[(e + 1) % 4];
+    const n = Math.max(1, Math.ceil(Math.hypot(c.x - a.x, c.z - a.z) / 2));
+    for (let i = 0; i < n; i++) {
+      const x = a.x + ((c.x - a.x) * i) / n, z = a.z + ((c.z - a.z) * i) / n;
+      pts.push({ x, z });
+      dry.push(!(world.waterLevelAt(x, z) > -Infinity));
+    }
+  }
+  const start = dry.indexOf(false);
+  let runs: Vec2[][] | null = null;
+  if (start >= 0) {
+    runs = [];
+    let run: Vec2[] | null = null;
+    // From a wet point once round, so no run is split where the loop closes.
+    for (let j = 1; j <= pts.length; j++) {
+      const i = (start + j) % pts.length;
+      if (dry[i]) {
+        if (!run) { run = []; runs.push(run); }
+        run.push(pts[i]);
+      } else run = null;
+    }
+  }
+  BOUNDS_RUNS.set(world, runs);
+  return runs;
+}
+
 function drawBoundsVeil(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
   const b = world.bounds;
-  polyPath(ctx, f, [{ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ }]);
+  const runs = dryBoundsRuns(world);
+  if (!runs) polyPath(ctx, f, [{ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ }]);
+  else {
+    ctx.beginPath();
+    for (const run of runs) {
+      if (run.length < 2) continue;
+      run.forEach((p, i) => {
+        const q = f.toScreen(p.x, p.z);
+        if (i === 0) ctx.moveTo(q.x, q.y);
+        else ctx.lineTo(q.x, q.y);
+      });
+    }
+  }
   ctx.strokeStyle = 'rgba(52, 50, 49, 0.55)';
   ctx.lineWidth = Math.max(1, unit);
   ctx.setLineDash([4 * unit, 3 * unit]);

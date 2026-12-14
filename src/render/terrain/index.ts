@@ -8,15 +8,19 @@
  */
 import { Group, type Object3D, type PerspectiveCamera, type Vector4 } from 'three';
 import type { GameRenderer, HoleWorld, WindState } from '../../core/types';
+import { job } from '../jobs';
+import { pace } from '../pace';
 import { asAceRenderer } from '../renderer';
 import { createBackdrop } from './backdrop';
 import { createGrass } from './grass';
 import { createLines } from './lines';
 import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
+import { takeGround } from './groundData';
 import { THEME_GROUND } from './layers';
 import { marshField } from './marsh';
 import { createMarshTufts, createReeds, REED_FOLD, TUFT_STEMS } from './reeds';
 import { buildSplat } from './splat';
+import { takeSplat } from './splatData';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
 import { createWater, seaOutline } from './water';
 
@@ -46,17 +50,22 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
   const disposers: (() => void)[] = [];
   try {
     const [arrays, noise, waterNormals] = await Promise.all([arraysRef.value, noiseRef.value, waterRef?.value ?? null]);
-    const splat = buildSplat(world);
+    await pace();
+    // Made by the preview worker with the ground's geometry, when it was asked for; else made here.
+    const splat = job('build: splat', () => takeSplat(world) ?? buildSplat(world));
     disposers.push(() => splat.dispose());
 
     const sea: SeaInfo | null = seaOutline(world);
 
-    const marsh = marshField(world);
-    const ground = createGroundMaterial({
-      world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, rockSideLayer: arrays.rockSideLayer, sea, marsh,
-    });
+    await pace();
+    const marsh = job('build: marsh', () => marshField(world));
+    const ground = job('build: ground material', () => createGroundMaterial({
+      world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, rockSideLayer: arrays.rockSideLayer, pathLayer: arrays.pathLayer, sea, marsh,
+    }));
     disposers.push(() => ground.dispose());
-    const meshes = makeGroundMeshes(world, ground.material, sea);
+    await pace();
+    // Made by the preview worker while the hole was built, when it was asked for; else made here.
+    const meshes = job('build: ground meshes', () => makeGroundMeshes(world, ground.material, sea, takeGround(world)));
     disposers.push(() => {
       meshes.grid.geometry.dispose();
       meshes.skirt.geometry.dispose();
@@ -67,28 +76,33 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     root.add(meshes.grid, meshes.skirt);
     debugViews.set(root, (m) => ground.setDebug(m));
 
-    const grass = createGrass({ world, splat, noise, shared: ground.uniforms, marsh: marsh !== null });
+    await pace();
+    const grass = job('build: grass', () => createGrass({ world, splat, noise, shared: ground.uniforms, marsh: marsh !== null }));
     disposers.push(() => grass.dispose());
     root.add(...grass.meshes);
 
+    await pace();
     const water = waterNormals
-      ? createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes })
+      ? job('build: water', () => createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes }))
       : null;
     if (water?.mesh) root.add(water.mesh);
     if (water) disposers.push(() => water.dispose());
 
-    const reeds = createReeds(world, ground.uniforms);
+    await pace();
+    const reeds = job('build: reeds', () => createReeds(world, ground.uniforms));
     if (reeds.mesh) root.add(reeds.mesh);
     disposers.push(() => reeds.dispose());
-    const tufts = createMarshTufts(world, marsh, ground.uniforms);
+    const tufts = job('build: reeds', () => createMarshTufts(world, marsh, ground.uniforms));
     if (tufts.mesh) root.add(tufts.mesh);
     disposers.push(() => tufts.dispose());
 
-    const lines = createLines(world);
+    await pace();
+    const lines = job('build: lines', () => createLines(world));
     root.add(lines.object);
     disposers.push(() => lines.dispose());
 
-    const backdrop = createBackdrop(ace, world, sea);
+    await pace();
+    const backdrop = job('build: backdrop', () => createBackdrop(ace, world, sea));
     root.add(...backdrop.object);
     disposers.push(() => backdrop.dispose());
 

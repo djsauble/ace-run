@@ -109,6 +109,20 @@ class Spacing {
 }
 
 export function growVegetation(inp: VegInput): VegOutput {
+  const it = growVegetationSteps(inp, never);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+const never = () => false;
+
+/**
+ * growVegetation in pieces: it pauses (yields) wherever `due()` says the caller's time is up, and
+ * resumes where it stopped. The result does not depend on where it paused.
+ */
+export function* growVegetationSteps(inp: VegInput, due: () => boolean): Generator<void, VegOutput> {
   const { hole, theme, path, bounds, grid } = inp;
   const veg = hole.vegetation;
   const root = createRng(hashSeed(inp.seed, 'veg'));
@@ -290,6 +304,7 @@ export function growVegetation(inp: VegInput): VegOutput {
       const t = order[i]; order[i] = order[j]; order[j] = t;
     }
     for (let q = 0; q < order.length; q++) {
+      if ((q & 63) === 0 && due()) yield;
       const cell = order[q];
       const cx = cell % cols;
       const cz = (cell - cx) / cols;
@@ -363,6 +378,7 @@ export function growVegetation(inp: VegInput): VegOutput {
     const rows = Math.floor((bounds.maxZ - bounds.minZ) / scs);
     const spDef = SPECIES[theme.shrubSpecies];
     for (let cz = 0; cz < rows; cz++) {
+      if (due()) yield;
       for (let cx = 0; cx < cols; cx++) {
         const x = bounds.minX + (cx + shrubRng.next()) * scs;
         const z = bounds.minZ + (cz + shrubRng.next()) * scs;
@@ -403,6 +419,7 @@ export function growVegetation(inp: VegInput): VegOutput {
     const cols = Math.floor((bounds.maxX - bounds.minX) / rcs);
     const rows = Math.floor((bounds.maxZ - bounds.minZ) / rcs);
     for (let cz = 0; cz < rows; cz++) {
+      if (due()) yield;
       for (let cx = 0; cx < cols; cx++) {
         const x = bounds.minX + (cx + looseRng.next()) * rcs;
         const z = bounds.minZ + (cz + looseRng.next()) * rcs;

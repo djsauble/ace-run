@@ -65,6 +65,8 @@ export function createFlightFx(gr: GameRenderer): FlightFx {
 export function createAceFlightFx(gr: GameRenderer): AceFlightFx {
   const root = new Group();
   root.name = 'flight-fx';
+  // Aids on the screen, not things in the world: the water's mirror leaves them out.
+  root.userData.noMirror = true;
   gr.scene?.add(root);
 
   let world: HoleWorld | null = registeredWorld(gr);

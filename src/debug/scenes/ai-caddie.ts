@@ -2,10 +2,11 @@
  * The caddie at work on one hole: the planned line of every throw in a perfect bot round, the
  * flight that actually happened, and a scatter of casual-persona drives from the tee.
  *
- *   /?scene=ai-caddie&course=cedar-hollow&hole=9&golfer=bo[&difficulty=amateur][&persona=casual][&n=60][&seed=1][&wind=default]
+ *   /?scene=ai-caddie&course=cedar-hollow&hole=9&golfer=bo[&difficulty=amateur][&persona=casual][&n=60][&seed=1][&wind=default][&lie=x,z]
  *
  * Lime: the caddie's perfect line for each throw, ending at the planned rest. White dashes: the
- * throw as flown. Dots: casual drives from the tee, by outcome.
+ * throw as flown. Dots: casual drives from the tee, by outcome (a wall counts before a tree). With
+ * `lie`, the caddie's plan from that spot too, in sky blue, with its note at the top of the panel.
  */
 import { executePlan, PERFECT_PERSONA, planShot, simulateRoundWith, type ThrowTrace } from '../../ai';
 import { PLAYER_COLORS } from '../../core/constants';
@@ -15,17 +16,20 @@ import type { BotPersona, DebugScene, DifficultyId, RoundConfig, ThrowResult, Ve
 import { buildHoleWorld, drawHoleMap, holeMapFrame, type HoleMapOptions } from '../../course';
 import { COURSES } from '../../courses';
 import { DIFFICULTIES, golferById, PERSONAS } from '../../data';
+import { makeLie } from '../../game';
 import { simulateThrow } from '../../physics/sim';
 import { computeRelease } from '../../physics/throwModel';
 
 const INK = '#343231';
 const PAPER = '#FAF9F6';
 const LIME = '#32CD32';
+const SKY = '#7EC8E3';
 const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
 const OUTCOME = {
   fairway: '#FAF9F6',
   rough: '#F2A541',
   tree: '#E86A92',
+  wall: '#9B8CF2',
   ob: '#B8432F',
 } as const;
 
@@ -79,10 +83,17 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     const r = simulateThrow(world, tee.wind, disc, release, { seed: hashSeed(seed, 'scatterSim', i) });
     const p = r.rest.position;
     const tree = r.events.some((e) => e.type === 'trunk' || e.type === 'foliage');
+    const wall = r.events.some((e) => e.type === 'wall');
     const ob = r.rest.inWater || world.obAt(p.x, p.z) === 1;
     const s = r.rest.surface;
-    drives.push({ rest: p, kind: ob ? 'ob' : tree ? 'tree' : s === 'fairway' || s === 'green' ? 'fairway' : 'rough' });
+    drives.push({ rest: p, kind: ob ? 'ob' : wall ? 'wall' : tree ? 'tree' : s === 'fairway' || s === 'green' ? 'fairway' : 'rough' });
   }
+
+  // The caddie from a spot the URL names, in the tee's wind.
+  const lieParam = params.get('lie')?.split(',').map(Number);
+  const extra = lieParam && lieParam.length === 2 && lieParam.every(Number.isFinite)
+    ? planShot({ ...tee, lie: makeLie(tee.world, lieParam[0], lieParam[1], false, golfer) })
+    : null;
 
   /* Canvas. */
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -159,6 +170,27 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     ctx.fillText(String(i + 1), lp.x, lp.y + 0.5 * dpr);
   });
 
+  if (extra) {
+    const pred = extra.prediction;
+    ctx.strokeStyle = SKY;
+    ctx.lineWidth = 3 * dpr;
+    ctx.beginPath();
+    for (let k = 0; k < pred.count; k++) {
+      const p = sc(pred.points[k * 3], pred.points[k * 3 + 2]);
+      if (k === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    const pr = sc(pred.rest.x, pred.rest.z);
+    ctx.lineTo(pr.x, pr.y);
+    ctx.stroke();
+    ring(ctx, pr.x, pr.y, 5 * dpr, SKY);
+    const lp = sc(lieParam![0], lieParam![1]);
+    ctx.fillStyle = SKY;
+    ctx.beginPath();
+    ctx.arc(lp.x, lp.y, 6 * dpr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   /* Panel. */
   const panel = document.createElement('div');
   Object.assign(panel.style, {
@@ -174,6 +206,12 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     <div style="font-size:26px">${hole.number}. ${hole.name}</div>
     <div style="font-size:17px">Par ${hole.par} · ${world.lengthM.pro.toFixed(0)} m · perfect round ${player.scores[0]} (${formatToPar(player.toPar)})</div>`;
   panel.append(head);
+  if (extra) {
+    const e = document.createElement('div');
+    Object.assign(e.style, { borderLeft: `5px solid ${SKY}`, paddingLeft: '12px', marginBottom: '12px' });
+    e.innerHTML = `<span style="opacity:.75">From ${lieParam![0].toFixed(1)}, ${lieParam![1].toFixed(1)} · ${extra.kind} · ${(extra.power * 100).toFixed(0)}%</span><br>${escape(extra.note)}`;
+    panel.append(e);
+  }
   const list = document.createElement('ol');
   Object.assign(list.style, { margin: '0 0 14px 0', paddingLeft: '22px' });
   traces.forEach((t, i) => {
@@ -184,7 +222,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     list.append(li);
   });
   panel.append(list);
-  const counts = { fairway: 0, rough: 0, tree: 0, ob: 0 };
+  const counts = { fairway: 0, rough: 0, tree: 0, wall: 0, ob: 0 };
   let dist = 0;
   for (const d of drives) {
     counts[d.kind]++;
@@ -193,7 +231,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const sum = document.createElement('div');
   sum.innerHTML = `<div style="font-size:17px;margin-bottom:4px">${n} ${persona.label.toLowerCase()} drives: ${escape(plan.note)}</div>`
     + `<div>${legend(OUTCOME.fairway, `fairway or green ${counts.fairway}`)} ${legend(OUTCOME.rough, `rough ${counts.rough}`)} `
-    + `${legend(OUTCOME.tree, `touched a tree ${counts.tree}`)} ${legend(OUTCOME.ob, `out or wet ${counts.ob}`)}</div>`
+    + `${legend(OUTCOME.tree, `touched a tree ${counts.tree}`)} ${legend(OUTCOME.wall, `met a wall ${counts.wall}`)} ${legend(OUTCOME.ob, `out or wet ${counts.ob}`)}</div>`
     + `<div style="opacity:.75;margin-top:4px">mean ${(dist / n).toFixed(0)} m · round ${roundMs.toFixed(0)} ms</div>`;
   panel.append(sum);
   root.append(panel);

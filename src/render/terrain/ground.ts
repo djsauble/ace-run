@@ -17,7 +17,7 @@ import {
   type DataArrayTexture,
   type IUniform,
 } from 'three';
-import type { HoleWorld, Vec2 } from '../../core/types';
+import type { HoleWorld, ThemeId, Vec2 } from '../../core/types';
 import { SLOT_COUNT, SLOTS, THEME_GROUND, SETS, skirtRings, type SetId, type ThemeGround } from './layers';
 import {
   GROUND_AO,
@@ -233,8 +233,15 @@ export interface GroundMaterialInputs {
   noise: DataTexture;
   slotLayer: number[];
   rockSideLayer: number;
+  /** Array layer of the path slot (paving, and the ground under brick, railings, and posts). */
+  pathLayer: number;
   sea: SeaInfo | null;
 }
+
+/** Each theme's shader branch (groundShader.ts); the forest is the base. */
+const THEME_DEFINE: Record<ThemeId, string | null> = { forest: null, links: 'ACE_LINKS', desert: 'ACE_DESERT', urban: 'ACE_URBAN', highlands: 'ACE_HIGHLANDS' };
+/** How strongly fallen needles and leaves read on the ground. A park is swept; a moor has none. */
+const LITTER: Record<ThemeId, number> = { forest: 0.85, links: 0, desert: 0.35, urban: 0, highlands: 0 };
 
 export interface GroundMaterial {
   material: MeshStandardMaterial;
@@ -252,8 +259,10 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
   const look = THEME_GROUND[world.theme];
   const g = world.grid;
   const teeVec = (t: HoleWorld['tees']['pro']) => new Vector4(t.x, t.z, Math.sin(t.heading), -Math.cos(t.heading));
-  const slotTint = SLOTS.map((s) => {
-    const sl = look.slots[s];
+  // A hole with paving or walls draws one slot more: the path, last.
+  const paving = splat.paving;
+  const slotLooks = paving ? [...SLOTS.map((s) => look.slots[s]), look.path] : SLOTS.map((s) => look.slots[s]);
+  const slotTint = slotLooks.map((sl) => {
     const mean = SETS[sl.set as SetId].mean;
     return new Vector3(sl.color[0] / mean[0], sl.color[1] / mean[1], sl.color[2] / mean[2]);
   });
@@ -268,16 +277,16 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     uGrid: { value: { x: g.originX, y: g.originZ, z: 1 / (g.cols * g.cell), w: 1 / (g.rows * g.cell) } },
     uGridCell: { value: { x: g.cell, y: 0.5 * g.cell } },
     uBounds: { value: { x: world.bounds.minX, y: world.bounds.minZ, z: world.bounds.maxX, w: world.bounds.maxZ } },
-    uSlotLayer: { value: inp.slotLayer.slice() },
-    uSlotScale: { value: SLOTS.map((s) => 1 / SETS[look.slots[s].set as SetId].tile) },
+    uSlotLayer: { value: paving ? [...inp.slotLayer, inp.pathLayer] : inp.slotLayer.slice() },
+    uSlotScale: { value: slotLooks.map((sl) => 1 / SETS[sl.set as SetId].tile) },
     uSlotTint: { value: slotTint },
-    uSlotRough: { value: SLOTS.map((s) => look.slots[s].rough) },
-    uSlotBump: { value: SLOTS.map((s) => look.slots[s].bump) },
+    uSlotRough: { value: slotLooks.map((sl) => sl.rough) },
+    uSlotBump: { value: slotLooks.map((sl) => sl.bump) },
     uTee: { value: [teeVec(world.tees.pro), teeVec(world.tees.am)] },
     uTeeHalf: { value: { x: world.tees.pro.width / 2, y: world.tees.pro.length / 2 } },
     uGreen: { value: { x: world.basket.x, y: world.basket.z, z: world.greenRadius, w: 1 } },
-    uLook: { value: { x: world.theme === 'forest' ? 0.85 : world.theme === 'desert' ? 0.35 : 0, y: inp.sea?.level ?? -1e4, z: inp.sea ? 1 : 0, w: 0 } },
-    uSlotTurf: { value: SLOTS.map((s) => look.turf[s]) },
+    uLook: { value: { x: LITTER[world.theme], y: inp.sea?.level ?? -1e4, z: inp.sea ? 1 : 0, w: 0 } },
+    uSlotTurf: { value: paving ? [...SLOTS.map((s) => look.turf[s]), 0] : SLOTS.map((s) => look.turf[s]) },
     uHueLush: { value: new Vector3(...look.hue.lush) },
     uHueDry: { value: new Vector3(...look.hue.dry) },
     uRockSide: { value: inp.rockSideLayer },
@@ -292,15 +301,21 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     uMarshRust: { value: new Vector3(...look.marsh.rust) },
     uMarshPool: { value: new Vector3(...look.marsh.pool) },
     uMarshRef: { value: marshRef(look) },
+    tWall: { value: splat.wall },
   };
-  if (uniforms.uSlotLayer.value.length !== SLOT_COUNT) throw new Error('slot table mismatch');
+  if (uniforms.uSlotLayer.value.length !== SLOT_COUNT + (paving ? 1 : 0)) throw new Error('slot table mismatch');
 
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
   material.name = 'ace-ground';
   let detail: 'low' | 'full' = 'full';
-  const themeDefine: Record<string, string> = world.theme === 'links' ? { ACE_LINKS: '' } : world.theme === 'desert' ? { ACE_DESERT: '' } : {};
-  // Only a hole with a marsh pays for the marsh's texture read.
+  const themeDefine: Record<string, string> = {};
+  const td = THEME_DEFINE[world.theme];
+  if (td) themeDefine[td] = '';
+  // Only a hole with a marsh pays for the marsh's texture read; only one with paving or walls for
+  // the path slot, and only one with walls for the wall texture.
   if (marshTex) themeDefine.ACE_MARSH = '';
+  if (paving) themeDefine.ACE_PAVING = '';
+  if (splat.wall) themeDefine.ACE_WALLS = '';
   const applyDefines = () => {
     material.defines = detail === 'full' ? { ACE_ANTITILE: '', ACE_TRIPLANAR: '', ...themeDefine } : { ACE_TRIPLANAR: '', ...themeDefine };
     material.needsUpdate = true;
@@ -321,7 +336,7 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
       .replace('#include <opaque_fragment>', GROUND_DEBUG);
     if (look.fogScale !== 1) shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', GROUND_FOG);
   };
-  material.customProgramCacheKey = () => `ace-ground-${world.theme}-${detail}${marshTex ? '-marsh' : ''}`;
+  material.customProgramCacheKey = () => `ace-ground-${world.theme}-${detail}${marshTex ? '-marsh' : ''}${paving ? '-paving' : ''}${splat.wall ? '-walls' : ''}`;
   return {
     material,
     uniforms,
@@ -366,9 +381,12 @@ function marshTexture(f: MarshField): DataTexture {
   return t;
 }
 
-export function makeGroundMeshes(world: HoleWorld, material: MeshStandardMaterial, sea: SeaInfo | null): { grid: Mesh; skirt: Mesh } {
-  const gridGeo = buildGridGeometry(world);
-  const skirtGeo = buildSkirtGeometry(world, gridGeo, sea);
+/** `built` is the same geometry made elsewhere (the preview worker; see groundData.ts). */
+export function makeGroundMeshes(
+  world: HoleWorld, material: MeshStandardMaterial, sea: SeaInfo | null, built?: { grid: BufferGeometry; skirt: BufferGeometry },
+): { grid: Mesh; skirt: Mesh } {
+  const gridGeo = built?.grid ?? buildGridGeometry(world);
+  const skirtGeo = built?.skirt ?? buildSkirtGeometry(world, gridGeo, sea);
   const grid = new Mesh(gridGeo, material);
   grid.name = 'ace-ground';
   grid.receiveShadow = true;

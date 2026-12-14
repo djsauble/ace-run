@@ -4,15 +4,17 @@
  * itself when it ends; caps per sound and overall keep a burst of calls from piling up nodes.
  */
 import { clamp } from '../core/math';
-import { createRng } from '../core/rng';
+import { createRng, hashSeed } from '../core/rng';
 import { defaultSettings } from '../core/storage';
 import type { AudioEngine, MusicScene, SfxId, SurfaceType, ThemeId } from '../core/types';
 import { publicUrl } from '../core/url';
+import { jobEnd, jobStart, JOBS_ON } from '../render/jobs';
 import { createBed, type AmbienceBed } from './ambience';
 import { noiseBankJobs, ShotCache, Voice, type NoiseBank, type NoiseFill } from './dsp';
 import { createMusicPlayer, type MusicPlayer, type MusicStats } from './music';
 import { MUSIC_TRACKS, type MusicTrack } from './playlist';
-import { DEFAULT_INTENSITY, RECIPES, SHOTS, VOICE_CAP, type Recipe } from './sfx';
+import { renderOffThread, renderWorkerReady } from './renderClient';
+import { BASKET_SAMPLES, DEFAULT_INTENSITY, RECIPES, SHOTS, VOICE_CAP, type Recipe } from './sfx';
 
 interface SoundEntry {
   recipe: Recipe;
@@ -189,6 +191,8 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   let player: MusicPlayer | null = null;
   const busNodes: AudioNode[] = [];
   const rng = createRng(opts.seed ?? 0x5eed);
+  // rng.fork(label) is createRng(hashSeed(this base, 'fork', label)): a worker rebuilds a voice's stream from it.
+  const rngBase = hashSeed(opts.seed ?? 0x5eed);
   let serial = 0;
   let warned = false;
 
@@ -293,8 +297,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   /* ───────────── Warm-up ───────────── */
 
   function finish(fills: NoiseFill[]): void {
+    const j = jobStart();
     for (const f of fills) while (!f.step(Infinity));
     fills.length = 0;
+    jobEnd('sound: noise bank', j);
   }
 
   /** One small piece of the build: white noise first (effects need it), then one-shots, then beds. */
@@ -324,7 +330,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       let done = false;
       do done = warmStep();
       while (!done && performance.now() - t0 < budget);
+      jobEnd('sound: warm', t0);
       if (!done) scheduleWarm();
+      // A bed asked for while the noise was still being made starts now.
+      else if (wantAmbience.theme && !bed) applyAmbience();
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 250 });
     else setTimeout(run, 0);
@@ -449,8 +458,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     const recipe = entry.recipe;
     const now = ctx.currentTime;
     makeRoom(id, entry.cap, now);
+    const voiceSeed = hashSeed(rngBase, 'fork', serial);
     const v = new Voice(ctx, noise, rng.fork(serial++), now + LEAD, shots);
     const p: Playing = { id, v, stolen: false };
+    const offThread = realtime && !!BASKET_SAMPLES[id] && renderWorkerReady();
     try {
       const pan = ctx.createStereoPanner();
       pan.pan.value = clamp(o?.pan ?? 0, -1, 1);
@@ -458,7 +469,13 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       v.out.connect(pan);
       pan.connect(sfxBus);
       const intensity = clamp(Number.isFinite(o?.intensity) ? (o?.intensity as number) : DEFAULT_INTENSITY, 0, 1);
+      if (offThread) {
+        playRendered(p, id, voiceSeed, intensity);
+        return;
+      }
+      const j = jobStart();
       recipe(v, { intensity, surface: o?.surface });
+      if (JOBS_ON) jobEnd(`sound: ${id}`, j);
     } catch (err) {
       if (!warned) {
         warned = true;
@@ -478,6 +495,42 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
         if (--left === 0) disposeVoice(p);
       };
     }
+  }
+
+  /**
+   * A basket sound rendered in the worker: the voice waits, panned and counted, and plays the samples
+   * the page would have made as soon as they come back (a frame or so after the hit).
+   */
+  function playRendered(p: Playing, id: string, seed: number, intensity: number): void {
+    const v = p.v;
+    const c = ctx!;
+    // Kept alive for the sweep until the samples come.
+    v.end = c.currentTime + 2;
+    playing.push(p);
+    void renderOffThread({ kind: 'sfx', sound: id, seed, sr: c.sampleRate, intensity }).then((data) => {
+      if (p.stolen || v.done || !ctx) return;
+      if (!data) {
+        // No worker after all: render it here, late.
+        try {
+          RECIPES[id as SfxId]?.(v, { intensity, surface: undefined });
+        } catch {
+          disposeVoice(p);
+          return;
+        }
+      } else {
+        v.samples(data, Math.max(v.t0, c.currentTime + LEAD), v.out);
+      }
+      let left = v.sources.length;
+      if (left === 0) {
+        disposeVoice(p);
+        return;
+      }
+      for (const s of v.sources) {
+        s.onended = () => {
+          if (--left === 0) disposeVoice(p);
+        };
+      }
+    });
   }
 
   /* ───────────── Flight whir ───────────── */
@@ -576,11 +629,20 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       fadingBeds.push({ bed, end: bed.fadeOut(now, 1.2) });
       bed = null;
     }
-    // A bed asked for before the warm-up built its noise finishes it here. The game asks while a
-    // round loads, long after the boot-time warm-up, so this only blocks in labs and tests.
+    // A bed needs the long noise. Asked for before the warm-up has made it, it waits for the warm-up
+    // (which starts it) rather than make the rest at once on this frame.
+    if (theme && (whiteFills.length || wideFills.length)) {
+      scheduleWarm();
+      return;
+    }
     if (theme) {
-      bed = createBed(ctx, noise, rng.fork(`bed${serial++}`), theme, ambBus, wind, now + LEAD);
+      const j = jobStart();
+      const label = `bed${serial++}`;
+      // A live page renders the bed's far calls in the worker, from the bed's own seed.
+      const seed = realtime && renderWorkerReady() ? hashSeed(rngBase, 'fork', label) : undefined;
+      bed = createBed(ctx, noise, rng.fork(label), theme, ambBus, wind, now + LEAD, seed);
       bed.schedule(now + LOOKAHEAD);
+      jobEnd('sound: ambience bed', j);
       for (const name of mutedLayers) {
         const g = bed.layers()[name];
         if (g) g.gain.value = 0;
@@ -657,7 +719,9 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       if (!ctx) return;
       const now = ctx.currentTime;
       sweep(now);
+      const j = jobStart();
       bed?.schedule(now + LOOKAHEAD);
+      jobEnd('sound: ambience', j);
       player?.update();
     },
     musicStats() {

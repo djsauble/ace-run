@@ -509,12 +509,16 @@ const splash: Recipe = (v, o) => {
 
 /* ─────────────────────────────── Basket ─────────────────────────────── */
 
-const chains: Recipe = (v, o) => {
-  const sr = v.ctx.sampleRate;
-  const rng = v.rng;
-  const I = o.intensity;
+/*
+ * The basket's sounds are many partials rendered into a buffer: a chain hit costs several
+ * milliseconds. Each is a pure function of the sample rate, the voice's stream, and the intensity,
+ * so the engine can render it in a worker (render.worker.ts) and play the same samples.
+ */
+
+/** The chains, ready to play at the voice's start. */
+export function chainsSamples(sr: number, rng: Rng, I: number): Float32Array {
   const span = 0.3 + 0.75 * I;
-  const d = buf(v, span + 0.7);
+  const d = new Float32Array(Math.ceil((span + 0.7) * sr));
   addChainHits(d, sr, rng, { strikes: Math.round(12 + 48 * I), span, start: 0.002, amp: 1, ring: 0.8 + 0.4 * I });
   normalize(d, 0.32 + 0.28 * I);
   // The disc's thump into the chains, and its plastic slap. Added after the chains are leveled.
@@ -523,7 +527,11 @@ const chains: Recipe = (v, o) => {
   addClick(low, sr, 0, 0.5, 0.003, rng, 900);
   normalize(low, 0.1 + 0.12 * I);
   for (let i = 0; i < d.length; i++) d[i] += low[i];
-  v.samples(edgeFade(d, sr), v.t0, v.out);
+  return edgeFade(d, sr);
+}
+
+const chains: Recipe = (v, o) => {
+  v.samples(chainsSamples(v.ctx.sampleRate, v.rng, o.intensity), v.t0, v.out);
 };
 
 /** A few chain links knocked by a hit elsewhere on the basket. */
@@ -534,49 +542,57 @@ function jingle(d: Float32Array, sr: number, rng: Rng, n: number, amp: number): 
   for (let i = 0; i < d.length; i++) d[i] += j[i];
 }
 
-const cage: Recipe = (v, o) => {
-  const sr = v.ctx.sampleRate;
-  const rng = v.rng;
-  const d = buf(v, 1.0);
+/** A rendered hit at an exact peak, as playBuf plays it. */
+function leveled(d: Float32Array, sr: number, peak: number): Float32Array {
+  return normalize(edgeFade(d, sr), peak);
+}
+
+export function cageSamples(sr: number, rng: Rng, I: number): Float32Array {
+  const d = new Float32Array(Math.ceil(1.0 * sr));
   // Welded wire: a dull, low, quickly damped clang.
   const modes = struck(rng.range(230, 290), [1, 1.53, 2.31, 3.17, 4.12, 5.4], [0.7, 1, 0.75, 0.5, 0.35, 0.22], [0.18, 0.14, 0.1, 0.07, 0.05, 0.04], 0.001, rng);
   renderModes(d, sr, modes);
   addGlide(d, sr, 0, 1.2, 130, 75, 0.03, 0.035);
   addClick(d, sr, 0, 0.4, 0.0015, rng, 1200);
   normalize(d, 1);
-  jingle(d, sr, rng, Math.round(4 + 5 * o.intensity), 0.06);
-  playBuf(v, d, 0.36 + 0.34 * o.intensity);
-};
+  jingle(d, sr, rng, Math.round(4 + 5 * I), 0.06);
+  return leveled(d, sr, 0.36 + 0.34 * I);
+}
 
-const pole: Recipe = (v, o) => {
-  const sr = v.ctx.sampleRate;
-  const rng = v.rng;
-  const d = buf(v, 1.8);
+export function poleSamples(sr: number, rng: Rng, I: number): Float32Array {
+  const d = new Float32Array(Math.ceil(1.8 * sr));
   // A steel tube rings at free-free bar ratios.
   const modes = struck(rng.range(560, 680), [1, 2.756, 5.404, 8.933], [0.35, 1, 0.6, 0.3], [0.4, 0.34, 0.18, 0.09], 0.001, rng);
   modes.push({ f: rng.range(900, 1100), a: 0.3, tau: 0.01, t: 0.001 });
   renderModes(d, sr, modes);
   addClick(d, sr, 0, 0.7, 0.0005, rng);
   normalize(d, 1);
-  jingle(d, sr, rng, Math.round(4 + 4 * o.intensity), 0.1);
+  jingle(d, sr, rng, Math.round(4 + 4 * I), 0.1);
   // Its long ring made the pole the loudest basket sound, 1.7 LU over the chains at full strength
   // (offline, 400 ms loudness); 3 dB down keeps the chains on top.
-  playBuf(v, d, 0.21 + 0.25 * o.intensity);
-};
+  return leveled(d, sr, 0.21 + 0.25 * I);
+}
 
-const band: Recipe = (v, o) => {
-  const sr = v.ctx.sampleRate;
-  const rng = v.rng;
-  const d = buf(v, 0.8);
+export function bandSamples(sr: number, rng: Rng, I: number): Float32Array {
+  const d = new Float32Array(Math.ceil(0.8 * sr));
   // A thin painted steel ring: a short clank, mid-heavy.
   const modes = struck(rng.range(380, 460), [1, 2.2, 3.62, 5.1, 6.9], [0.7, 1, 0.7, 0.45, 0.3], [0.14, 0.11, 0.08, 0.06, 0.04], 0.001, rng);
   renderModes(d, sr, modes);
   addGlide(d, sr, 0, 0.8, 140, 85, 0.03, 0.03);
   addClick(d, sr, 0, 0.8, 0.0008, rng);
   normalize(d, 1);
-  jingle(d, sr, rng, Math.round(6 + 6 * o.intensity), 0.15);
-  playBuf(v, d, 0.35 + 0.35 * o.intensity);
+  jingle(d, sr, rng, Math.round(6 + 6 * I), 0.15);
+  return leveled(d, sr, 0.35 + 0.35 * I);
+}
+
+/** The basket's sounds by id, as pure renders. */
+export const BASKET_SAMPLES: Readonly<Record<string, (sr: number, rng: Rng, intensity: number) => Float32Array>> = {
+  chains: chainsSamples, cage: cageSamples, pole: poleSamples, band: bandSamples,
 };
+
+const cage: Recipe = (v, o) => v.samples(cageSamples(v.ctx.sampleRate, v.rng, o.intensity), v.t0, v.out);
+const pole: Recipe = (v, o) => v.samples(poleSamples(v.ctx.sampleRate, v.rng, o.intensity), v.t0, v.out);
+const band: Recipe = (v, o) => v.samples(bandSamples(v.ctx.sampleRate, v.rng, o.intensity), v.t0, v.out);
 
 /* ────────────────────────────── Gallery ─────────────────────────────── */
 

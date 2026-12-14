@@ -140,6 +140,32 @@ function plainFace(text: string, sub: string, bag: Bag): CanvasTexture {
   return texture(c, bag);
 }
 
+/** A tee label: the hole number large, what the tee is beside it, and the distance beneath. */
+function teeFace(number: string, label: [string, string], sub: string, bag: Bag): CanvasTexture {
+  const { c, ctx } = canvas(512, 256);
+  ctx.fillStyle = '#f4f1e8';
+  ctx.fillRect(0, 0, 512, 256);
+  ctx.strokeStyle = '#2e2a26';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 496, 240);
+  ctx.fillStyle = '#2e2a26';
+  ctx.textAlign = 'center';
+  ctx.font = `bold 150px ${SERIF}`;
+  ctx.fillText(number, 118, 168);
+  ctx.fillRect(214, 40, 5, 136);
+  ctx.textAlign = 'left';
+  // As large as fits between the rule and the border.
+  let px = 60;
+  const fits = () => Math.max(ctx.measureText(label[0]).width, ctx.measureText(label[1]).width) <= 250;
+  for (ctx.font = `bold ${px}px ${SERIF}`; px > 24 && !fits(); ) ctx.font = `bold ${(px -= 2)}px ${SERIF}`;
+  ctx.fillText(label[0], 236, 100);
+  ctx.fillText(label[1], 236, 160);
+  ctx.textAlign = 'center';
+  ctx.font = `34px ${SERIF}`;
+  ctx.fillText(sub, 256, 224);
+  return texture(c, bag);
+}
+
 /** A flat mesh that drapes over the ground, for paint. */
 function groundDecal(world: HoleWorld, cx: number, cz: number, w: number, h: number, angle: number, segs: number): PlaneGeometry {
   const g = new PlaneGeometry(w, h, segs, segs);
@@ -228,7 +254,7 @@ export async function createTeeKit(ace: AceRenderer, world: HoleWorld): Promise<
       post.position.x += Math.cos(-t.heading + 0.5) * s * (boardW / 2 - 0.08);
       post.position.z -= Math.sin(-t.heading + 0.5) * s * (boardW / 2 - 0.08);
     }
-    const face = id === 'pro' ? signFace(world, 'pro', bag) : plainFace(`${world.number} AM`, `${Math.round(world.lengthM.am * FT)} FT · ${Math.round(world.lengthM.am)} M`, bag);
+    const face = id === 'pro' ? signFace(world, 'pro', bag) : teeFace(String(world.number), ['AMATEUR', 'TEE'], `${Math.round(world.lengthM.am * FT)} FT · ${Math.round(world.lengthM.am)} M`, bag);
     const faceMat = new MeshStandardMaterial({ map: face, roughness: 0.7 });
     bag.mats.push(faceMat);
     // Box faces: +x, -x, +y, -y, +z (front), -z.

@@ -38,6 +38,7 @@ export const SETS = {
   slickrock: { base: 'ground/slickrock', tile: 3.4, mean: [0.515, 0.306, 0.17] },
   desertScree: { base: 'ground/desert_scree', tile: 2.2, mean: [0.248, 0.149, 0.086] },
   beachSand: { base: 'ground/beach_sand', tile: 2.6, mean: [0.151, 0.117, 0.079] },
+  asphalt: { base: 'ground/asphalt', tile: 3.0, mean: [0.104, 0.102, 0.09] },
 } as const satisfies Record<string, GroundSet>;
 export type SetId = keyof typeof SETS;
 
@@ -132,6 +133,11 @@ export interface MarshLook {
 
 export interface ThemeGround {
   slots: Record<Slot, SlotLook>;
+  /**
+   * Paving, and the ground under brick, railings, and posts: a tenth slot the shader adds only on a
+   * hole that has either, so holes without them draw exactly as before.
+   */
+  path: SlotLook;
   reeds: ReedLook;
   marsh: MarshLook;
   shore: ShoreLook;
@@ -186,6 +192,7 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       rock: { set: 'rockMoss', color: [0.11, 0.11, 0.075], rough: 1, bump: 1.2 },
       tee: TEE,
     },
+    path: { set: 'forestDirt', color: [0.06, 0.043, 0.026], rough: 0.9, bump: 1 },
     blades: {
       fairway: { height: 0.03, density: 0.35, base: [0.07, 0.11, 0.035], tip: [0.11, 0.16, 0.055] },
       green: { height: 0.018, density: 0.3, base: [0.07, 0.115, 0.035], tip: [0.1, 0.16, 0.05] },
@@ -239,6 +246,7 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       rock: { set: 'rockGrey', color: [0.2, 0.185, 0.16], rough: 1, bump: 1.1 },
       tee: TEE,
     },
+    path: { set: 'concrete', color: [0.24, 0.23, 0.21], rough: 1, bump: 0.6 },
     blades: {
       fairway: { height: 0.035, density: 0.4, base: [0.1, 0.105, 0.045], tip: [0.16, 0.155, 0.07] },
       green: { height: 0.016, density: 0.3, base: [0.08, 0.105, 0.04], tip: [0.12, 0.145, 0.06] },
@@ -258,15 +266,16 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       base: [0.025, 0.04, 0.015], tip: [0.075, 0.095, 0.035], head: [0.11, 0.08, 0.055], headShare: 0.22, plume: 1, dead: 0.12,
     },
     shore: { reach: 4.5, tint: [0.035, 0.05, 0.022], amount: 0.9 },
-    // Saltmarsh: cordgrass and sea rush in dark, glossy tussocks, glasswort reddening in the pans,
-    // and grey mud under a skim of water. Darker and greener than the straw fescue around it.
+    // Saltmarsh: cordgrass and sea rush in dark, olive tussocks, glasswort reddening in the pans,
+    // and grey mud, bare or under a skim of water. Darker and browner than the straw fescue around
+    // it, never a lawn's green.
     marsh: {
-      sward: [0.058, 0.079, 0.028], rust: [0.1, 0.055, 0.042], pool: [0.04, 0.04, 0.034],
+      sward: [0.044, 0.05, 0.024], rust: [0.085, 0.048, 0.034], pool: [0.034, 0.033, 0.028],
       tufts: {
-        spacing: 1.5, gaps: 0.5, height: [0.35, 0.75], reach: [0, 0],
-        base: [0.03, 0.045, 0.018], tip: [0.1, 0.12, 0.048], head: [0.1, 0.075, 0.045], headShare: 0.08, plume: 0, dead: 0.25,
+        spacing: 0.95, gaps: 0.8, height: [0.35, 0.8], reach: [0, 0],
+        base: [0.026, 0.032, 0.015], tip: [0.085, 0.09, 0.042], head: [0.1, 0.075, 0.045], headShare: 0.08, plume: 0, dead: 0.3,
       },
-      blades: { height: 0.26, density: 1, base: [0.04, 0.058, 0.022], tip: [0.11, 0.13, 0.05] },
+      blades: { height: 0.26, density: 1, base: [0.034, 0.042, 0.02], tip: [0.095, 0.1, 0.046] },
     },
     turf: { fairway: 1, green: 0.6, rough: 0.8, off: 0.3, offAlt: 0.3, dirt: 0, sand: 0, rock: 0, tee: 0 },
     hue: { lush: [0.93, 1.0, 0.88], dry: [1.22, 1.07, 0.77] },
@@ -281,17 +290,22 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
   // the fairway, pale gravel washes, slickrock ledges and canyon walls.
   desert: {
     slots: {
+      // Packed hardpan, a clearly paler straw band than the soil round it: the fairway is the line
+      // a player steers by, so it must read from the tee and from a lie (its edges stay frayed).
       fairway: { set: 'desertHardpan', color: [0.35, 0.265, 0.17], rough: 1, bump: 0.9 },
       green: { set: 'grassDry', color: [0.28, 0.215, 0.125], rough: 1, bump: 0.6 },
-      // Bunchgrass rough: darker and more golden than the pale hardpan beside it.
+      // Bunchgrass rough: darker and more golden than the pale hardpan, so the band keeps its edge.
       rough: { set: 'grassDry', color: [0.225, 0.155, 0.07], rough: 1, bump: 1 },
       off: { set: 'desertRed', color: [0.23, 0.1, 0.052], rough: 1, bump: 1 },
       offAlt: { set: 'desertScree', color: [0.22, 0.12, 0.068], rough: 1, bump: 1.1 },
       dirt: { set: 'desertRed', color: [0.23, 0.1, 0.052], rough: 1, bump: 1 },
+      // Wash floors: sorted sand and gravel, a shade darker than the fairway so a wash beside it
+      // never reads as more fairway (the lip shading in groundShader.ts gives the wash its edge).
       sand: { set: 'desertWash', color: [0.27, 0.19, 0.115], rough: 1, bump: 1 },
       rock: { set: 'slickrock', color: [0.34, 0.165, 0.085], rough: 1, bump: 1.2 },
       tee: TEE,
     },
+    path: { set: 'desertHardpan', color: [0.3, 0.23, 0.15], rough: 1, bump: 0.9 },
     blades: {
       fairway: { height: 0.07, density: 0.16, base: [0.15, 0.12, 0.07], tip: [0.4, 0.32, 0.17] },
       green: { height: 0.035, density: 0.55, base: [0.13, 0.11, 0.06], tip: [0.3, 0.25, 0.13] },
@@ -331,14 +345,126 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
     grassShare: [0.66, 0.34],
     rockSide: 'rockRed',
   },
-  // Placeholder: borrowed from links until the urban look is built.
-  get urban(): ThemeGround { return THEME_GROUND.links; },
-  // Placeholder: borrowed from links until the highlands look is built.
-  get highlands(): ThemeGround { return THEME_GROUND.links; },
+  // A city park: mown lawns in a deep, even green, park grass a little longer beside them, tarmac
+  // paths with clean edges, and earth banks round the ponds. No litter, no fescue, no dunes.
+  urban: {
+    slots: {
+      fairway: { set: 'grassMown', color: [0.066, 0.108, 0.03], rough: 1, bump: 0.7 },
+      green: { set: 'grassMown', color: [0.06, 0.11, 0.029], rough: 0.95, bump: 0.5 },
+      // Park grass: about a fifth darker and less even than the lawn, so the mown fairway reads as
+      // a lighter band from the tee and in the map, even in low golden light.
+      rough: { set: 'grassMown', color: [0.06, 0.08, 0.028], rough: 1, bump: 1 },
+      off: { set: 'grassMown', color: [0.07, 0.094, 0.033], rough: 1, bump: 1 },
+      offAlt: { set: 'grassMown', color: [0.078, 0.096, 0.036], rough: 1, bump: 1 },
+      // Bare earth, fine and swept: no leaf litter in a park.
+      dirt: { set: 'sand', color: [0.072, 0.058, 0.042], rough: 0.95, bump: 1.1 },
+      sand: { set: 'sand', color: [0.21, 0.18, 0.13], rough: 1, bump: 1 },
+      rock: { set: 'rockGrey', color: [0.16, 0.155, 0.145], rough: 1, bump: 1.1 },
+      tee: TEE,
+    },
+    path: { set: 'asphalt', color: [0.135, 0.132, 0.124], rough: 1, bump: 0.8 },
+    blades: {
+      fairway: { height: 0.03, density: 0.42, base: [0.06, 0.1, 0.03], tip: [0.09, 0.15, 0.045] },
+      green: { height: 0.016, density: 0.3, base: [0.06, 0.1, 0.03], tip: [0.085, 0.145, 0.042] },
+      rough: { height: 0.085, density: 0.9, base: [0.06, 0.09, 0.03], tip: [0.1, 0.14, 0.048] },
+      off: { height: 0.085, density: 0.9, base: [0.06, 0.09, 0.03], tip: [0.1, 0.14, 0.048] },
+      offAlt: { height: 0.09, density: 0.9, base: [0.065, 0.09, 0.032], tip: [0.11, 0.14, 0.05] },
+    },
+    water: {
+      pond: { scatter: [0.012, 0.024, 0.02], absorb: 1.4 },
+      creek: { scatter: [0.016, 0.024, 0.02], absorb: 1.2 },
+      sea: { scatter: [0.008, 0.028, 0.04], absorb: 0.8 },
+      mirror: { canopy: [0.1, 0.14, 0.085], bank: [0.1, 0.12, 0.07], trunk: [0.12, 0.09, 0.07], haze: [0.66, 0.68, 0.68], skyline: 0.06, wall: 5 },
+    },
+    // Yellow flag and a few reeds in clumps at a park pond's margin, most of the edge left open.
+    reeds: {
+      spacing: 0.7, gaps: 0.55, height: [0.6, 1.1], reach: [0.3, 0.6],
+      base: [0.025, 0.045, 0.015], tip: [0.07, 0.1, 0.035], head: [0.12, 0.09, 0.02], headShare: 0.06, plume: 0, dead: 0.08,
+    },
+    shore: { reach: 2.5, tint: [0.05, 0.042, 0.028], amount: 0.6 },
+    // A wet meadow, if a park has one: rushes and flag on dark soil.
+    marsh: {
+      sward: [0.05, 0.07, 0.025], rust: [0.08, 0.055, 0.03], pool: [0.025, 0.025, 0.02],
+      tufts: {
+        spacing: 1.4, gaps: 0.5, height: [0.4, 0.8], reach: [0, 0],
+        base: [0.025, 0.045, 0.015], tip: [0.08, 0.11, 0.04], head: [0.07, 0.05, 0.025], headShare: 0.05, plume: 0, dead: 0.12,
+      },
+      blades: { height: 0.22, density: 1, base: [0.035, 0.06, 0.02], tip: [0.08, 0.12, 0.04] },
+    },
+    // A watered park keeps its color: little drift, no dry patches to speak of.
+    turf: { fairway: 0.45, green: 0.35, rough: 0.7, off: 0.7, offAlt: 0.7, dirt: 0, sand: 0, rock: 0, tee: 0 },
+    hue: { lush: [0.92, 1.0, 0.94], dry: [1.12, 1.05, 0.84] },
+    fogEdge: [700, 1100],
+    skirtReach: 850,
+    fogScale: 1,
+    clump: [0.6, 0.5, 0.3, 0.7],
+    tuftWidth: 0,
+    grassShare: [0.7, 0.3],
+  },
+  // Open moor: cropped turf paler and yellower than a lawn, tussocky moor grass beside it, a carpet
+  // of heather in bloom on dark peat off every fairway, grey granite, and black peat banks.
+  highlands: {
+    slots: {
+      fairway: { set: 'grassMown', color: [0.112, 0.116, 0.054], rough: 1, bump: 0.8 },
+      green: { set: 'grassMown', color: [0.094, 0.11, 0.046], rough: 0.95, bump: 0.5 },
+      rough: { set: 'grassDry', color: [0.11, 0.104, 0.054], rough: 1, bump: 1 },
+      // Heather: the shader lays the bloom over this dark ground (groundShader.ts, ACE_HIGHLANDS).
+      // Rough, heather, and bleached grass share one scan and one sample, and so this bump.
+      off: { set: 'grassDry', color: [0.05, 0.042, 0.03], rough: 1, bump: 1.15 },
+      // Bleached moor grass showing through the heather.
+      offAlt: { set: 'grassDry', color: [0.1, 0.096, 0.064], rough: 1, bump: 1 },
+      dirt: { set: 'forestDirt', color: [0.032, 0.024, 0.017], rough: 0.85, bump: 1 },
+      sand: { set: 'sand', color: [0.2, 0.175, 0.13], rough: 1, bump: 1 },
+      // Weathered granite, mid-grey: pale only where lichen takes it (groundShader.ts).
+      rock: { set: 'rockGrey', color: [0.105, 0.098, 0.088], rough: 1, bump: 1.2 },
+      tee: TEE,
+    },
+    path: { set: 'desertScree', color: [0.15, 0.135, 0.11], rough: 1, bump: 1 },
+    blades: {
+      fairway: { height: 0.025, density: 0.35, base: [0.09, 0.095, 0.04], tip: [0.15, 0.15, 0.065] },
+      green: { height: 0.015, density: 0.3, base: [0.075, 0.095, 0.038], tip: [0.12, 0.14, 0.055] },
+      rough: { height: 0.3, density: 0.9, base: [0.08, 0.08, 0.04], tip: [0.24, 0.21, 0.11] },
+      // Heather sprigs (grass.ts draws them stiff and leafy): dark stems under purple bloom.
+      off: { height: 0.26, density: 1, base: [0.034, 0.034, 0.017], tip: [0.15, 0.064, 0.112] },
+      offAlt: { height: 0.32, density: 0.85, base: [0.09, 0.085, 0.045], tip: [0.27, 0.23, 0.13] },
+    },
+    water: {
+      pond: { scatter: [0.02, 0.014, 0.008], absorb: 2.0 },
+      creek: { scatter: [0.03, 0.022, 0.012], absorb: 1.6 },
+      sea: { scatter: [0.008, 0.024, 0.034], absorb: 0.9 },
+      mirror: { canopy: [0.1, 0.1, 0.07], bank: [0.08, 0.06, 0.05], trunk: [0.1, 0.08, 0.07], haze: [0.7, 0.72, 0.75], skyline: 0.07, wall: 0 },
+    },
+    // Soft rush in dark clumps along the burns and the loch.
+    reeds: {
+      spacing: 0.6, gaps: 0.4, height: [0.5, 0.95], reach: [0.3, 0.9],
+      base: [0.022, 0.035, 0.014], tip: [0.06, 0.08, 0.03], head: [0.07, 0.05, 0.025], headShare: 0.12, plume: 0, dead: 0.2,
+    },
+    shore: { reach: 3, tint: [0.03, 0.024, 0.016], amount: 0.85 },
+    // A peat bog: near-black mud, dark pools, and rusty sedge and cotton grass in tussocks.
+    marsh: {
+      sward: [0.042, 0.038, 0.02], rust: [0.085, 0.05, 0.026], pool: [0.01, 0.009, 0.007],
+      tufts: {
+        spacing: 1.4, gaps: 0.45, height: [0.35, 0.7], reach: [0, 0],
+        base: [0.03, 0.028, 0.012], tip: [0.12, 0.08, 0.035], head: [0.3, 0.29, 0.26], headShare: 0.06, plume: 0, dead: 0.35,
+      },
+      blades: { height: 0.22, density: 1, base: [0.035, 0.03, 0.014], tip: [0.12, 0.08, 0.035] },
+    },
+    turf: { fairway: 1, green: 0.6, rough: 0.8, off: 0, offAlt: 0.5, dirt: 0, sand: 0, rock: 0, tee: 0 },
+    hue: { lush: [0.9, 1.0, 0.88], dry: [1.2, 1.08, 0.78] },
+    fogEdge: [2600, 3600],
+    skirtReach: 3600,
+    fogScale: 0.75,
+    clump: [0.25, 0.95, 0.38, 0.66],
+    tuftWidth: 1.2,
+    grassShare: [0.64, 0.36],
+  },
 };
 
-/** The distinct sets a theme needs, in texture-array order, each slot's layer, and the rock side layer. */
-export function themeLayers(theme: ThemeId): { sets: SetId[]; slotLayer: number[]; rockSideLayer: number } {
+/**
+ * The distinct sets a theme needs, in texture-array order, each slot's layer, the rock side layer,
+ * and the path layer.
+ */
+export function themeLayers(theme: ThemeId): { sets: SetId[]; slotLayer: number[]; rockSideLayer: number; pathLayer: number } {
   const look = THEME_GROUND[theme];
   const sets: SetId[] = [];
   const layerOf = (id: SetId) => {
@@ -348,5 +474,6 @@ export function themeLayers(theme: ThemeId): { sets: SetId[]; slotLayer: number[
   };
   const slotLayer = SLOTS.map((s) => layerOf(look.slots[s].set));
   const rockSideLayer = layerOf(look.rockSide ?? look.slots.rock.set);
-  return { sets, slotLayer, rockSideLayer };
+  const pathLayer = layerOf(look.path.set);
+  return { sets, slotLayer, rockSideLayer, pathLayer };
 }

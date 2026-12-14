@@ -8,9 +8,80 @@
  * noise-picked offsets so no tile repeats, triplanar on steep ground. Slow noise drifts the color
  * over tens of meters; canopy shade darkens and occludes; water edges go dark and glossy.
  */
-import { SLOT_COUNT, SLOTS } from './layers';
+import { SLOT_COUNT, SLOTS, THEME_GROUND } from './layers';
+import { PAVE_SCALE, WALL_PACK, WALL_THICK_STEP } from './splat';
 
 const S = (name: (typeof SLOTS)[number]) => SLOTS.indexOf(name);
+const lum = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+/** One over the heather slot's mean luminance, the scan's middle gray once recolored. */
+const HEATH_INV = (1 / lum(THEME_GROUND.highlands.slots.off.color)).toFixed(4);
+/**
+ * Where bleached moor grass breaks through the heather, in drifts a few meters across: the share of
+ * the off-fairway ground that is the offAlt slot, a soft ramp that the ground breaks up plant by
+ * plant. The grass blades read it too.
+ */
+export const HEATH_ALT = 'smoothstep( 0.54, 0.9, nzF.b * 0.3 + nzF.a * 0.45 + nzM.a * 0.25 )';
+
+/**
+ * Open country (links, desert, moor): where one surface meets another the edge frays at a meter's
+ * scale and its width wanders along it, crisp in one place and grown over a couple of meters in
+ * the next, so no edge reads as a paint-bucket outline from a flyover. aceFray is that fine
+ * breakup; ACE_FRAY_K the edge's width, 0..1, from the 37 m noise (nzF). The grass blades read
+ * both, so their edge stays the ground's.
+ */
+export const FRAY = /* glsl */ `
+float aceFray( vec2 p ) {
+	vec4 n = texture2D( tGroundNoise, p * ( 1.0 / 9.0 ) + vec2( 0.53, 0.19 ) );
+	return ( n.g - 0.5 ) * 1.2 + ( n.b - 0.5 ) * 0.6;
+}
+#define ACE_FRAY_K smoothstep( 0.35, 0.7, nzF.r )
+`;
+/** The mown edge and the rough's edge, as the ground and the blades both draw them. */
+export const EDGE_WEIGHTS = /* glsl */ `
+	#ifdef ACE_FRAY
+		float fray = aceFray( FRAY_AT );
+		float frayK = ACE_FRAY_K;
+		// The fray moves the edge by up to a meter (fm and rm are meters) where the edge is grown.
+		float wFair = 1.0 - smoothstep( -0.07 - 0.45 * frayK, 0.07 + 0.45 * frayK, fm + 0.1 * nEdge + ( 0.25 + 0.75 * frayK ) * fray );
+		float wRoughEdge = 1.0 - smoothstep( -0.3 - 0.9 * frayK, 0.3 + 0.9 * frayK, rm + 0.55 * nEdge + 0.7 * ( nzF.r - 0.5 ) + ( 0.5 + 1.0 * frayK ) * fray );
+	#else
+		float fray = 0.0;
+		float wFair = 1.0 - smoothstep( -0.07, 0.07, fm + 0.1 * nEdge );
+		float wRoughEdge = 1.0 - smoothstep( -0.3, 0.3, rm + 0.55 * nEdge + 0.7 * ( nzF.r - 0.5 ) );
+	#endif
+`;
+
+/**
+ * Signed distance (m) from xz to the nearest padded wall footprint, and whether it is stone: each
+ * of the four nodes around xz names a footprint in its own frame (splat.ts), evaluated exactly.
+ * Needs tWall, uGrid, and uGridCell; far from any wall it returns 64 after one fetch.
+ */
+export const WALL_SD = /* glsl */ `
+float aceWallSd( vec2 xz, out float stone ) {
+	stone = 0.0;
+	vec2 f = ( xz - uGrid.xy ) / uGridCell.x;
+	ivec2 hi = textureSize( tWall, 0 ) - 1;
+	// Nodes within reach of a footprint (2.5 m) hold one; the nearest node says whether any is near.
+	if ( abs( texelFetch( tWall, clamp( ivec2( floor( f + 0.5 ) ), ivec2( 0 ), hi ), 0 ).g ) > 4.0 ) return 64.0;
+	ivec2 c0 = ivec2( floor( f ) );
+	float best = 64.0;
+	for ( int k = 0; k < 4; k ++ ) {
+		ivec2 ic = clamp( c0 + ivec2( k & 1, k >> 1 ), ivec2( 0 ), hi );
+		vec4 t = texelFetch( tWall, ic, 0 );
+		vec2 d = xz - uGrid.xy - vec2( ic ) * uGridCell.x;
+		vec2 dir = vec2( sin( t.b ), - cos( t.b ) );
+		float q = abs( t.a );
+		vec2 hs = vec2( floor( q * ${(1 / WALL_PACK).toFixed(12)} ) * 0.01, mod( q, ${WALL_PACK}.0 ) * ${WALL_THICK_STEP} );
+		vec2 e = abs( vec2( t.r + dot( d, dir ), t.g + dot( d, vec2( - dir.y, dir.x ) ) ) ) - hs;
+		float sd = length( max( e, 0.0 ) ) + min( max( e.x, e.y ), 0.0 );
+		if ( sd < best ) {
+			best = sd;
+			stone = step( t.a, 0.0 );
+		}
+	}
+	return best;
+}
+`;
 
 export const GROUND_VERTEX_PARS = /* glsl */ `
 varying vec3 vAceWorld;
@@ -23,7 +94,15 @@ vAceNormal = normalize( mat3( modelMatrix ) * objectNormal );
 `;
 
 export const GROUND_FRAGMENT_PARS = /* glsl */ `
-#define ACE_SLOTS ${SLOT_COUNT}
+#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_HIGHLANDS )
+	#define ACE_FRAY
+#endif
+#ifdef ACE_PAVING
+	#define ACE_SLOTS ${SLOT_COUNT + 1}
+	#define S_PATH ${SLOT_COUNT}
+#else
+	#define ACE_SLOTS ${SLOT_COUNT}
+#endif
 #define S_FAIRWAY ${S('fairway')}
 #define S_GREEN ${S('green')}
 #define S_ROUGH ${S('rough')}
@@ -58,6 +137,9 @@ uniform vec3 uHueLush;
 uniform vec3 uHueDry;
 uniform float uRockSide;  // array layer for cliff faces
 uniform vec4 uWindG;      // dir x, dir z, strength 0..1, time
+#ifdef ACE_FRAY
+${FRAY}
+#endif
 uniform float uFogScale;  // haze thinning for open country
 uniform float uGrassOn;   // 1 when grass blades are drawn near the camera
 uniform vec3 uShoreTint;  // the damp, rank fringe along ponds and creeks
@@ -69,7 +151,14 @@ uniform vec3 uMarshRust;
 uniform vec3 uMarshPool;
 uniform float uMarshRef;  // the dune ground's mean luminance, so the sward keeps the scan's detail
 #endif
+#ifdef ACE_WALLS
+uniform highp sampler2D tWall;  // nearest wall footprint to each node, in its own frame (splat.ts)
+${WALL_SD}
+#endif
 float aceMarsh;
+#ifdef ACE_HIGHLANDS
+float aceHeath;
+#endif
 float acePool;
 float aceMud;
 float aceRoughness;
@@ -90,6 +179,21 @@ vec2 aceSplatUv( vec2 xz ) {
 	return ( xz - uGrid.xy + uGridCell.y ) * uGrid.zw;
 }
 
+#ifdef ACE_HIGHLANDS
+// Heather in bloom over peat: the scan's own light and dark become stems and flowers. Bright
+// specks on the tops of tufts flower, dusky purple-pink, thick in patches and thin between; the
+// gaps between tufts fall dark to the peat. The average stays near the slot's own color.
+// g is the scan's own light and dark about 1. Lean: this runs on most of the moor's pixels.
+vec3 aceHeather( float g, float tuft, float bloomP, float hue, float near ) {
+	// Near the camera the sprigs carry the bloom; the ground under them is stems and shade.
+	float f = smoothstep( 0.2, 0.68, tuft * 0.55 + g * 0.45 - 0.27 ) * ( 0.6 + 0.4 * bloomP ) * ( 1.0 - 0.45 * near );
+	vec3 foliage = vec3( 0.056, 0.052, 0.03 ) * ( 0.7 + 0.4 * g );
+	// Saturated enough that the purple holds under a warm or grey sky.
+	vec3 flower = ( vec3( 0.115, 0.056, 0.088 ) + vec3( 0.035, 0.01, 0.027 ) * hue ) * ( 0.8 + 0.3 * g );
+	// Stands past their best fall darker than the ones in full bloom.
+	return mix( foliage, flower, f ) * ( ( 0.62 + 0.5 * smoothstep( 0.2, 0.7, tuft ) ) * ( 0.85 + 0.21 * bloomP ) * ( 1.0 - 0.2 * near ) );
+}
+#endif
 #ifdef ACE_DESERT
 // Sandstone beds: layers a meter or two thick that wander slowly in height, cream caps over red
 // walls over dark, varnished bands, with dark streaks running down steep faces.
@@ -103,8 +207,10 @@ vec3 aceStrata( vec3 wp, float face, vec3 tw, float inside ) {
 	c = mix( c, cream, smoothstep( 0.6, 0.74, b1 ) );
 	c *= 0.88 + 0.24 * b2;
 	float hc = mix( wp.x, wp.z, tw.x / max( tw.x + tw.z, 1e-3 ) );
-	float streak = texture2D( tGroundNoise, vec2( hc * ( 1.0 / 6.0 ), wp.y * ( 1.0 / 70.0 ) + 0.4 ) ).b;
-	c *= 1.0 - 0.4 * face * ( 0.3 + 0.7 * inside ) * smoothstep( 0.52, 0.75, streak );
+	// Two scales and a high threshold: a few streaks at uneven spacing, never a row of pleats.
+	float streak = texture2D( tGroundNoise, vec2( hc * ( 1.0 / 11.0 ), wp.y * ( 1.0 / 70.0 ) + 0.4 ) ).b * 0.6
+		+ texture2D( tGroundNoise, vec2( hc * ( 1.0 / 3.7 ) + 0.29, wp.y * ( 1.0 / 31.0 ) + 0.83 ) ).g * 0.4;
+	c *= 1.0 - 0.4 * face * ( 0.3 + 0.7 * inside ) * smoothstep( 0.58, 0.78, streak );
 	return mix( vec3( 1.0 ), c, 0.35 + 0.65 * face );
 }
 #endif
@@ -124,8 +230,10 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	float shade = sA.b;
 	float wet = sA.a;
 	// Crests above and hollows below the ground around them, near (4 m) and broad (12 m).
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS ) || defined( ACE_PAVING )
 		vec4 sC = texture2D( tSplatC, aceSplatUv( xz ) );
+	#endif
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
 		float relN = ( sC.r * 255.0 - 128.0 ) / 100.0;
 		float relB = ( sC.g * 255.0 - 128.0 ) / 20.0;
 	#else
@@ -152,6 +260,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 
 	vec4 nzF = texture2D( tGroundNoise, xz * ( 1.0 / 37.0 ) );
 	vec4 nzM = texture2D( tGroundNoise, xz * ( 1.0 / 811.0 ) + vec2( 0.37, 0.71 ) );
+	vec4 nzT = texture2D( tGroundNoise, xz * ( 1.0 / 53.0 ) + vec2( 0.13, 0.57 ) );
 	float nEdge = ( nzF.g - 0.5 ) * 1.3 + ( nzF.a - 0.5 ) * 1.0;
 
 	float w[ ACE_SLOTS ];
@@ -162,14 +271,18 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	vec3 nF = normalize( cross( dFdx( wp ), dFdy( wp ) ) );
 	nF *= sign( nF.y + 1e-4 );
 
-	float wFair = 1.0 - smoothstep( -0.07, 0.07, fm + 0.1 * nEdge );
-	float wRoughAll = 1.0 - smoothstep( -0.3, 0.3, rm + 0.55 * nEdge + 0.7 * ( nzF.r - 0.5 ) );
+	#define FRAY_AT xz
+	${EDGE_WEIGHTS}
+	float wRoughAll = wRoughEdge;
 	float wOffAll = ( 1.0 - wFair ) * ( 1.0 - wRoughAll );
 	float litter = sB.a * uLook.x;
 	float alt = clamp( smoothstep( 0.42, 0.72, nzM.b + 0.35 * ( nzF.r - 0.5 ) ) + litter, 0.0, 1.0 );
 	#ifdef ACE_DESERT
 		// Scree gathers on the slopes under ledges and rims.
 		alt = max( alt, smoothstep( 0.975, 0.9, nG.y + 0.03 * nEdge ) );
+	#endif
+	#ifdef ACE_HIGHLANDS
+		alt = ${HEATH_ALT};
 	#endif
 	w[ S_FAIRWAY ] = wFair;
 	w[ S_ROUGH ] = ( 1.0 - wFair ) * wRoughAll * ( 1.0 - 0.6 * litter );
@@ -184,10 +297,11 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		steep = max( steep, smoothstep( 0.925, 0.84, nY + 0.05 * nEdge ) * ( 1.0 - wFair ) );
 	#endif
 	float o;
-	o = smoothstep( 0.32, 0.68, sB.b + 0.3 * nEdge );
+	// The fray only moves an edge that is there: never a patch out of nothing.
+	o = smoothstep( 0.32, 0.68, sB.b + 0.3 * nEdge + 0.2 * fray * smoothstep( 0.0, 0.15, sB.b ) );
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_DIRT ] += o;
-	o = smoothstep( 0.4, 0.6, sB.r + 0.22 * nEdge );
+	o = smoothstep( 0.4, 0.6, sB.r + 0.22 * nEdge + 0.12 * fray );
 	#ifdef ACE_LINKS
 		// Past the bounds, steep dune faces are blown-out sand, not rock.
 		o = max( o, steep );
@@ -195,7 +309,15 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	#endif
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_SAND ] += o;
-	o = max( smoothstep( 0.35, 0.65, sB.g + 0.3 * nEdge ), steep );
+	#ifdef ACE_FRAY
+		// Rock breaks through thin turf at its edge, in fragments, rather than lying as a decal.
+		o = smoothstep( 0.22, 0.78, sB.g + ( 0.3 * nEdge + 0.35 * fray ) * smoothstep( 0.0, 0.15, sB.g ) );
+		// A thin skin of turf over level rock: grey shows where the stone stands proud, in pieces,
+		// and the height blend below picks rock or turf by the scans' own relief.
+		o = max( o * ( 0.55 + 0.45 * smoothstep( -0.2, 0.35, fray + 0.4 * ( nzF.a - 0.5 ) ) ), steep );
+	#else
+		o = max( smoothstep( 0.35, 0.65, sB.g + 0.3 * nEdge ), steep );
+	#endif
 	#ifdef ACE_DESERT
 		// Past the bounds, slickrock breaks through the red soil in broad patches.
 		if ( inB < 1.0 ) {
@@ -205,6 +327,30 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	#endif
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
 	w[ S_ROCK ] += o;
+	float wallFoot = 0.0;
+	#ifdef ACE_PAVING
+	{
+		// Paving and the ground under walls have ruler edges: about a pixel wide at any distance.
+		float pw = max( 0.006, 0.6 * max( length( dFdx( xz ) ), length( dFdy( xz ) ) ) );
+		float pm = ( sC.a * 255.0 - 128.0 ) / ${PAVE_SCALE}.0;
+		o = ( 1.0 - smoothstep( - pw, pw, pm ) ) * inB;
+		for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
+		w[ S_PATH ] += o;
+		#ifdef ACE_WALLS
+			float stone;
+			float sd = aceWallSd( xz, stone );
+			if ( sd < 1.0 ) {
+				o = ( 1.0 - smoothstep( - pw, pw, sd ) ) * inB;
+				// A wall shades its own foot and a hand's width of ground beside it.
+				wallFoot = ( 1.0 - smoothstep( 0.0, 0.5, sd ) ) * inB;
+				// Constant indices only: a computed one would push the weights out of registers.
+				for ( int i = 0; i < ACE_SLOTS; i ++ ) w[ i ] *= 1.0 - o;
+				w[ S_ROCK ] += o * stone;
+				w[ S_PATH ] += o * ( 1.0 - stone );
+			}
+		#endif
+	}
+	#endif
 	if ( uGreen.w > 0.5 ) {
 		float rG = length( xz - uGreen.xy );
 		float edge = uGreen.z - 0.45 - 0.45 * ( nzF.g - 0.5 ) * 2.0;
@@ -237,7 +383,6 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 
 	// Anti-tiling: each noise cell gets its own rotation and offset of the tiling; neighbors
 	// crossfade where the cell changes, led by texture height so the seam looks like ground.
-	vec4 nzT = texture2D( tGroundNoise, xz * ( 1.0 / 53.0 ) + vec2( 0.13, 0.57 ) );
 	#ifdef ACE_ANTITILE
 		float kIdx = ( nzT.g * 0.75 + nzT.b * 0.25 ) * 11.0;
 		float ia = floor( kIdx );
@@ -249,6 +394,17 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	#else
 		vec4 tA = vec4( 1.0, 0.0, 0.0, 0.0 );
 		mat2 rA = mat2( 1.0 );
+	#endif
+
+	#ifdef ACE_HIGHLANDS
+		// Moor grass, heather, and bleached grass read one scan at one scale (layers.ts), so the
+		// heather slot samples it once for all three and splits the look after pass 2.
+		float moorR = w[ S_ROUGH ];
+		float moorO = w[ S_OFF ];
+		float moorA = w[ S_OFFALT ];
+		w[ S_OFF ] = moorR + moorO + moorA;
+		w[ S_ROUGH ] = 0.0;
+		w[ S_OFFALT ] = 0.0;
 	#endif
 
 	// Pass 1: heights from the top projection, for a blend that looks grown, not painted.
@@ -279,10 +435,24 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		hMax = max( hMax, h[ i ] );
 	}
 	float wSum = 0.0;
+	#ifdef ACE_FRAY
+		// Where the edge is grown, the blend window opens too: a gradient over a meter or two, not
+		// a crisp line however ragged.
+		float hWin = 0.22 + 0.4 * frayK;
+	#else
+		float hWin = 0.22;
+	#endif
 	for ( int i = 0; i < ACE_SLOTS; i ++ ) {
-		w[ i ] = w[ i ] < 0.004 ? 0.0 : max( h[ i ] - hMax + 0.22, 0.0 );
+		w[ i ] = w[ i ] < 0.004 ? 0.0 : max( h[ i ] - hMax + hWin, 0.0 );
 		wSum += w[ i ];
 	}
+
+	#ifdef ACE_HIGHLANDS
+		// The moor's sample and weight, kept from pass 2 and worked up after it, so the loop stays
+		// the same for every slot.
+		vec4 moorAS = vec4( 0.0 );
+		float moorWi = 0.0;
+	#endif
 
 	// Pass 2: albedo, roughness, and normals for the slots that survived.
 	vec3 alb = vec3( 0.0 );
@@ -306,7 +476,8 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 			vec4 a1 = textureGrad( tGroundAlbedo, vec3( rB * p + tB.zw, uSlotLayer[ i ] ), rB * gx, rB * gy );
 			a0 = mix( a0, a1, mixS[ i ] );
 		#endif
-		vec2 nTop = det[ i ].rg * uSlotBump[ i ];
+		float bump = uSlotBump[ i ];
+		vec2 nTop = det[ i ].rg * bump;
 		vec4 aS = a0;
 		tnTop += vec3( nTop, 1.0 ) * wi;
 		#ifdef ACE_TRIPLANAR
@@ -317,13 +488,13 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 			if ( tw.x > 0.02 ) {
 				vec3 uvx = vec3( wp.zy * sc, sideLayer );
 				aS += textureGrad( tGroundAlbedo, uvx, sxX * sc, sxY * sc ) * tw.x;
-				vec2 nx = ( textureGrad( tGroundDetail, uvx, sxX * sc, sxY * sc ).rg * 2.0 - 1.0 ) * uSlotBump[ i ];
+				vec2 nx = ( textureGrad( tGroundDetail, uvx, sxX * sc, sxY * sc ).rg * 2.0 - 1.0 ) * bump;
 				tnX += vec3( nx, 1.0 ) * wi;
 			}
 			if ( tw.z > 0.02 ) {
 				vec3 uvz = vec3( wp.xy * sc, sideLayer );
 				aS += textureGrad( tGroundAlbedo, uvz, szX * sc, szY * sc ) * tw.z;
-				vec2 nz = ( textureGrad( tGroundDetail, uvz, szX * sc, szY * sc ).rg * 2.0 - 1.0 ) * uSlotBump[ i ];
+				vec2 nz = ( textureGrad( tGroundDetail, uvz, szX * sc, szY * sc ).rg * 2.0 - 1.0 ) * bump;
 				tnZ += vec3( nz, 1.0 ) * wi;
 			}
 			aS /= tw.y + ( tw.x > 0.02 ? tw.x : 0.0 ) + ( tw.z > 0.02 ? tw.z : 0.0 );
@@ -333,6 +504,15 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		#ifdef ACE_DESERT
 			if ( i == S_ROCK ) tint *= aceStrata( wp, 1.0 - tw.y, tw, inB );
 		#endif
+		#ifdef ACE_HIGHLANDS
+			if ( i == S_OFF ) {
+				moorAS = aS;
+				moorWi = wi;
+				continue;
+			}
+			// Granite under pale lichen, in patches: mid-grey stone, never snow.
+			if ( i == S_ROCK ) tint *= mix( vec3( 1.0 ), vec3( 1.2, 1.24, 1.14 ), smoothstep( 0.6, 0.72, det[ i ].b * 0.6 + nzF.a * 0.4 ) );
+		#endif
 		alb += aS.rgb * tint * wi;
 		rough += aS.a * uSlotRough[ i ] * wi;
 		grassy += wi * uSlotTurf[ i ];
@@ -340,6 +520,46 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		fairW += i == S_FAIRWAY ? wi : 0.0;
 		hTex += det[ i ].b * wi;
 	}
+	#ifdef ACE_HIGHLANDS
+		float moorW = w[ S_OFF ];
+		if ( moorWi > 0.0 ) {
+			// The split, with edges that follow the tufts: heather reaches into the grass beside it
+			// and grass breaks through the heather, plant by plant, not along a painted line.
+			float tuftH = det[ S_OFF ].b - 0.5;
+			float shR = smoothstep( 0.15, 0.85, moorR / max( moorR + moorO + moorA, 1e-4 ) + 0.6 * tuftH );
+			// Never a solid fill: heather keeps a share of every patch, so none reads as a painted blotch.
+		float shA = ( 1.0 - shR ) * 0.75 * smoothstep( 0.15, 0.85, moorA / max( moorO + moorA, 1e-4 ) - 0.7 * tuftH );
+			float shO = 1.0 - shR - shA;
+			// Heather tufts and the gaps between them: the scan's own height, and clumps a meter across.
+			float tuft = det[ S_OFF ].b * 0.7 + nzF.a * 0.3;
+			// Patches where the heather is thick in bloom.
+			// A meter or two across, not blotches the size of a green.
+			float bloomP = smoothstep( 0.3, 0.72, nzF.a * 0.4 + nzF.b * 0.35 + nzT.a * 0.25 );
+			// Only the near layer of sprigs is dense enough to carry the bloom (grass.ts).
+			vec2 toCam = wp.xz - cameraPosition.xz;
+			float heathNear = uGrassOn * ( 1.0 - smoothstep( 16.0, 64.0, dot( toCam, toCam ) ) );
+			vec3 c = moorAS.rgb * uSlotTint[ S_ROUGH ] * shR;
+			float g = clamp( dot( moorAS.rgb, uSlotTint[ S_OFF ] * vec3( 0.2126, 0.7152, 0.0722 ) ) * ${HEATH_INV}, 0.3, 2.2 );
+			vec3 heath = aceHeather( g, tuft, bloomP, nzM.r, heathNear );
+			// Old, brown stands and young, green ones among the bloom, in patches a few meters across.
+			float age = nzF.g * 0.55 + nzT.b * 0.45;
+			heath = mix( heath, vec3( dot( heath, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 1.3, 1.02, 0.66 ), 0.6 * smoothstep( 0.56, 0.72, age ) );
+			heath = mix( heath, heath.ggg * vec3( 0.9, 1.15, 0.7 ), 0.45 * smoothstep( 0.44, 0.3, age ) );
+			c += heath * shO;
+			// Heather tufts reach into the bleached grass.
+			c += moorAS.rgb * uSlotTint[ S_OFFALT ] * mix( vec3( 1.0 ), vec3( 0.62, 0.46, 0.58 ), 0.55 * smoothstep( 0.42, 0.68, tuft ) ) * shA;
+			alb += c * moorWi;
+			rough += moorAS.a * ( shR * uSlotRough[ S_ROUGH ] + shO * uSlotRough[ S_OFF ] + shA * uSlotRough[ S_OFFALT ] ) * moorWi;
+			grassy += moorWi * ( shR * uSlotTurf[ S_ROUGH ] + shO * uSlotTurf[ S_OFF ] + shA * uSlotTurf[ S_OFFALT ] );
+			tall += moorWi * ( 0.45 * shR + shO + shA );
+			hTex += det[ S_OFF ].b * moorWi;
+			// Each moor slot's own share again, for the tints below.
+			w[ S_ROUGH ] = moorW * shR;
+			w[ S_OFFALT ] = moorW * shA;
+			w[ S_OFF ] = moorW * shO;
+		}
+		aceHeath = w[ S_OFF ] / wSum;
+	#endif
 
 	// Color drift over tens of meters, and patches of lush and dry turf on grass.
 	float drift = ( nzM.r - 0.5 ) * 0.34 + ( nzM.g - 0.5 ) * 0.22 + ( nzF.r - 0.5 ) * 0.1;
@@ -356,7 +576,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		mk = mkT.rg * inB;
 	#endif
 	float marshK = smoothstep( 0.05, 0.4, mk.r );
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
 		// Humps and hollows show in the turf: crests dry out and bleach, water and seed gather below.
 		// Mown turf has little relief, so it answers to a few centimeters; dunes to decimeters.
 		float relT = relN + 0.15 * relB;
@@ -381,20 +601,17 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		vec2 wd = uWindG.xy;
 		float al = dot( xz, wd );
 		float ac = dot( xz, vec2( - wd.y, wd.x ) );
-		float comb = texture2D( tGroundNoise, vec2( al * ( 1.0 / 23.0 ), ac * ( 1.0 / 2.1 ) ) ).b;
-		float combF = texture2D( tGroundNoise, vec2( al * ( 1.0 / 8.0 ), ac * ( 1.0 / 0.7 ) ) ).a;
+		// Combed only a little longer than wide: long, thin streaks read as motion blur from above.
+		float comb = texture2D( tGroundNoise, vec2( al * ( 1.0 / 13.0 ), ac * ( 1.0 / 4.3 ) ) ).b;
+		float combF = texture2D( tGroundNoise, vec2( al * ( 1.0 / 5.0 ), ac * ( 1.0 / 1.9 ) ) ).a;
 		float ph = al * 0.11 - uWindG.w * ( 0.6 + 0.9 * uWindG.z ) + ( nzM.g - 0.5 ) * 9.0 + ( nzF.a - 0.5 ) * 2.5;
 		float wave = smoothstep( 0.15, 1.0, sin( ph ) ) * ( 0.3 + 0.7 * uWindG.z );
-		float k = 0.9 + 0.55 * ( comb - 0.5 ) + 0.22 * ( combF - 0.5 ) + 0.22 * wave;
-		// Tussocks a meter or two across, shadowed between.
-		k *= 0.8 + 0.4 * nzF.a;
+		float k = 0.9 + 0.32 * ( comb - 0.5 ) + 0.14 * ( combF - 0.5 ) + 0.22 * wave;
+		// Tussocks a meter or two across, shadowed between, and bare patches among them.
+		k *= ( 0.8 + 0.4 * nzF.a ) * ( 0.88 + 0.3 * fray );
 		// Near the camera the blades carry the color; the floor under them is in their shade.
 		k *= 1.0 - 0.32 * uGrassOn * ( 1.0 - smoothstep( 16.0, 28.0, length( wp - cameraPosition ) ) );
 		alb *= mix( vec3( 1.0 ), k * mix( vec3( 1.0 ), vec3( 1.04, 1.04, 0.95 ), wave ), tall );
-		// Blowouts and bunkers are raw cuts: a shadowed, eroded lip just inside the turf's edge.
-		float sandE = sB.r + 0.22 * nEdge;
-		float lip = smoothstep( 0.47, 0.6, sandE ) * ( 1.0 - smoothstep( 0.6, 0.82, sandE ) );
-		alb *= 1.0 - 0.38 * lip * w[ S_SAND ] / wSum * ( 1.0 - marshK );
 		// Fescue bleaches on the dune crests and grows rank and green in the slacks between.
 		alb *= mix( vec3( 1.0 ), vec3( 1.12, 1.08, 0.96 ), crest * tall );
 		alb *= mix( vec3( 1.0 ), vec3( 0.84, 0.88, 0.8 ), hollow * tall );
@@ -419,6 +636,63 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		alb *= mix( vec3( 1.0 ), vec3( 1.18, 1.32, 1.42 ), 0.55 * buff * offW );
 	#endif
 	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
+	{
+		// Blowouts, bunkers, and dry washes are cuts below the ground: its lip stands over the sand, so the
+		// sand just inside the edge nearest the eye lies in the lip's shadow, and the far side shows
+		// a ragged, darker face where the turf breaks away. Where the sand meets rock there is no lip.
+		float sandW = w[ S_SAND ] / wSum * ( 1.0 - marshK ) * ( 1.0 - smoothstep( 0.0, 0.3, sB.g ) );
+		if ( sandW > 0.0 ) {
+			vec2 toEye = cameraPosition.xz - xz;
+			toEye *= 1.0 / max( length( toEye ), 1e-3 );
+			// How much less sand there is a meter or so toward the eye, and away from it.
+			float reach = 1.1 + 0.6 * frayK;
+			float sNear = textureLod( tSplatB, aceSplatUv( xz + toEye * reach ), 0.0 ).r * inB;
+			float sFar = textureLod( tSplatB, aceSplatUv( xz - toEye * reach ), 0.0 ).r * inB;
+			float nearLip = smoothstep( 0.05, 0.6, sB.r - sNear + 0.15 * fray );
+			float farFace = smoothstep( 0.1, 0.6, sB.r - sFar + 0.2 * fray );
+			alb *= 1.0 - 0.34 * nearLip * sandW;
+			alb = mix( alb, alb * vec3( 0.62, 0.6, 0.52 ), 0.45 * farFace * sandW );
+			// The floor is never one flat fill: damp hollows and wind-sorted streaks of paler grains.
+			alb *= 1.0 + sandW * ( 0.14 * fray - 0.12 * smoothstep( 0.55, 0.8, nzF.b ) );
+		}
+	}
+	#endif
+	#ifdef ACE_URBAN
+	{
+		// Mowing stripes down the lawns, along the line from the tee: faint and slow, coming and going
+		// with the mower's passes, never a pattern to count.
+		float mow = dot( xz - uTee[ 0 ].xy, vec2( - uTee[ 0 ].w, uTee[ 0 ].z ) ) * ( 1.0 / 6.5 );
+		float band = smoothstep( -0.5, 0.5, sin( mow * 3.14159 ) ) - 0.5;
+		float pass = smoothstep( 0.35, 0.7, nzM.g * 0.6 + nzF.r * 0.4 );
+		alb *= 1.0 + 0.075 * band * fairW * ( 0.35 + 0.65 * pass );
+		// Park grass: longer and a little uneven, never wild.
+		float park = ( w[ S_ROUGH ] + w[ S_OFF ] + w[ S_OFFALT ] ) / wSum;
+		alb *= 1.0 + park * ( 0.2 * ( nzF.a - 0.5 ) + 0.12 * ( nzT.a - 0.5 ) );
+		#ifdef ACE_PAVING
+			// Tarmac wears paler along the middle, where feet go, and darkens with grime at the edge.
+			float pathW = w[ S_PATH ] / wSum;
+			float pm = ( sC.a * 255.0 - 128.0 ) / ${PAVE_SCALE}.0;
+			float wear = smoothstep( 0.4, 0.75, nzF.b * 0.6 + nzT.a * 0.4 ) * smoothstep( -0.3, -1.0, pm );
+			alb *= 1.0 + pathW * ( 0.12 * wear - 0.18 * smoothstep( -0.25, -0.02, pm ) );
+		#endif
+	}
+	#endif
+	#ifdef ACE_HIGHLANDS
+	// Peat lies wet and black in the hollows of the moor; the knolls dry out paler.
+	if ( moorW > 0.0 ) {
+		float moor = moorW / wSum;
+		// Peat hags: the cut faces of the moor's banks and knolls show black peat, not heather. A
+		// tint, not a slot of its own, so the moor samples no more scans for it.
+		float hag = smoothstep( 0.9, 0.83, mix( nG.y, nF.y, 0.6 ) + 0.05 * nEdge ) * inB;
+		// Moor grass in tussocks, shadowed between.
+		float tus = w[ S_ROUGH ] / wSum;
+		alb *= ( 1.0 + moor * ( 0.06 * crest - 0.31 * hollow ) ) * ( 1.0 + tus * ( 0.3 * hTex + 0.25 * nzF.a - 0.275 ) );
+		alb = mix( alb, vec3( 0.034, 0.025, 0.017 ) * ( 0.7 + 0.6 * hTex ), 0.85 * hag * moor );
+	}
+	// Grazed turf is never even: paler, yellower patches and darker, mossy ones a few meters across.
+	alb *= mix( vec3( 1.0 ), vec3( 1.0 + 0.22 * ( nzF.b - 0.5 ) + 0.16 * ( nzT.g - 0.5 ) ) * mix( vec3( 0.94, 1.0, 1.06 ), vec3( 1.06, 1.0, 0.86 ), nzF.g ), fairW );
+	#endif
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
 	{
 		// Ponds and burns sit below their banks, so from up the hole the surface itself is hidden.
 		// What shows is the bank: damp and rank, darker than the land around it. Sand there is wet
@@ -454,7 +728,8 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		float m = smoothstep( edgeT - 0.12, edgeT + 0.12, mk.r ) * ( 0.45 + 0.55 * smoothstep( 0.2, 0.85, mk.r ) );
 		// The ground's own light and dark (tussocks, litter, the scan's grain) carried into the sward.
 		float detail = clamp( dot( alb, vec3( 0.2126, 0.7152, 0.0722 ) ) / uMarshRef, 0.55, 1.35 );
-		vec3 sward = uMarshSward * detail * ( 0.8 + 0.4 * nzP.a ) * ( 0.85 + 0.3 * hTex );
+		// Mottled a meter or two across: rank tussocks and the shade between them, never a lawn.
+		vec3 sward = uMarshSward * detail * ( 0.8 + 0.4 * nzP.a ) * ( 0.85 + 0.3 * hTex ) * ( 0.7 + 0.6 * nzL.r );
 		#ifdef ACE_ANTITILE
 			// Reddening drifts, and last year's blades lying bleached; Low keeps the sward's own
 			// patches and the black wet ground between the tussocks, which carry the read.
@@ -468,8 +743,13 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		// sward's patches, so no pale sand shows through where the sward is only half turned.
 		// Wherever the blend still holds any sand it is mud too, or a pale rim shows at the margin.
 		aceMud = clamp( max( smoothstep( 0.3, 0.6, sB.r + 0.25 * nEdge + 0.35 * ( nzP.b - 0.5 ) ), 1.6 * w[ S_SAND ] / wSum ), 0.0, 1.0 ) * marshK;
+		float pk = mk.g + 0.2 * ( nzF.g - 0.5 ) + 0.12 * ( nzT.a - 0.5 ) + 0.1 * ( nzP.r - 0.5 );
+		// Bare wet mud round the pans and in drifts between the stands (marsh.ts MUD_LEVEL), ragged
+		// at its edge: what keeps the marsh dark, low, and wet from up the hole.
+		aceMud = max( aceMud, smoothstep( 0.1, 0.2, pk ) * smoothstep( 0.3, 0.6, mk.r ) );
 		// The sand's grain, flattened, is the mud's; sward creeps over it in drifts.
-		float grain = clamp( dot( alb, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( 1.9 * uMarshRef ), 0.6, 1.4 );
+		// (Against the sand's own mean where it is sand, the dune ground's where the pans are.)
+		float grain = clamp( dot( alb, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( mix( 1.0, 1.9, w[ S_SAND ] / wSum ) * uMarshRef ), 0.6, 1.4 );
 		vec3 mud = uMarshPool * vec3( 2.0, 1.7, 1.3 ) * grain * ( 0.7 + 0.6 * nzL.g ) * ( 0.85 + 0.3 * nzP.a );
 		#ifdef ACE_ANTITILE
 			mud = mix( mud, sward * 0.7, 0.5 * smoothstep( 0.5, 0.8, nzL.a * 0.6 + nzP.g * 0.4 ) );
@@ -478,7 +758,6 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		// The rough just outside turns rank and damp before the marsh proper.
 		alb *= mix( vec3( 1.0 ), vec3( 0.8, 0.86, 0.72 ), 0.6 * marshK * ( 1.0 - m ) * ( 1.0 - aceMud ) );
 		alb = mix( alb, sward, m * ( 1.0 - aceMud ) );
-		float pk = mk.g + 0.2 * ( nzF.g - 0.5 ) + 0.12 * ( nzT.a - 0.5 ) + 0.1 * ( nzP.r - 0.5 );
 		// Each pool has a dark, sodden rim, then a crisp waterline: a soft one reads as a patch of
 		// light on the mud, not as water. (Low keeps the waterline alone.)
 		#ifdef ACE_ANTITILE
@@ -496,6 +775,10 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	// Under canopies: less sky, and a darker, damper floor.
 	aceAO = 1.0 - 0.6 * shade;
 	alb *= 1.0 - 0.22 * shade;
+	#ifdef ACE_WALLS
+		aceAO *= 1.0 - 0.45 * wallFoot;
+		alb *= 1.0 - 0.4 * wallFoot;
+	#endif
 
 	// Wet banks: darker, glossier. Under the water (wet saturates there) the bed loses its gloss:
 	// light reaches it scattered, and the water surface does the reflecting.
@@ -546,7 +829,11 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		else if ( dv == 6 ) aceDebug = vec3( nzF.r, nzF.g, nzF.a );
 		else {
 			// Slots as colors: fairway, green, rough, off, offAlt, dirt, sand, rock, tee.
-			vec3 pal[ ACE_SLOTS ] = vec3[]( vec3( 0.1, 0.8, 0.1 ), vec3( 0.5, 1.0, 0.5 ), vec3( 0.05, 0.35, 0.05 ), vec3( 0.35, 0.2, 0.05 ), vec3( 0.7, 0.35, 0.1 ), vec3( 0.25, 0.12, 0.05 ), vec3( 1.0, 0.9, 0.5 ), vec3( 0.5, 0.5, 0.55 ), vec3( 1.0, 1.0, 1.0 ) );
+			#ifdef ACE_PAVING
+				vec3 pal[ ACE_SLOTS ] = vec3[]( vec3( 0.1, 0.8, 0.1 ), vec3( 0.5, 1.0, 0.5 ), vec3( 0.05, 0.35, 0.05 ), vec3( 0.35, 0.2, 0.05 ), vec3( 0.7, 0.35, 0.1 ), vec3( 0.25, 0.12, 0.05 ), vec3( 1.0, 0.9, 0.5 ), vec3( 0.5, 0.5, 0.55 ), vec3( 1.0, 1.0, 1.0 ), vec3( 0.2, 0.3, 0.9 ) );
+			#else
+				vec3 pal[ ACE_SLOTS ] = vec3[]( vec3( 0.1, 0.8, 0.1 ), vec3( 0.5, 1.0, 0.5 ), vec3( 0.05, 0.35, 0.05 ), vec3( 0.35, 0.2, 0.05 ), vec3( 0.7, 0.35, 0.1 ), vec3( 0.25, 0.12, 0.05 ), vec3( 1.0, 0.9, 0.5 ), vec3( 0.5, 0.5, 0.55 ), vec3( 1.0, 1.0, 1.0 ) );
+			#endif
 			aceDebug = vec3( 0.0 );
 			for ( int i = 0; i < ACE_SLOTS; i ++ ) aceDebug += pal[ i ] * w[ i ] / wSum;
 		}
@@ -564,18 +851,24 @@ export const GROUND_SPECULAR = /* glsl */ `
 #include <lights_physical_fragment>
 material.specularColor *= mix( 0.55, 1.0, aceWet );
 material.specularF90 = mix( 0.3, 1.0, aceWet );
+#ifdef ACE_HIGHLANDS
+// Heather is a deep, matte canopy: looking into a low sun it stays dark and purple, not a sheet of
+// sheen.
+material.specularF90 *= 1.0 - 0.75 * aceHeath;
+material.specularColor *= 1.0 - 0.6 * aceHeath;
+#endif
 #ifdef ACE_MARSH
-// A marsh pool is a skim over dark mud, not a mirror: at a grazing angle it reads a shade under
-// the sky, never as pale as sand.
-material.specularF90 *= 1.0 - 0.3 * acePool;
-// Open water's own reflectance, so from above a pool still holds some sky.
-material.specularColor = mix( material.specularColor, vec3( 0.06 ), acePool );
-// Sward and mud stay dark and saturated from every side: rank blades break up the sheen a wet
-// film would throw toward a low sun, so looking into the light the marsh never lifts to the tone
-// of the bleached dunes around it. Its pools keep their own.
-float aceMarshK = max( aceMarsh, aceMud ) * ( 1.0 - acePool );
-material.specularF90 = mix( material.specularF90, 0.06, aceMarshK );
-material.specularColor *= 1.0 - 0.5 * aceMarshK;
+// A marsh pool is open water: at a grazing angle it holds the sky, the brightest thing in the
+// marsh and what gives it away from the tee; from above, water's own low reflectance.
+material.specularF90 = mix( material.specularF90, 1.0, acePool );
+material.specularColor = mix( material.specularColor, vec3( 0.03 ), acePool );
+// Sward stays dark and saturated from every side: rank blades break up the sheen a wet film would
+// throw toward a low sun, so looking into the light the marsh never lifts to the tone of the
+// bleached dunes around it. Bare mud keeps a dull wet glint. Its pools keep their own.
+float aceMarshK = aceMarsh * ( 1.0 - aceMud ) * ( 1.0 - acePool );
+float aceMudK = aceMud * ( 1.0 - acePool );
+material.specularF90 = mix( mix( material.specularF90, 0.06, aceMarshK ), 0.16, aceMudK );
+material.specularColor *= 1.0 - 0.5 * max( aceMarshK, aceMudK );
 #endif
 if ( aceSubmerged > 0.0 ) {
 	material.specularColor *= 1.0 - 0.8 * aceSubmerged;
@@ -601,7 +894,9 @@ export const GROUND_FOG = /* glsl */ `
 			float aceFlat = length( aceRay.xz );
 			aceDepth += 4.0 * smoothstep( aceFogHeight.z, aceFogHeight.w, aceFlat );
 			fogFactor = 1.0 - exp( - aceDepth );
-			vec2 aceHz = aceRay.xz / max( aceFlat, 1e-3 );
+			// As in environment.ts: the sun glow lies along the horizon and fades as the ray tilts down,
+			// or from overhead it fans out as a wedge.
+			vec2 aceHz = aceRay.xz / max( aceDist, 1e-3 );
 			aceFogTint += aceFogInscatter * pow( max( dot( aceHz, aceFogSun.xz ), 0.0 ), aceFogSun.w );
 		} else {
 			fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );

@@ -10,11 +10,11 @@ import { throwTiming } from '../core/constants';
 import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAngle } from '../core/math';
 import { hashSeed } from '../core/rng';
 import type {
-  BotPersona, CameraShot, CaddieContext, DeviceId, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
+  BotPersona, CameraShot, CaddieContext, CourseDef, DeviceId, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GolferDef,
   DiscView, LieInfo, MeterTrack, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext,
-  SwingInput, SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField,
+  SwingInput, SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField, HoleWorld,
 } from '../core/types';
-import { buildHoleWorld } from '../course';
+import { buildHoleWorldSliced } from '../course/world';
 import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
 import { createRound } from '../game';
 import { createMeterSwingController, holdOffPresses, type MeterKey, type MeterSwingController, type MeterTimeline, type TimedSwingInput } from '../input';
@@ -22,19 +22,22 @@ import { createWindField, defaultSetup, predictFlight } from '../physics';
 import type { PowerSearch } from '../physics/solvePower';
 import { ReactionChooser, reactionMood } from '../render/character/reactions';
 import { asAceRenderer, isAceRenderer, type AceRenderer } from '../render/renderer';
+import { giveGround, type GroundData } from '../render/terrain/groundData';
+import { giveHorizon, type HorizonData } from '../render/terrain/horizon';
 import { meshHeightAt } from '../render/terrain/splat';
+import { job, jobEnd, jobMark, jobStart, JOBS_ON } from '../render/jobs';
+import { BUILD_BUDGET_MS, setBuildBudget } from '../render/pace';
 import { pumpWildlifeSounds } from '../render/wildlife';
 import { clearCallouts, deviceName, setHudGolferSide, setPlayerStats, takeHudNext } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, DirectorStage, RoundOptions } from './api';
 import { SwingGuard, heldNext, pressedNext, swingBusy, voidSwingOnResume } from './round/advance';
-import { playBot, type BotTurn } from './round/bots';
-import {
-  adviseShot, loadAi, puttAdvice, putterFor, sortedBag, swingContextFor, warmCaddieFor, type Advice,
-} from './round/caddie';
+import type { BotTurn } from './round/bots';
+import { loadAi, putterFor, sortedBag, swingContextFor, warmCaddieFor, type Advice } from './round/caddie';
 import {
   distanceGain, lieAtDistance, panOf, positionAt, speedAt, throwDuration, throwLieFor, travelAt,
 } from './round/geometry';
 import { clearHoldHeading, outcomeHoldHeading } from './round/holdView';
+import { adviceFor, planTurn, type BotSpec, type TurnPlan } from './round/plan';
 import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
 import { PreviewClient } from './round/preview';
 import type { PredictionReply, SolveSpec, ThrowJob, WindSpec } from './round/previewProtocol';
@@ -81,6 +84,12 @@ const SOLVE_LOG = 400;
 
 /** A new turn whose lie is farther than this from the camera cuts instead of blending (m). */
 const CUT_BEYOND_M = 30;
+/** Main-thread time a frame gives to building the next hole's world while the scene shows (ms). */
+const BUILD_SLICE_MS = BUILD_BUDGET_MS;
+/** The same over the loading screen, where nothing moves but the bar (ms). */
+const HOLD_SLICE_MS = 50;
+/** The next hole's world builds while a turn is aimed only after its first moments (ms). */
+const AIM_QUIET_MS = 300;
 /** The render resolution holds from the swing through the release and this far into the flight (s). */
 const HOLD_RESOLUTION_FLIGHT_S = 0.5;
 /** A turning aim redraws the mini map at most this often (ms). */
@@ -234,6 +243,13 @@ class RoundDirector implements Director {
   private solveLog: PreviewStats['solveLog'] = [];
   private caddieNote = '';
   private bot: BotTurn | null = null;
+  /** The plan out in the worker for this turn or a new putter (-1 for none); the turn waits on it while `planning`. */
+  private planId = -1;
+  private planning = false;
+  /** The putter a plan out is solving the putt for, or null for a turn's plan. */
+  private planPutter: string | null = null;
+  /** The player changed the setup this turn; a plan landing late keeps their setup. */
+  private setupTouched = false;
   private view: 'aim' | 'target' | 'map' = 'aim';
   private cardHeld = false;
   private look = { yaw: 0, pitch: 0 };
@@ -298,7 +314,24 @@ class RoundDirector implements Director {
   private summaryDone = false;
   private nextLoading = false;
   private prebuildPending = false;
+  /**
+   * The next hole's world, built a slice a frame while this hole is aimed and in each outcome, then
+   * behind the summary: the index of the hole it is for, the build under way, and the world once
+   * built. Its horizon map comes from the worker, asked for behind the summary.
+   */
+  private nextWorldIndex = -1;
+  private nextWorld: { step(budgetMs: number): HoleWorld | null } | null = null;
+  private nextBuilt: HoleWorld | null = null;
+  private nextViewAsked = false;
+  private nextHorizon: Promise<HorizonData | null> | null = null;
+  private nextGround: Promise<GroundData | null> | null = null;
+  /** The loading screen is up between holes: the scene is not drawn and builds take bigger slices. */
+  private holding = false;
+  /** When this turn's aim began (performance.now). */
+  private aimAtMs = 0;
   private roundOverFired = false;
+  /** The stage last marked for tools/hitch.mjs. */
+  private markedStage: DirectorStage | null = null;
 
   // Reused per frame.
   private hud: HudModel | null = null;
@@ -486,6 +519,10 @@ class RoundDirector implements Director {
     this.roundOverFired = false;
     this.lastOutcome = null;
     this.retries = 0;
+    this.nextWorldIndex = -1;
+    this.nextWorld = null;
+    this.nextBuilt = null;
+    this.setHolding(true);
     try {
       if (ui.current() !== 'loading') ui.show('loading');
       ui.hud.setVisible(false);
@@ -506,11 +543,13 @@ class RoundDirector implements Director {
       const previews = new PreviewClient();
       previews.onResult = (r) => this.onPreview(r);
       previews.onFail = () => {
-        // A solve that was out is asked again here, a simulation a frame.
+        // A solve that was out is asked again here, a simulation a frame; a plan that was out is made here.
         this.cancelPending();
         this.previewDirty = true;
+        if (this.planning) this.planHere();
       };
       previews.onThrow = (id, r) => this.onThrown(id, r);
+      previews.onPlan = (id, plan) => this.onPlan(id, plan);
       previews.onError = (id) => this.onPreviewError(id);
       this.previews = previews;
       this.seats = config.players.map((cfg, index) => {
@@ -529,15 +568,25 @@ class RoundDirector implements Director {
           deviceLabel: persona ? '' : deviceName(cfg.device),
         };
       });
+      // The first hole's world, a slice a frame so the bar keeps moving; the worker makes its water's
+      // horizon map meanwhile.
+      const horizon = this.askHorizon(engine.course, engine.config.holes[engine.state.holeIndex]);
+      const ground = this.askGround(engine.course, engine.config.holes[engine.state.holeIndex]);
+      const sliced = buildHoleWorldSliced(engine.course, engine.config.holes[engine.state.holeIndex]);
+      while (!job('world build', () => sliced.step(HOLD_SLICE_MS))) {
+        await nextFrame();
+        if (gen !== this.gen) return;
+      }
       const world = engine.world();
       const scene = new RoundScene(gr, settings, this.seats.length);
       this.scene = scene;
+      scene.holdShared(config.holes.some((n) => (engine.course.holes.find((h) => h.number === n)?.water?.length ?? 0) > 0));
       this.hud = createHudModel(this.seats[0].bag[0]);
 
       ui.setLoading(0.12, `Laying out hole ${world.number}.`);
       const ace = isAceRenderer(gr) ? asAceRenderer(gr) : null;
       ace?.assets.resetProgress();
-      scene.prebuild(world);
+      scene.prebuild(world, this.handOver(world, horizon, ground));
       const stopBar = this.trackAssets(gen, 0.12, 0.6, `Building hole ${world.number}.`);
       try {
         await Promise.all([gr.setEnvironment(engine.course.theme, config.timeOfDay), scene.takeHole(world).then((v) => scene.showHole(world, v))]);
@@ -558,7 +607,15 @@ class RoundDirector implements Director {
       ui.setLoading(0.96, 'The caddie walks the course.');
       await nextFrame();
       if (gen !== this.gen) return;
-      for (const s of this.seats) warmCaddieFor(s.golfer, s.bag);
+      for (const s of this.seats) {
+        warmCaddieFor(s.golfer, s.bag);
+        previews.warm({ courseId: engine.course.id, hole: world.number, golferId: s.golfer.id, bag: s.bag.map((d) => d.id) });
+      }
+      // Every disc a player can pick is made now, and everything in the scene compiled and uploaded,
+      // so neither the flyover nor a first throw of a disc waits on it.
+      for (const s of this.seats) for (const d of s.bag) scene.disc(s.index, d);
+      await scene.prepareAll();
+      if (gen !== this.gen) return;
 
       if (this.startDistanceM > 0) {
         engine.state.players.forEach((p, i) => {
@@ -571,12 +628,14 @@ class RoundDirector implements Director {
       audio.setAmbience(engine.course.theme, engine.windState().speed);
       this.refreshStandings();
       ui.setLoading(1, 'On the tee.');
+      this.setHolding(false);
       // The caddie's first read is the slowest; let it run while the loading screen is still up.
       this.beginHole();
       // A round paused while it loaded keeps its pause menu: without it nothing could resume it.
       ui.show(this.isPaused ? 'pause' : 'none');
     } catch (err) {
       if (gen !== this.gen) return;
+      this.setHolding(false);
       this.fail(err);
       this.stage = 'idle';
       ui.setLoading(1, `The round could not start. ${this.error ?? ''}`);
@@ -602,10 +661,18 @@ class RoundDirector implements Director {
     } catch (err) {
       this.fail(err);
     }
+    if (JOBS_ON && this.stage !== this.markedStage) {
+      this.markedStage = this.stage;
+      jobMark(`stage:${this.stage}`);
+    }
   }
 
   endRound(): void {
     this.gen++;
+    this.setHolding(false);
+    this.nextWorld = null;
+    this.nextBuilt = null;
+    this.nextWorldIndex = -1;
     const { ui, audio } = this.deps;
     if (this.scene) {
       this.scene.dispose();
@@ -643,7 +710,9 @@ class RoundDirector implements Director {
   /* ───────────────────────────── Frame ───────────────────────────── */
 
   private tick(dt: number): void {
-    switch (this.stage) {
+    const st = this.stage;
+    if (st === 'outcome' || (st === 'aim' && performance.now() - this.aimAtMs > AIM_QUIET_MS)) this.stepNextWorld(BUILD_SLICE_MS);
+    switch (st) {
       case 'intro': return this.tickIntro(dt);
       case 'aim': return this.tickAim(dt);
       case 'swing': return this.tickSwing(dt);
@@ -660,6 +729,8 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     const e = this.engine;
     this.deps.audio.update(dt);
+    // Under the loading screen the scene would be drawn for nobody.
+    if (this.holding) return;
     // Resizing render targets is a hitch of its own: none from the first press to just after the release.
     const st = this.stage;
     this.ace?.holdResolution(st === 'swing' || st === 'throw' || (st === 'flight' && this.flightT < HOLD_RESOLUTION_FLIGHT_S));
@@ -734,7 +805,9 @@ class RoundDirector implements Director {
   /** Who is up, from where, and with what shot. The caddie runs here, once per lie. */
   private prepareTurn(): void {
     const t0 = performance.now();
+    const j = jobStart();
     this.prepareTurnInner();
+    jobEnd('caddie plan', j);
     const ms = performance.now() - t0;
     this.preview.turnLastMs = ms;
     this.preview.turnMaxMs = Math.max(this.preview.turnMaxMs, ms);
@@ -774,39 +847,125 @@ class RoundDirector implements Director {
     scene.setResting(seat.index, null);
     this.updateLieMarkers();
 
-    const ctx = this.caddieContext(seat);
-    if (seat.persona) {
-      const seed = hashSeed(this.config!.seed, 'bot', world.number, seat.index, t.throwNumber, this.retries);
-      this.bot = playBot(seat.persona, seed, ctx, seat.cfg.swing, () => this.adviceFor(seat, ctx), (s, p) => this.swingContext(seat, s.shot, p));
-      this.setup = { ...this.bot.setup };
-      this.tickPower = clamp(this.bot.powerTarget, 0.05, 1);
-      this.advice = null;
-      this.caddieNote = this.bot.note;
+    this.planId = -1;
+    this.planning = false;
+    this.planPutter = null;
+    this.setupTouched = false;
+    this.advice = null;
+    this.caddieNote = '';
+    const client = this.previews;
+    const id = client?.async ? client.plan(this.planJob(seat, this.botSpec(seat))) : -1;
+    if (id >= 0) {
+      // The turn shows at once; the caddie's shot, or the bot's turn, lands when the worker has it.
+      this.planId = id;
+      this.planning = true;
+      this.setup = this.provisionalSetup(seat);
     } else {
-      const a = this.adviceFor(seat, ctx);
-      this.advice = a;
-      this.caddieNote = a.note;
-      let setup = { ...a.setup };
-      if (!seat.difficulty.caddieAuto && seat.last && !a.putt) {
-        // Without caddie auto the player keeps their disc and style; the caddie only aims.
-        const disc = seat.bag.find((d) => d.id === seat.last!.discId) ?? discById(a.setup.discId);
-        const shot = seat.last.shot === 'putt' ? 'drive' : seat.last.shot;
-        setup = defaultSetup(seat.golfer, disc, seat.last.style, shot, a.setup.heading);
-        this.caddieNote = '';
-      }
-      this.setup = setup;
-      // The caddie's own shot keeps the caddie's power; any other is solved behind the intro or the first aim frames.
-      if (this.caddieOwn(setup)) this.tickPower = a.power;
+      this.applyPlan(seat, this.planNow(seat, this.botSpec(seat)));
     }
     this.placeGolfer(true);
   }
 
-  private adviceFor(seat: Seat, ctx: CaddieContext): Advice {
-    const lie = ctx.lie;
-    if (lie.inCircle2 && !lie.onTee) {
-      return puttAdvice(ctx.world, ctx.wind, seat.golfer, putterFor(seat.golfer, seat.bag), lie, seat.difficulty);
+  private botSpec(seat: Seat): BotSpec | null {
+    if (!seat.persona) return null;
+    const t = this.turnInfo!;
+    const seed = hashSeed(this.config!.seed, 'bot', this.engine!.world().number, seat.index, t.throwNumber, this.retries);
+    return { persona: seat.persona, seed, mechanic: seat.cfg.swing };
+  }
+
+  private planJob(seat: Seat, bot: BotSpec | null, putter?: string) {
+    const e = this.engine!;
+    return {
+      courseId: e.course.id, hole: e.world().number, golferId: seat.golfer.id, bag: seat.bag.map((d) => d.id), lie: this.lie!,
+      difficulty: seat.difficulty, wind: this.caddieWindSpec(seat.difficulty), bot, putter,
+    };
+  }
+
+  /** The plan on this thread: without the worker, or when it failed the one that was out. */
+  private planNow(seat: Seat, bot: BotSpec | null, putter?: DiscDef): TurnPlan {
+    return planTurn(this.engine!.world(), this.windFor(seat.difficulty), seat.golfer, seat.bag, this.lie!, seat.difficulty, bot, putter);
+  }
+
+  /** The caddie's shot, or the bot's turn, becomes the turn's setup, note, and tick. */
+  private applyPlan(seat: Seat, plan: TurnPlan): void {
+    if (plan.bot) {
+      this.bot = plan.bot;
+      this.setup = { ...plan.bot.setup };
+      this.tickPower = clamp(plan.bot.powerTarget, 0.05, 1);
+      this.advice = null;
+      this.caddieNote = plan.bot.note;
+      return;
     }
-    return adviseShot(ctx);
+    const a = plan.advice!;
+    this.advice = a;
+    this.caddieNote = a.note;
+    let setup = { ...a.setup };
+    if (!seat.difficulty.caddieAuto && seat.last && !a.putt) {
+      // Without caddie auto the player keeps their disc and style; the caddie only aims.
+      const disc = seat.bag.find((d) => d.id === seat.last!.discId) ?? discById(a.setup.discId);
+      const shot = seat.last.shot === 'putt' ? 'drive' : seat.last.shot;
+      setup = defaultSetup(seat.golfer, disc, seat.last.style, shot, a.setup.heading);
+      this.caddieNote = '';
+    }
+    this.setup = setup;
+    // The caddie's own shot keeps the caddie's power; any other is solved behind the intro or the first aim frames.
+    if (this.caddieOwn(setup)) this.tickPower = a.power;
+  }
+
+  /**
+   * What the golfer holds while the caddie thinks: a putt inside circle 2, else their last disc and
+   * style (or their longest disc and their own style), aimed at the basket. No tick and no arc yet.
+   */
+  private provisionalSetup(seat: Seat): ShotSetup {
+    const lie = this.lie!;
+    const b = this.engine!.world().basket;
+    const heading = dirToHeading(b.x - lie.position.x, b.z - lie.position.z);
+    if (lie.inCircle2 && !lie.onTee) return defaultSetup(seat.golfer, putterFor(seat.golfer, seat.bag), 'backhand', 'putt', heading);
+    const last = seat.last;
+    const disc = (last && seat.bag.find((d) => d.id === last.discId)) || seat.bag[seat.bag.length - 1];
+    const shot = last && last.shot !== 'putt' ? last.shot : 'drive';
+    return defaultSetup(seat.golfer, disc, last?.style ?? seat.golfer.preferredStyle, shot, heading);
+  }
+
+  private onPlan(id: number, plan: TurnPlan): void {
+    if (id !== this.planId || !this.seat) return;
+    this.landPlan(plan);
+  }
+
+  private landPlan(plan: TurnPlan): void {
+    const seat = this.seat!;
+    this.planId = -1;
+    this.planning = false;
+    const putter = this.planPutter;
+    this.planPutter = null;
+    this.previewDirty = true;
+    this.poseDirty = true;
+    if (putter) {
+      // A new putter flies a new line, unless the player has moved on from it.
+      if (plan.advice && this.setup?.discId === putter && this.setup.shot === 'putt') {
+        this.advice = plan.advice;
+        this.setup = { ...plan.advice.setup };
+      }
+      return;
+    }
+    if (this.stage !== 'intro' && this.stage !== 'aim') {
+      // Swung before the caddie answered: the throw keeps what was in hand.
+      if (plan.advice) this.advice = plan.advice;
+      return;
+    }
+    const own = this.setupTouched ? this.setup : null;
+    this.applyPlan(seat, plan);
+    // The player already shaped their own shot: it stands, and its tick is solved as any other.
+    if (own) this.setup = own;
+    this.placeGolfer(true);
+  }
+
+  /** Make the plan that is out here instead (the worker failed it). */
+  private planHere(): void {
+    const seat = this.seat;
+    if (!seat || !this.planning) return;
+    const putter = this.planPutter ? discById(this.planPutter) : undefined;
+    this.landPlan(job('caddie plan', () => this.planNow(seat, putter ? null : this.botSpec(seat), putter)));
   }
 
   private caddieContext(seat: Seat): CaddieContext {
@@ -941,6 +1100,7 @@ class RoundDirector implements Director {
     }
     this.lastSeat = seat.index;
     this.swingAtMs = null;
+    this.aimAtMs = performance.now();
     if (this.orphaned(seat)) this.sayOrphaned(seat);
     if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
     if (this.prediction) this.applyPrediction(this.prediction);
@@ -953,7 +1113,7 @@ class RoundDirector implements Director {
     const seat = this.seat!;
     if (seat.persona) {
       this.stageT += dt * this.timeScale;
-      if (this.stageT >= PACE.botAimS || pressedNext(this.deps.input.any())) this.startBotSwing();
+      if (this.bot && (this.stageT >= PACE.botAimS || pressedNext(this.deps.input.any()))) this.startBotSwing();
     } else {
       if (this.orphaned(seat) && !this.takeOver(seat)) {
         this.orphanS -= dt;
@@ -994,6 +1154,7 @@ class RoundDirector implements Director {
 
     const ax = dev.axis('aimX');
     if (ax !== 0) {
+      this.setupTouched = true;
       s.heading = wrapAngle(s.heading + ax * (dev.held('fine') ? AIM.fine : AIM.turn) * dt);
       this.previewDirty = true;
       this.placeGolfer(false);
@@ -1045,6 +1206,12 @@ class RoundDirector implements Director {
     const step = this.swingStep(inp);
     // A press still held or bouncing from the last screen, or a shared device's last player's, must not throw.
     const shut = this.swingGuard.blocks(dt, swingBusy(inp, analog));
+    // A swing begun before the worker's plan lands is planned here first: it swings with the
+    // caddie's power, as it would have had the plan been made at the turn's start.
+    if (!shut && this.planning && this.planPutter === null && (analog ? swingBusy(inp, true) : dev.pressed('swing'))) {
+      this.planHere();
+      if (this.stage !== 'aim' || !this.setup) return;
+    }
     if (analog) {
       // Re-arm only when the meter's context changes, so a slow pull is not reset mid-way.
       if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.swingPower() !== this.armedPower) this.armAnalog(seat);
@@ -1079,11 +1246,25 @@ class RoundDirector implements Director {
     const i = indexOfDisc(bag, s.discId);
     const disc = bag[(i + dir + bag.length) % bag.length];
     s.discId = disc.id;
+    this.setupTouched = true;
     if (s.shot === 'putt' && this.lie!.inCircle2 && !this.lie!.onTee) {
-      // A new putter flies a new line: solve it again, keeping the player's choice of disc.
-      const a = puttAdvice(this.engine!.world(), this.windFor(seat.difficulty), seat.golfer, disc, this.lie!, seat.difficulty);
-      this.advice = a;
-      this.setup = { ...a.setup };
+      // A new putter flies a new line: solve it again, keeping the player's choice of disc. The
+      // worker solves it; meanwhile the tick and the arc keep what they had.
+      const client = this.previews;
+      // A turn's plan still out brings the caddie's putt with it; a putter's plan out is replaced.
+      const free = !this.planning || this.planPutter !== null;
+      const id = client?.async && free ? client.plan(this.planJob(seat, null, disc.id)) : -1;
+      if (id >= 0) {
+        this.planId = id;
+        this.planning = true;
+        this.planPutter = disc.id;
+      } else if (free) {
+        this.planning = false;
+        this.planPutter = null;
+        const a = job('putt advice', () => adviceFor(this.caddieContext(seat), disc));
+        this.advice = a;
+        this.setup = { ...a.setup };
+      }
     }
     this.previewDirty = true;
     this.poseDirty = true;
@@ -1092,6 +1273,7 @@ class RoundDirector implements Director {
   /** New style or shot: fresh angles from defaultSetup, same heading. */
   private reseed(style: ThrowStyle, shot: ShotType): void {
     const seat = this.seat!;
+    this.setupTouched = true;
     const s = this.setup!;
     const disc = discById(s.discId);
     this.setup = defaultSetup(seat.golfer, disc, style, shot, s.heading);
@@ -1103,6 +1285,7 @@ class RoundDirector implements Director {
 
   private nudge(key: 'hyzerDeg' | 'launchDeg' | 'noseDeg', by: number, lo: number, hi: number): void {
     const s = this.setup!;
+    this.setupTouched = true;
     s[key] = clamp(Math.round((s[key] + by) * 2) / 2, lo, hi);
     this.previewDirty = true;
   }
@@ -1218,6 +1401,8 @@ class RoundDirector implements Director {
    * aim keeps moving.
    */
   private updatePreview(): void {
+    // No arc and no tick until the caddie has spoken.
+    if (this.planning) return;
     const client = this.previews;
     const sync = !client?.async;
     if (!this.previewDirty && !(sync && this.syncSearch)) return;
@@ -1309,6 +1494,10 @@ class RoundDirector implements Director {
    * the work to this thread). Until an answer lands, a turn with no tick takes the caddie's power.
    */
   private onPreviewError(id: number): void {
+    if (id === this.planId && this.planning) {
+      this.planHere();
+      return;
+    }
     if (id < this.previewFloor || (this.stage !== 'aim' && this.stage !== 'swing' && this.stage !== 'intro')) return;
     if (!this.seat || !this.setup) return;
     if (id === this.pendingId) {
@@ -1876,9 +2065,21 @@ class RoundDirector implements Director {
     this.stageT += dt;
     this.scene!.camera.set(this.shotOrbit);
     if (this.prebuildPending && this.stageT > 0) {
-      // A frame after the summary shows, so it paints before the world build blocks.
+      // A frame after the summary shows, so it paints first.
       this.prebuildPending = false;
-      this.scene!.prebuild(buildHoleWorld(e.course, e.config.holes[e.state.holeIndex + 1]));
+      this.nextViewAsked = false;
+      this.nextHorizon = this.askHorizon(e.course, e.config.holes[e.state.holeIndex + 1]);
+      this.nextGround = this.askGround(e.course, e.config.holes[e.state.holeIndex + 1]);
+    }
+    if (!this.prebuildPending && !this.nextViewAsked) {
+      const next = this.stepNextWorld(this.holding ? HOLD_SLICE_MS : BUILD_SLICE_MS);
+      if (next) {
+        this.nextViewAsked = true;
+        const handed = this.handOver(next, this.nextHorizon, this.nextGround);
+        this.nextHorizon = null;
+        this.nextGround = null;
+        job('hole view build', () => this.scene!.prebuild(next, handed));
+      }
     }
     const people = this.seats.some((s) => !s.persona);
     if (!this.summaryDone && !people && this.stageT >= PACE.summaryAutoS / this.timeScale) {
@@ -1892,6 +2093,15 @@ class RoundDirector implements Director {
       holdOffPresses(this.deps.input);
     }
     if (!this.summaryDone || this.nextLoading) return;
+    if (!this.nextViewAsked) {
+      // Dismissed before the next world is built: hold on the loading screen while it finishes.
+      if (ui.current() !== 'loading') {
+        ui.show('loading');
+        ui.setLoading(0.3, `Walking to hole ${e.config.holes[e.state.holeIndex + 1]}.`);
+      }
+      this.setHolding(true);
+      return;
+    }
     this.nextLoading = true;
     if (e.advance() !== 'intro') {
       this.enterResults();
@@ -1902,6 +2112,7 @@ class RoundDirector implements Director {
     if (!scene.isReady(world)) {
       ui.show('loading');
       ui.setLoading(0.5, `Walking to hole ${world.number}.`);
+      this.setHolding(true);
     }
     const gen = this.gen;
     scene
@@ -1911,8 +2122,9 @@ class RoundDirector implements Director {
           view.dispose();
           return;
         }
-        scene.showHole(world, view);
-        this.beginHole();
+        this.setHolding(false);
+        job('show hole', () => scene.showHole(world, view));
+        job('begin hole', () => this.beginHole());
         if (ui.current() === 'loading') ui.show('none');
       })
       .catch((err: unknown) => {
@@ -1923,6 +2135,7 @@ class RoundDirector implements Director {
   private enterResults(): void {
     const e = this.engine!;
     const { ui } = this.deps;
+    this.setHolding(false);
     this.refreshStandings();
     ui.setScorecard(e.scorecard(), this.standings);
     setPlayerStats(ui, e.state.players.map((p) => ({ ...p.stats })));
@@ -2123,6 +2336,53 @@ class RoundDirector implements Director {
     ui.callout(`${seat.deviceLabel} plays for ${seat.cfg.name}.`, 'neutral');
     this.rumble(seat, TURN_RUMBLE.strength, TURN_RUMBLE.ms);
     return true;
+  }
+
+  /**
+   * Build the next hole's world a slice at a time; the world once it is built, else null (and null
+   * on the last hole).
+   */
+  private stepNextWorld(budgetMs: number): HoleWorld | null {
+    const e = this.engine;
+    if (!e) return null;
+    const i = e.state.holeIndex + 1;
+    if (i >= e.config.holes.length) return null;
+    if (this.nextWorldIndex !== i) {
+      this.nextWorldIndex = i;
+      this.nextBuilt = null;
+      this.nextWorld = buildHoleWorldSliced(e.course, e.config.holes[i]);
+    }
+    if (!this.nextBuilt && this.nextWorld) {
+      const w = job('world build', () => this.nextWorld!.step(budgetMs));
+      if (w) {
+        this.nextBuilt = w;
+        this.nextWorld = null;
+      }
+    }
+    return this.nextBuilt;
+  }
+
+  /** Over the loading screen between holes (or before the first), builds take bigger slices. */
+  private setHolding(on: boolean): void {
+    this.holding = on;
+    setBuildBudget(on ? HOLD_SLICE_MS : BUILD_BUDGET_MS);
+  }
+
+  /** The ground's geometry from the worker, or null without one. */
+  private askGround(course: CourseDef, hole: number): Promise<GroundData | null> | null {
+    return this.previews?.async ? this.previews.ground(course.id, hole) : null;
+  }
+
+  /** What the worker made for a hole, given to its world once it all arrives, before the view builds. */
+  private handOver(world: HoleWorld, horizon: Promise<HorizonData | null> | null, ground: Promise<GroundData | null> | null): Promise<unknown> {
+    return Promise.all([horizon?.then((d) => d && giveHorizon(world, d)), ground?.then((d) => d && giveGround(world, d))]);
+  }
+
+  /** The worker's horizon map for a hole with a pond or creek, or null. */
+  private askHorizon(course: CourseDef, hole: number): Promise<HorizonData | null> | null {
+    const def = course.holes.find((h) => h.number === hole);
+    if (!this.previews?.async || !def?.water?.some((w) => w.kind !== 'sea')) return null;
+    return this.previews.horizon(course.id, hole);
   }
 
   /** Feed the asset loader's progress into the loading bar while a hole builds. */

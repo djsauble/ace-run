@@ -10,13 +10,13 @@ import type {
   CourseDef, HoleDef, HoleGrid, HoleWorld, MandoGate, ObRegion, RockInstance, SurfaceType, TeeId, TeePlacement, TreeInstance,
   Vec2, Vec3, WallBox,
 } from '../core/types';
-import { makeLattice, pointInPolygon, polygonBox } from './geom';
+import { makeLatticeSteps, pointInPolygon, polygonBox } from './geom';
 import { ItemHash } from './hash';
 import { buildPath, type PathHit, type PathModel } from './path';
 import type { PavingModel } from './paving';
 import { buildGround, compileFeatures, makeRelief, newGroundSample, TEE_HALF_L, TEE_HALF_W, type GroundModel } from './terrain';
 import { THEMES, type ThemeDef } from './themes';
-import { growVegetation, type DroppedSingle } from './vegetation';
+import { growVegetationSteps, type DroppedSingle } from './vegetation';
 import { cutWalls, WALL_GROUND_PAD_M, wallBoxCorners, wallBoxDistance, WallIndex, wallSurface } from './walls';
 import { buildWater, newWaterRec, waterReliefMask, WET_MARGIN_M, type WaterModel } from './water';
 
@@ -85,6 +85,43 @@ function now(): number {
 }
 
 export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld {
+  const it = buildSteps(course, holeNumber, never);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+const never = () => false;
+
+/**
+ * A hole's world built a slice at a time, for a frame that has a few milliseconds to spare: `step`
+ * runs the build until `budgetMs` is spent and returns the world once it is done (and cached, so
+ * buildHoleWorld returns it from then on). The world is the one buildHoleWorld makes.
+ */
+export function buildHoleWorldSliced(course: CourseDef, holeNumber: number): { step(budgetMs: number): HoleWorld | null } {
+  const cached = CACHE.get(course)?.get(holeNumber);
+  if (cached) return { step: () => cached };
+  let deadline = 0;
+  const it = buildSteps(course, holeNumber, () => now() >= deadline);
+  let world: HoleWorld | null = null;
+  return {
+    step(budgetMs) {
+      if (world) return world;
+      deadline = now() + budgetMs;
+      const r = it.next();
+      if (!r.done) return null;
+      let byHole = CACHE.get(course);
+      if (!byHole) CACHE.set(course, (byHole = new Map()));
+      // Built meanwhile by another caller: theirs is the cached one.
+      world = byHole.get(holeNumber) ?? r.value;
+      byHole.set(holeNumber, world);
+      return world;
+    },
+  };
+}
+
+function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean): Generator<void, HoleWorld> {
   const t0 = now();
   const phases: Record<string, number> = {};
   let tp = t0;
@@ -102,6 +139,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   /* 1. Path. */
   const path = buildPath(hole);
   const L = path.length;
+  if (due()) yield;
 
   /* 2. Bounds: the fairway box plus the theme margin, on whole meters. */
   let fx0 = Infinity, fx1 = -Infinity, fz0 = Infinity, fz1 = -Infinity;
@@ -116,12 +154,15 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   /* 3. Height. */
   const tee0 = { x: path.x[0], z: path.z[0] };
   const features = compileFeatures(hole.terrain?.features ?? [], tee0, seed);
+  if (due()) yield;
   const relief = makeRelief(course.theme, seed);
+  if (due()) yield;
   const ground = buildGround({
     path, relief, features, roughness: hole.terrain?.roughness ?? 1, fairwayRelief: theme.fairwayRelief,
     reliefMask: hole.water?.length ? waterReliefMask(hole.water, bounds) : undefined,
     paving: hole.paving,
   });
+  if (due()) yield;
 
   const proHeading = dirToHeading(hole.path[1].x - hole.path[0].x, hole.path[1].z - hole.path[0].z);
   const amAt = Math.min(0.5, Math.max(0, hole.amTeeAt ?? DEFAULT_AM_TEE_AT));
@@ -134,9 +175,11 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
     { x: amP.x, z: amP.z, heading: amHeading, target: path.profileY(amAlong) + features(amP.x, amP.z) },
   ]);
 
+  if (due()) yield;
   const basketXZ = { x: path.x[path.n - 1], z: path.z[path.n - 1] };
   const greenRadius = Math.max(3, hole.greenRadius ?? DEFAULT_GREEN_RADIUS);
   const gs = newGroundSample();
+  if (due()) yield;
   {
     // The green keeps a hint of the slope it sits on, at most 4%.
     const target = path.profileY(L) + features(basketXZ.x, basketXZ.z);
@@ -167,6 +210,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
 
   /* Water carving, with levels taken from the ground it cuts into. The green goes on last and gives
      way to a bank within a few meters of the water, so a pond by the green keeps a real edge. */
+  if (due()) yield;
   const water = buildWater(hole.water ?? [], bounds, seed, (x, z) => ground.green(x, z, ground.ground(x, z, gs).h, 1));
   const rec = newWaterRec();
   const fnSample = newGroundSample();
@@ -191,8 +235,10 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   const level = new Float64Array(N);
   const rs = newGroundSample();
   // Relief is smooth at this scale, so the raster reads it from a 2 m lattice.
-  const macroLat = makeLattice(bounds, 2, relief.macro);
+  if (due()) yield;
+  const macroLat = yield* makeLatticeSteps(bounds, 2, relief.macro, due);
   for (let r = 0; r < rows; r++) {
+    if (due()) yield;
     const z = bounds.minZ + r * cell;
     for (let c = 0; c < cols; c++) {
       const x = bounds.minX + c * cell;
@@ -210,6 +256,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   lap('heights');
   const slope = new Float32Array(N);
   for (let r = 0; r < rows; r++) {
+    if (due()) yield;
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       const cl = Math.max(0, c - 1), cr = Math.min(cols - 1, c + 1);
@@ -254,6 +301,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   // `wet` is the outline, which keeps trees and shrubs off the whole bed. `inWater` is the rule.
   const inWater = new Uint8Array(N);
   for (let r = 0; r < rows; r++) {
+    if (due()) yield;
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       if (wet[i] && heightAt(bounds.minX + c * cell, bounds.minZ + r * cell) < level[i] - WET_MARGIN_M) inWater[i] = 1;
@@ -261,8 +309,10 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   }
 
   /* 7. Walls, on the finished ground. */
+  if (due()) yield;
   const walls: WallBox[] = cutWalls(hole.walls, heightAt);
   const wallIndex = new WallIndex(walls);
+  if (due()) yield;
   const wallScratch: WallBox[] = [];
   const nearWall = (x: number, z: number, r: number) => wallIndex.near(x, z, r, wallScratch).length > 0;
 
@@ -297,16 +347,18 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
 
   lap('slope');
   /* 6. Trees, shrubs, rocks. */
-  const veg = growVegetation({
+  const veg = yield* growVegetationSteps({
     hole, theme, seed, bounds,
     grid: { ox: bounds.minX, oz: bounds.minZ, cols, rows, shore, wet, slope },
     path, tees: [tees.pro, tees.am], basket: basketXZ, greenRadius,
     heightAt, inWater: (x, z) => water.contains(x, z), fairwayEdge,
     nearWall: walls.length ? nearWall : undefined, paving: ground.paving,
-  });
+  }, due);
   const trees: TreeInstance[] = veg.trees;
   const rocks: RockInstance[] = veg.rocks;
+  if (due()) yield;
   const rockHash = new ItemHash(rocks, (r) => r.radius, bounds);
+  if (due()) yield;
 
   lap('vegetation');
   /* 4. Surfaces. */
@@ -318,7 +370,8 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   const offCode = S(theme.offFairway);
   const clearings = hole.vegetation.clearings ?? [];
   const sand = hole.sand ?? [];
-  const washLat = theme.id === 'desert' ? makeLattice(bounds, 2, relief.wash) : null;
+  const washLat = theme.id === 'desert' ? yield* makeLatticeSteps(bounds, 2, relief.wash, due) : null;
+  if (due()) yield;
   const rockScratch: RockInstance[] = [];
   const codes = {
     rock: S('rock'), sand: S('sand'), bank: S(theme.bank), fairway: S('fairway'), rough: S('rough'),
@@ -340,6 +393,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   // Sand circles paint only the nodes inside their own box; a long wash can hold dozens of circles.
   const onSand = new Uint8Array(N);
   for (const sd of sand) {
+    if (due()) yield;
     const reach = sd.radius * 1.15;
     const c0 = Math.max(0, Math.ceil((sd.x - reach - bounds.minX) / cell));
     const c1 = Math.min(cols - 1, Math.floor((sd.x + reach - bounds.minX) / cell));
@@ -359,6 +413,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   const teeReach = TEE_HALF_L + 1;
   // Noise is only read where an edge could be, which keeps this pass cheap.
   for (let r = 0; r < rows; r++) {
+    if (due()) yield;
     const z = bounds.minZ + r * cell;
     for (let c = 0; c < cols; c++) {
       const x = bounds.minX + c * cell;
@@ -432,6 +487,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
      so the node nearest any point of a wall is painted and a thin railing leaves an unbroken line. */
   const wallReach = WALL_GROUND_PAD_M + 0.6;
   for (const b of walls) {
+    if (due()) yield;
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const [cx, cz] of wallBoxCorners(b, wallReach)) {
       x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); z0 = Math.min(z0, cz); z1 = Math.max(z1, cz);
@@ -472,6 +528,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   };
   const ob = new Uint8Array(N);
   for (let r = 0; r < rows; r++) {
+    if (due()) yield;
     const z = bounds.minZ + r * cell;
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
@@ -500,7 +557,9 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   });
 
   lap('ob');
+  if (due()) yield;
   const treeHash = new ItemHash(trees, (t) => t.trunkRadius, bounds);
+  if (due()) yield;
   const pathOut: Vec3[] = [];
   const pathHalfWidth: number[] = [];
   for (let i = 0; i < path.n; i++) {

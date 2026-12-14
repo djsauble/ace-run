@@ -4,7 +4,8 @@
  *
  * Draws: one merged mesh for everything solid (brick, stone, iron, glass, with a material id per
  * vertex), its shadow passes, one blended card mesh that stands in for railing iron past
- * NEAR_M, one mesh of standing stones, and one of lamp halos. A hole without walls builds nothing.
+ * NEAR_M, one mesh of standing stones and cairns, and one of lamp halos. A hole without walls
+ * builds nothing.
  *
  * Lamps glow at golden hour and under cloud: the lantern glass turns emissive and a small soft
  * halo shows. No light, no shadow cost.
@@ -33,7 +34,7 @@ import type { AceRenderer } from '../renderer';
 import { rockColorFor, rockSetFor, triplanarMaterial } from './rocks';
 import { acquireSet, trySet, type SetRef } from './textures';
 import {
-  buildWalls, placeStone, RAIL_BAR_D_M, RAIL_BAR_PITCH_M, RAIL_BOTTOM_RISE_M, RAIL_POST_PITCH_M, RAIL_POST_W_M, RAIL_RAIL_H_M,
+  buildWalls, GRIME_SPAN, placeStone, RAIL_BAR_D_M, RAIL_BAR_PITCH_M, RAIL_BOTTOM_RISE_M, RAIL_POST_PITCH_M, RAIL_POST_W_M, RAIL_RAIL_H_M,
   RAIL_TOP_DROP_M, standingStoneGeometry, type WallBuild,
 } from './wallGeometry';
 
@@ -157,6 +158,11 @@ uniform vec3 uLampGlow;
 /** Material by id: 0 brick, 1 dressed stone, 2 rubble, 3 cope stones, 4 iron, 5 glass, 6 kerb. */
 const FRAGMENT_MAP = /* glsl */ `
 float aceM = floor( vAceMat + 0.5 );
+// Soot and staining on brick and dressed stone ride in the fraction of the material id, and run
+// down the wall in streaks.
+float aceG = clamp( ( vAceMat - aceM ) / ${GRIME_SPAN.toFixed(3)}, 0.0, 1.0 );
+float aceStain = 1.0;
+if ( aceG > 0.0 ) aceStain -= aceG * ( 0.6 + 0.32 * aceNoise( vec3( vAceW.x * 5.0, vAceW.y * 0.35, vAceW.z * 5.0 ) ) );
 // Texture gradients taken outside the branches, so each material samples only its own set and
 // mip selection stays right at the edges between materials.
 vec2 aceUvB = vAceUv / uBrickTile;
@@ -172,14 +178,14 @@ if ( aceM < 0.5 ) {
   vec3 aceBA = textureGrad( uBrickA, aceUvB, aceDxB, aceDyB ).rgb;
   float aceN1 = aceNoise( vAceW * 0.45 );
   float aceN2 = aceNoise( vAceW * 4.0 );
-  aceCol = aceBA * ( 0.82 + 0.3 * aceN1 ) * mix( vec3( 1.0 ), vec3( 0.9, 0.95, 1.05 ), aceN2 * 0.5 );
+  aceCol = aceBA * ( 0.82 + 0.3 * aceN1 ) * mix( vec3( 1.0 ), vec3( 0.9, 0.95, 1.05 ), aceN2 * 0.5 ) * aceStain;
   aceRough = textureGrad( uBrickR, aceUvB, aceDxB, aceDyB ).g;
   aceTn = textureGrad( uBrickN, aceUvB, aceDxB, aceDyB ).xyz * 2.0 - 1.0;
 } else if ( aceM < 1.5 || aceM > 5.5 ) {
   // Dressed sandstone (coping, lintels, sills) and granite kerbs: fine grain, a little wear.
   float lum = dot( textureGrad( uStoneA, aceUvS, aceDxS, aceDyS ).rgb, vec3( 0.3, 0.59, 0.11 ) );
   vec3 base = aceM > 5.5 ? uKerb : uDressed;
-  aceCol = base * ( 0.72 + 0.16 * aceNoise( vAceW * 0.45 ) + 0.12 * aceNoise( vAceW * 4.0 ) + 0.1 * aceNoise( vAceW * 23.0 ) ) * ( 0.85 + 0.6 * lum );
+  aceCol = base * ( 0.72 + 0.16 * aceNoise( vAceW * 0.45 ) + 0.12 * aceNoise( vAceW * 4.0 ) + 0.1 * aceNoise( vAceW * 23.0 ) ) * ( 0.85 + 0.6 * lum ) * aceStain;
   aceRough = 0.88;
   aceTn = normalize( vec3( ( textureGrad( uStoneN, aceUvS, aceDxS, aceDyS ).xy * 2.0 - 1.0 ) * 0.18, 1.0 ) );
 } else if ( aceM < 3.5 ) {
@@ -187,6 +193,8 @@ if ( aceM < 0.5 ) {
   vec3 aceSA = textureGrad( uStoneA, aceUvS, aceDxS, aceDyS ).rgb;
   float lum = dot( aceSA, vec3( 0.3, 0.59, 0.11 ) );
   aceCol = mix( vec3( lum ), aceSA, 0.28 ) * uStoneTint * ( 0.85 + 0.3 * aceNoise( vAceW * 0.45 ) );
+  // Copes weather darker than the face under them, so the row reads as its own line.
+  if ( aceM > 2.5 ) aceCol *= 0.86;
   float lm = 0.0;
   if ( uLichen > 0.0 ) {
     float lich = aceNoise( vAceW * 2.3 ) * 0.6 + aceNoise( vAceW * 8.7 ) * 0.4;
@@ -421,7 +429,8 @@ export async function createWallSystem(ace: AceRenderer, world: Pick<HoleWorld, 
       return trySet(ref);
     };
     const hasStone = boxes.some((b) => b.kind === 'stone') || kinds.has('brick') || kinds.has('railing');
-    const standing = build.stones.length > 0;
+    const heap = build.heap;
+    const standing = build.stones.length > 0 || heap.count > 0;
     const [brick, stone, rock] = await Promise.all([
       want('props/wall/brick', kinds.has('brick')),
       want('props/wall/stone', hasStone),
@@ -487,7 +496,7 @@ export async function createWallSystem(ace: AceRenderer, world: Pick<HoleWorld, 
     let stoneTris = 0;
     if (standing) {
       const variants = [0, 1, 2].map((v) => standingStoneGeometry(v));
-      let nv = 0, ni = 0;
+      let nv = heap.position.length, ni = heap.index.length;
       for (const st of build.stones) {
         nv += variants[st.variant].position.length;
         ni += variants[st.variant].index.length;
@@ -501,9 +510,18 @@ export async function createWallSystem(ace: AceRenderer, world: Pick<HoleWorld, 
         pv += v.position.length;
         pi += v.index.length;
       }
+      // Cairns after the stones; only they need the shade in the gaps, as a vertex color.
+      pos.set(heap.position, pv);
+      nor.set(heap.normal, pv);
+      for (let k = 0; k < heap.index.length; k++) idx[pi + k] = heap.index[k] + pv / 3;
       const g = new BufferGeometry();
       attr(g, 'position', pos, 3);
       attr(g, 'normal', nor, 3);
+      if (heap.count > 0) {
+        const col = new Float32Array(nv).fill(1);
+        for (let k = 0; k < heap.shade.length; k++) col.fill(heap.shade[k], pv + k * 3, pv + k * 3 + 3);
+        attr(g, 'color', col, 3);
+      }
       // The material maps texture in world space; three still wants a uv for its map defines.
       attr(g, 'uv', new Float32Array((nv / 3) * 2), 2);
       g.setIndex(new BufferAttribute(idx, 1));
@@ -512,6 +530,7 @@ export async function createWallSystem(ace: AceRenderer, world: Pick<HoleWorld, 
         name: 'ace-standing-stones', map: rock?.albedo ?? null, normalMap: rock?.normal ?? null, roughnessMap: rock?.roughness ?? null,
         color: rock ? rockColorFor(world.theme) : '#8a8a84', tileM: 1.4, lichen: LICHEN[world.theme],
       });
+      m.vertexColors = heap.count > 0;
       const mesh = new Mesh(g, m);
       mesh.name = 'ace-walls-standing';
       mesh.castShadow = true;
@@ -582,7 +601,7 @@ export async function createWallSystem(ace: AceRenderer, world: Pick<HoleWorld, 
         ace.renderSize(size);
         uniforms.uAcePx.value = opts.minPixel === false ? 0 : (2 * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, size.y);
       },
-      stats: () => ({ boxes: boxes.length, triangles: solidTris + cards * 2 + stoneTris + nl * 2, cards, stones: build.stones.length, lamps: nl, meshes: root.children.length, lit }),
+      stats: () => ({ boxes: boxes.length, triangles: solidTris + cards * 2 + stoneTris + nl * 2, cards, stones: build.stones.length + heap.count, lamps: nl, meshes: root.children.length, lit }),
       dispose() {
         if (disposed) return;
         disposed = true;

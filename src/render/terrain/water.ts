@@ -42,8 +42,9 @@ import type { HoleWorld, Vec2, WaterBody, WindState } from '../../core/types';
 import type { AceRenderer } from '../renderer';
 import { THEME_GROUND } from './layers';
 import { pointInPoly } from './backdropForms';
-import { AZIMUTH_SAMPLES, azimuthNoise, horizonMap } from './reflectField';
-import type { SplatData } from './splat';
+import { horizonData, takeHorizon } from './horizon';
+import { AZIMUTH_SAMPLES, azimuthNoise } from './reflectField';
+import { meshHeightAt, type SplatData } from './splat';
 
 const SEA_REACH = 3000;
 /**
@@ -82,30 +83,100 @@ export function seaOutline(world: HoleWorld): { level: number; polygon: Vec2[]; 
   return { level: sea.level, polygon, coarse: coarse.length >= 3 ? coarse : polygon };
 }
 
-function bodyGeometry(bodies: { kind: WaterBody['kind']; level: number; polygon: Vec2[] }[], center: Vec2, seaCoarse?: Vec2[]): BufferGeometry {
+/** How far up its banks a creek is drawn far off (share of the bank's height); see creekRise. */
+export const CREEK_FULL = 0.85;
+/** The share of that drawn near the camera, and the distances (m) over which it grows to all of it. */
+export const CREEK_NEAR: readonly [number, number, number] = [0.25, 15, 55];
+
+/**
+ * A creek lies most of a meter down a channel a few meters wide. From a tee or a lie the near bank
+ * hides that surface, and what shows of it mirrors the far bank: an empty trench. The water is drawn
+ * fuller than it lies, as a creek after rain: each vertex keeps how far up its banks it may be drawn
+ * (lift, m), and the outline moves out along the channel's width to where the banks reach that height,
+ * so the raised surface meets the bank instead of floating over it. Only the drawing changes; the
+ * vertex shader raises it a little near the camera, where a disc on the bank must not look wet, and
+ * most of the way far off. Null where the outline is not a strip of pairs across the channel.
+ */
+export function creekRise(poly: Vec2[], level: (i: number) => number, heightAt: (x: number, z: number) => number): { x: number[]; z: number[]; lift: number[] } | null {
+  const n = poly.length;
+  if (n < 4 || n % 2) return null;
+  const width: number[] = [];
+  for (let i = 0; i < n / 2; i++) width.push(Math.hypot(poly[i].x - poly[n - 1 - i].x, poly[i].z - poly[n - 1 - i].z));
+  const mid = [...width].sort((a, b) => a - b)[width.length >> 1];
+  if (!(mid > 0.3) || width.some((w) => w < mid * 0.5 || w > mid * 2)) return null;
+  const x: number[] = [];
+  const z: number[] = [];
+  const lift: number[] = [];
+  const STEP = 0.1;
+  const REACH = 2;
+  for (let i = 0; i < n; i++) {
+    const p = poly[i];
+    const q = poly[n - 1 - i];
+    const L = Math.hypot(p.x - q.x, p.z - q.z);
+    const ox = (p.x - q.x) / L;
+    const oz = (p.z - q.z) / L;
+    const y0 = level(i);
+    // The bank's profile outward from the waterline; its shoulder is its height.
+    const rise: number[] = [];
+    let rim = 0;
+    for (let k = 1; k * STEP <= REACH + 1e-6; k++) {
+      const r = heightAt(p.x + ox * k * STEP, p.z + oz * k * STEP) - y0;
+      rise.push(r);
+      if (k * STEP >= 0.9) rim = Math.max(rim, r);
+    }
+    let top = Math.min(0.8, CREEK_FULL * rim);
+    let e = rise.findIndex((r) => r >= top);
+    if (e < 0) {
+      // A low bank (where the creek runs into a pond, or the ground falls away): stay under it.
+      top = Math.max(0, Math.min(top, Math.max(...rise) - 0.05));
+      e = Math.max(0, rise.findIndex((r) => r >= top));
+    }
+    // A little past where the bank reaches it, so the shore's fade falls on the ground, not the edge.
+    const out = top > 0.02 ? (e + 1) * STEP + 0.15 : 0;
+    x.push(p.x + ox * out);
+    z.push(p.z + oz * out);
+    lift.push(top);
+  }
+  return { x, z, lift };
+}
+
+function bodyGeometry(bodies: { kind: WaterBody['kind']; level: number; polygon: Vec2[] }[], center: Vec2, seaCoarse?: Vec2[], heightAt?: (x: number, z: number) => number): BufferGeometry {
   const pos: number[] = [];
   const kind: number[] = [];
   const far: number[] = [];
+  const lifts: number[] = [];
   const joins = creekJoins(bodies);
   for (const body of bodies) {
-    const contour = dedupe(body.polygon).map((p) => new Vector2(p.x, p.z));
-    if (contour.length < 3) continue;
+    const outline = dedupe(body.polygon);
+    if (outline.length < 3) continue;
+    const yAt = (i: number) => {
+      const v = outline[i];
+      return body.kind === 'creek' ? Math.min(body.level, joins.get(joinKey(v.x, v.z)) ?? Infinity) : body.level;
+    };
+    const rise = body.kind === 'creek' && heightAt ? creekRise(outline, yAt, heightAt) : null;
+    const contour = outline.map((p, i) => (rise ? new Vector2(rise.x[i], rise.z[i]) : new Vector2(p.x, p.z)));
     const tris = ShapeUtils.triangulateShape(contour, []);
     for (const t of tris) {
-      const a = contour[t[0]];
-      let b = contour[t[1]];
-      let c = contour[t[2]];
+      const ia = t[0];
+      let ib = t[1];
+      let ic = t[2];
+      const a = contour[ia];
+      const b = contour[ib];
+      const c = contour[ic];
       // Face up: (b - a) x (c - a) must point to +y, i.e. a clockwise turn in (x, z).
       const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-      if (cross > 0) [b, c] = [c, b];
-      for (const v of [a, b, c]) {
-        const y = body.kind === 'creek' ? Math.min(body.level, joins.get(joinKey(v.x, v.y)) ?? Infinity) : body.level;
-        pos.push(v.x, y, v.y);
+      if (cross > 0) [ib, ic] = [ic, ib];
+      for (const i of [ia, ib, ic]) {
+        const v = contour[i];
+        pos.push(v.x, yAt(i), v.y);
         kind.push(KIND[body.kind]);
         far.push(0);
+        lifts.push(rise ? rise.lift[i] : 0);
       }
     }
     if (body.kind === 'sea') seaRim(seaCoarse ?? body.polygon, body.level, center, pos, kind, far);
+    // The sea's rim adds vertices without a lift.
+    while (lifts.length < kind.length) lifts.push(0);
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
@@ -114,6 +185,7 @@ function bodyGeometry(bodies: { kind: WaterBody['kind']; level: number; polygon:
   geo.setAttribute('normal', new BufferAttribute(nrm, 3));
   geo.setAttribute('aKind', new BufferAttribute(new Float32Array(kind), 1));
   geo.setAttribute('aFar', new BufferAttribute(new Float32Array(far), 1));
+  geo.setAttribute('aLift', new BufferAttribute(new Float32Array(lifts), 1));
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
   return geo;
@@ -210,11 +282,13 @@ function dedupe(poly: Vec2[]): Vec2[] {
 const WATER_VERTEX_PARS = /* glsl */ `
 attribute float aKind;
 attribute float aFar;
+attribute float aLift;
 uniform mat4 uReflectMatrix;
 varying vec3 vWaterWorld;
 varying float vWaterKind;
 varying float vSeaEnd;
 varying vec4 vReflectUv;
+varying float vLift;
 `;
 
 /** The sea's far rim, out to just under the horizon (seaRim), aFar of the way up; the mesh is never moved. */
@@ -225,6 +299,9 @@ if ( aFar > 0.0 ) {
 	transformed.xz = cameraPosition.xz + away * ${HORIZON_R.toFixed(1)};
 	transformed.y = mix( transformed.y, max( transformed.y, cameraPosition.y - ${(HORIZON_R * HORIZON_DIP).toFixed(3)} ), aFar );
 }
+// A creek drawn fuller than it lies (creekRise): a little near the camera, most of the way far off.
+vLift = aLift * mix( ${CREEK_NEAR[0].toFixed(3)}, 1.0, smoothstep( ${CREEK_NEAR[1].toFixed(1)}, ${CREEK_NEAR[2].toFixed(1)}, length( transformed - cameraPosition ) ) );
+transformed.y += vLift;
 `;
 
 const WATER_VERTEX = /* glsl */ `
@@ -240,6 +317,7 @@ varying vec3 vWaterWorld;
 varying float vWaterKind;
 varying float vSeaEnd;
 varying vec4 vReflectUv;
+varying float vLift;
 uniform sampler2D tWaterNormals;
 uniform highp sampler2D tHeight;
 uniform sampler2D tReflect;
@@ -264,6 +342,10 @@ float aceWaterA;
 vec3 aceWaterN;
 float aceFoam;
 float aceFar;
+// The sky's own light along the water's normal, before anything is mirrored in it: the waterline's sheen.
+vec3 aceSkyRad = vec3( 0.0 );
+// What the sky path (no mirror) shows on the water here, sky or bank: its waterline glint takes this.
+vec3 aceReflRad = vec3( 0.0 );
 // How close the first crowns stand in the last direction aceReflectHorizon read: 1 under the trees.
 float aceHzNear;
 // The bank's rise in that direction (tangent): low where the channel runs on that way.
@@ -326,14 +408,20 @@ vec3 aceReflectHorizon( vec2 xz, vec3 r, float soft, inout float lift, float lit
 	// Lit boughs and dark hollows through each crown, changing up the crown too.
 	float leaf = az.g * ( 0.8 + 0.2 * sin( s * 30.0 + az.b * 6.0 ) );
 	vec3 crown = uReflCanopy * ( 0.55 + 0.9 * leaf );
+	// Sky through the thinnest boughs, in flecks up the crown as the mirror shows it.
+	crown = mix( crown, vec3( 1.0 ), 0.8 * smoothstep( 0.2, 0.08, leaf ) * smoothstep( 0.2, 0.7, sin( s * 70.0 + az.b * 9.0 + az.r * 5.0 ) ) );
 	crown = mix( crown, uReflHaze, 0.75 * smoothstep( 40.0, 180.0, D ) );
 	// Under the crowns: low down, the wood's dim interior where it stands near, haze where the eye
 	// sees far between the trunks; the dark of the canopy's underside above, and trunks standing
 	// through both: near ones, and thinner, paler ones farther back between them.
 	float up = clamp( ( s - h.r ) / max( h.g - h.r, 1e-3 ), 0.0, 1.0 );
-	vec3 floorC = mix( mix( uReflCanopy * 1.4, uReflHaze, 0.2 + 0.8 * smoothstep( 40.0, 160.0, D ) ), uReflCanopy * 0.8, smoothstep( 0.2, 1.0, up ) );
+	vec3 floorC = mix( mix( uReflCanopy * 0.9, uReflHaze, 0.05 + 0.35 * smoothstep( 40.0, 200.0, D ) ), uReflCanopy * 0.7, smoothstep( 0.2, 1.0, up ) );
 	float trunk = max( az.b, az.a );
 	trunk *= ( 1.0 - 0.6 * smoothstep( 60.0, 160.0, D ) ) * ( 1.0 - 0.45 * up );
+	// Between the trunks, low under the crowns, the open sky past the wood shows through in gaps: a
+	// still pond in a forest shines there, which more than anything tells it from a lawn.
+	float gap = smoothstep( 0.6, 0.68, az.g ) * ( 1.0 - smoothstep( 0.35, 0.9, up ) ) * smoothstep( 30.0, 70.0, D );
+	floorC = mix( floorC, vec3( 1.0 ), gap );
 	floorC = mix( floorC, uReflTrunk, trunk );
 	vec3 c = mix( crown, floorC, 1.0 - smoothstep( h.g - e, h.g + e, s ) );
 	// soft: a share of the crowns' height over which they thin to sky (see the caller).
@@ -389,7 +477,10 @@ const WATER_FRAGMENT_MAIN = /* glsl */ `
 		aceFar = smoothstep( 40.0, 260.0, dist );
 		vec3 toEye = cameraPosition - vWaterWorld;
 		vec2 eh = normalize( toEye.xz + 1e-4 );
-		aceWaterN = normalize( aceWaterN + vec3( eh.x, 0.0, eh.y ) * ( 0.1 + 0.16 * aceFar ) );
+		// Toward the horizon the look grazes the swell, whose back slopes hide and whose faces mirror the
+		// low, pale sky; so the sea lightens to meet the sky there instead of ending in a navy band.
+		float grazing = 1.0 - smoothstep( 0.003, 0.03, toEye.y / max( length( toEye.xz ), 1e-3 ) );
+		aceWaterN = normalize( aceWaterN + vec3( eh.x, 0.0, eh.y ) * ( 0.1 + 0.16 * aceFar ) * ( 1.0 - 0.85 * grazing ) );
 		// Surf: swells shoal and break in lines parallel to the shore, run in, and leave lace behind.
 		// Deep and far water skips it; whole regions branch together, so the skip is cheap.
 		float d = aceWaterDepth;
@@ -398,11 +489,12 @@ const WATER_FRAGMENT_MAIN = /* glsl */ `
 			float ph = d * 11.0 + t * 0.85 + ( aceWNoise( xz * 0.045 ) - 0.5 ) * 3.0 + ( aceWNoise( xz * 0.21 ) - 0.5 ) * 1.2;
 			float s = fract( ph / 6.2831853 );
 			float lace = aceWNoise( xz * 1.3 + vec2( t * 0.05, - t * 0.04 ) ) * aceWNoise( xz * 3.1 - vec2( t * 0.07, 0.0 ) );
-			float line = smoothstep( 0.74, 0.93, s + 0.08 * lace ) * ( 1.0 - smoothstep( 0.95, 1.0, s ) );
+			// A thin breaking crest, wider and narrower along its length with the lace.
+			float line = smoothstep( 0.8 + 0.08 * lace, 0.93, s + 0.1 * lace ) * ( 1.0 - smoothstep( 0.94, 0.99, s ) );
 			// Each line breaks here and there along its length, not all at once.
 			float broken = smoothstep( 0.3, 0.7, aceWNoise( xz * vec2( 0.07, 0.11 ) + vec2( t * 0.03, floor( ph / 6.2831853 ) * 3.7 ) ) );
 			float trail = smoothstep( 0.0, 0.74, s ) * ( 1.0 - smoothstep( 0.74, 0.8, s ) ) * smoothstep( 0.35, 0.75, lace ) * 0.4 * broken;
-			aceFoam = ( line * ( 0.2 + 0.8 * broken ) * ( 0.6 + 0.4 * lace ) + trail ) * brk;
+			aceFoam = ( line * broken * ( 0.25 + 0.75 * smoothstep( 0.25, 0.7, lace ) ) + trail ) * brk;
 			// The swash: a lacy fringe right at the waterline.
 			float swash = ( 1.0 - smoothstep( 0.0, 0.07, d - 0.02 * sin( t * 0.7 + xz.x * 0.05 ) ) ) * smoothstep( 0.0, 0.012, d );
 			aceFoam = max( aceFoam, swash * smoothstep( 0.2, 0.6, lace + 0.25 ) );
@@ -422,6 +514,7 @@ normal = normalize( ( viewMatrix * vec4( aceWaterN, 0.0 ) ).xyz );
 const WATER_LIGHTS_MAPS = /* glsl */ `
 #include <lights_fragment_maps>
 #if defined( RE_IndirectSpecular )
+aceSkyRad = radiance;
 if ( uWaterLook.x > 0.5 ) {
 	vec2 ruv = vReflectUv.xy / vReflectUv.w;
 	ruv += aceWaterN.xz * 0.06;
@@ -457,6 +550,8 @@ if ( uWaterLook.x > 0.5 ) {
 		if ( creekPx ) {
 			vec3 rR = reflect( normalize( vWaterWorld - cameraPosition ), aceWaterN );
 			lift = ( rR.y / max( length( rR.xz ), 1e-3 ) - rW.y / max( length( rW.xz ), 1e-3 ) ) * 3.0;
+			// The map's banks stand over the creek's own level; drawn fuller, it sees over them more.
+			lift += vLift * 1.2;
 		}
 		// A creek's crowns thin to sky gradually: the map's straight edges between its nodes, close
 		// under a near canopy, drew a ruled line across the channel. Its banks out in the open are
@@ -469,9 +564,13 @@ if ( uWaterLook.x > 0.5 ) {
 		// Where a ripple tips the ray well clear of the bank, sky shows through that share too.
 		float bankK = max( aceHzNear, 1.0 - smoothstep( 0.15, 0.6, rW.y / max( length( rW.xz ), 1e-3 ) ) ) * smoothstep( 0.01, 0.08, aceHzBank );
 		bankK *= 1.0 - aceHzClear * smoothstep( 0.05, 0.1, lift );
-		refl = creekPx ? mix( hz, aceHzBankC, 0.8 * bankK ) : hz;
+		bankK *= 1.0 - 0.7 * smoothstep( 0.05, 0.3, vLift );
+		// A pond in the open mirrors the land along the horizon past the hole, as the sea does: without
+		// it the sky comes right down to its far bank and the pond is a bright, flat sheet.
+		refl = creekPx ? mix( hz, aceHzBankC, 0.8 * bankK ) : min( hz, mix( uReflHaze * 0.7, vec3( 1.0 ), smoothstep( 0.4 * uWaterLook.w, uWaterLook.w + 0.08, rW.y ) ) );
 	}
 	radiance *= refl;
+	aceReflRad = radiance;
 }
 #endif
 `;
@@ -485,9 +584,47 @@ const WATER_OUTPUT = /* glsl */ `
 	float shore = smoothstep( 0.0, 0.16, aceWaterDepth );
 	float nv = saturate( dot( normal, normalize( vViewPosition ) ) );
 	float F = 0.02 + 0.98 * pow( 1.0 - nv, 5.0 );
-	float a = max( aceWaterA * shore, aceFoam );
+	// Light seen in still water crossed it on a slant: at a low look the refracted ray runs up to
+	// half again as far through it as straight down, and the bed fades sooner. (The sea's shallows
+	// keep their tuned clarity.)
+	float slant = vWaterKind < 1.5 ? inversesqrt( max( 1.0 - ( 1.0 - nv * nv ) / 1.7689, 0.1 ) ) : 1.0;
+	float a = max( ( 1.0 - pow( 1.0 - aceWaterA, slant ) ) * shore, aceFoam );
 	float A = 1.0 - ( 1.0 - a ) * ( 1.0 - F * shore * ( 1.0 - aceFoam ) );
 	vec3 premult = dif * a + spc * shore * ( 1.0 - aceFoam );
+	// Seen from high overhead (the map) water shows its body more than the sky: dark at a steep look,
+	// a pond would be a black hole. Lift it toward the sky's tint over its depth, as an aerial photo does.
+	float aerial = smoothstep( 40.0, 120.0, cameraPosition.y - vWaterWorld.y ) * smoothstep( 0.5, 0.85, nv ) * shore * ( 1.0 - aceFoam );
+	if ( aerial > 0.0 ) {
+		// Deep water a slate blue under the sky's light, a little of the sky itself on top; the shallows
+		// stay clear, so the bed lightens the edge.
+		float sl = dot( aceSkyRad, vec3( 0.2126, 0.7152, 0.0722 ) );
+		float k = 0.05 * aerial;
+		premult += ( sl * vec3( 0.05, 0.085, 0.115 ) * a + aceSkyRad * 0.05 ) * aerial;
+		A = 1.0 - ( 1.0 - A ) * ( 1.0 - k );
+	}
+	float fw = max( fwidth( aceWaterDepth ), 1e-4 );
+	if ( vWaterKind > 0.5 && vWaterKind < 1.5 ) {
+		float far = smoothstep( 15.0, 50.0, length( vWaterWorld - cameraPosition ) ) * ( 1.0 - aerial );
+		if ( uWaterLook.x > 0.5 ) {
+			// A creek's waterline catches the sky in a thin bright line, a pixel or two wide however far
+			// off, so the channel reads as holding water. Not up close, where the bank itself shows.
+			float edge = ( 1.0 - smoothstep( 0.4 * fw, 1.6 * fw, aceWaterDepth ) ) * far;
+			// Broken along the bank: here a run of wet stone catching the light, there none.
+			edge *= 0.35 * smoothstep( 0.25, 0.65, aceWNoise( vWaterWorld.xz * 0.35 ) );
+			premult += aceSkyRad * edge;
+			A = 1.0 - ( 1.0 - A ) * ( 1.0 - edge );
+		} else if ( far > 0.0 ) {
+			// Without the mirror's reflections round it, that line read as a painted lane marking. Here it
+			// is a glint of the sky's haze and what the water mirrors there, no brighter than a ripple, feathered
+			// over a few pixels, and broken in runs and flecks at two scales, never even dashes.
+			float edge = 1.0 - smoothstep( 0.0, 2.5 * fw, aceWaterDepth );
+			vec2 p = vWaterWorld.xz;
+			float run = 0.6 * aceWNoise( p * 0.09 ) + 0.4 * aceWNoise( p * 0.43 + 7.3 );
+			edge *= edge * smoothstep( 0.5, 0.75, run ) * ( 0.4 + 0.6 * aceWNoise( p * 1.7 + 3.1 ) ) * 0.5 * far;
+			premult += mix( aceReflRad, aceSkyRad * uReflHaze, 0.6 ) * edge;
+			A = 1.0 - ( 1.0 - A ) * ( 1.0 - 0.5 * edge );
+		}
+	}
 	gl_FragColor = vec4( premult / max( A, 1e-3 ), A );
 }
 `;
@@ -510,7 +647,9 @@ const WATER_FOG = /* glsl */ `
 			// The band fades into the land's haze where it comes down, rather than ending as a dark slab.
 			aceDepth += 4.0 * vSeaEnd;
 			fogFactor = 1.0 - exp( - aceDepth );
-			vec2 aceHz = aceRay.xz / max( aceFlat, 1e-3 );
+			// As in environment.ts: the sun glow lies along the horizon and fades as the ray tilts down,
+			// or from overhead it fans out as a wedge.
+			vec2 aceHz = aceRay.xz / max( aceDist, 1e-3 );
 			aceFogTint += aceFogInscatter * pow( max( dot( aceHz, aceFogSun.xz ), 0.0 ), aceFogSun.w );
 		} else {
 			fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
@@ -549,7 +688,7 @@ export function createWater(inp: WaterInputs): WaterView {
   }
   const look = THEME_GROUND[world.theme].water;
   const b = world.bounds;
-  const geo = bodyGeometry(bodies, { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 }, sea?.coarse);
+  const geo = bodyGeometry(bodies, { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 }, sea?.coarse, (x, z) => meshHeightAt(world, x, z));
   const horizon = horizonTexture(world, look.mirror.wall);
   const azimuth = new DataTexture(azimuthNoise(), AZIMUTH_SAMPLES, 1, RGBAFormat, UnsignedByteType);
   azimuth.wrapS = RepeatWrapping;
@@ -612,7 +751,9 @@ export function createWater(inp: WaterInputs): WaterView {
   let held: MirrorPass | null = null;
   mesh.onBeforeRender = (renderer, scene, camera) => {
     const level = mirror.enabled ? nearestLevel(bodies, camera) : null;
-    if (level === null || !(camera as PerspectiveCamera).isPerspectiveCamera || camera === mirror.camera) {
+    // Looking down from high over the hole (the map), the mirror would hold nothing but sky: skip it.
+    const overhead = level !== null && camera.matrixWorld.elements[9] > 0.85 && camera.position.y - level > 40;
+    if (level === null || overhead || !(camera as PerspectiveCamera).isPerspectiveCamera || camera === mirror.camera) {
       (uniforms.uWaterLook.value as Vector4).x = 0;
       held = null;
       return;
@@ -650,12 +791,10 @@ export function createWater(inp: WaterInputs): WaterView {
 
 /** The horizon map as a half-float array texture, one layer per direction; an empty one without. */
 function horizonTexture(world: HoleWorld, wall: number): { texture: DataArrayTexture; frame: Vector4; size: Vector2 } {
-  const m = horizonMap(world, wall);
-  const cols = m?.cols ?? 1;
-  const rows = m?.rows ?? 1;
-  const dirs = m?.dirs ?? 1;
-  const half = new Uint16Array(cols * rows * dirs * 4);
-  if (m) for (let i = 0; i < half.length; i++) half[i] = DataUtils.toHalfFloat(m.data[i]);
+  // Made in the preview worker while the hole built, when it was asked for; else made here.
+  const d = takeHorizon(world, wall) ?? horizonData(world, wall);
+  const { cols, rows, dirs, half } = d;
+  const m = d.present ? d : null;
   const texture = new DataArrayTexture(half, cols, rows, dirs);
   texture.format = RGBAFormat;
   texture.type = HalfFloatType;
@@ -720,6 +859,8 @@ class PlanarMirror {
   private readonly v = new Vector3();
   private readonly look = new Vector3();
   private readonly rot = new Matrix4();
+  /** What this pass hid of the scene's own children (userData.noMirror: aiming aids), to show again. */
+  private readonly aids: Object3D[] = [];
 
   constructor(private readonly ace: AceRenderer, private readonly hide: Object3D[], private readonly self: Mesh) {
     this.camera.name = 'ace-water-mirror';
@@ -789,6 +930,13 @@ class PlanarMirror {
     const prevTarget = renderer.getRenderTarget();
     const vis = this.hide.map((o) => o.visible);
     for (const o of this.hide) o.visible = false;
+    // The preview arc, the landing ring, the trail: drawn over the world, never in it.
+    for (const o of scene.children) {
+      if (o.visible && o.userData.noMirror) {
+        o.visible = false;
+        this.aids.push(o);
+      }
+    }
     this.self.visible = false;
     renderer.setRenderTarget(this.target);
     renderer.state.buffers.depth.setMask(true);
@@ -797,6 +945,8 @@ class PlanarMirror {
     renderer.setRenderTarget(prevTarget);
     this.self.visible = true;
     this.hide.forEach((o, i) => (o.visible = vis[i]));
+    for (const o of this.aids) o.visible = true;
+    this.aids.length = 0;
     void this.ace;
     return true;
   }

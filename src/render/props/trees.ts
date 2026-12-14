@@ -35,6 +35,8 @@ import { createBarkMaterial, createLeafMaterial, createWindUniforms, type TreeMa
 import { SPECIES_LOOK } from './treeSpecies';
 import { castsInto, createCascades, fitCascades, lodScaleFor, MAX_CASCADES, NO_WATER, pickLod, waterMap, type LodPick, type Streak, type TreeWorld } from './treeLod';
 import { needsEz, treeVariant, variantCount } from './treeVariants';
+import { jobEnd, jobStart } from '../jobs';
+import { pace } from '../pace';
 
 export type { TreeWorld } from './treeLod';
 
@@ -65,6 +67,24 @@ const DISPLAY = LOD_SPECS.length;
 const SHADOW_LEVEL = DISPLAY;
 /** Display level a water mirror draws its trees at: only trees whose reflection lands on water reach it. */
 const MIRROR_LEVEL = 2;
+/**
+ * How much farther than it is a scenery tree (TreeSystemOptions.sceneryFrom) counts when picking its
+ * level. Pushing scenery further, to the coarsest level, costs more, not less: that level's grown
+ * cards cover more of the screen.
+ */
+const SCENERY_LOD_SCALE = 3;
+/**
+ * Scenery is drawn out to 1.25 × the tier's full-detail range (m) from a camera on the ground,
+ * kept within these bounds, and this much farther per meter the camera stands higher.
+ */
+const SCENERY_REACH_MIN_M = 60;
+const SCENERY_REACH_MAX_M = 70;
+const SCENERY_REACH_PER_M = 8;
+/** Share of scenery dropped at the ground reach, thinning from this distance (m) out. */
+const SCENERY_THIN = 0.5;
+const SCENERY_THIN_FROM_M = 30;
+/** How far scenery crowns are tinted toward the hole's own mean crown color (0 none, 1 all the way). */
+const SCENERY_TINT = 0.6;
 
 let ezPromise: Promise<EzModule> | null = null;
 
@@ -86,6 +106,15 @@ interface Batch {
   color: InstancedBufferAttribute | null;
   fade: InstancedBufferAttribute;
   count: number;
+  /**
+   * The tree in each slot as last written, so a re-bin rewrites and uploads only the slots that
+   * changed (from `lo` to `hi`), and the fades that moved (`fadeLo` to `fadeHi`).
+   */
+  ids: Int32Array;
+  lo: number;
+  hi: number;
+  fadeLo: number;
+  fadeHi: number;
   min: Vector3;
   max: Vector3;
   wood: InstancedMesh | null;
@@ -107,6 +136,11 @@ interface TreeGroup {
 export interface TreeSystemOptions {
   /** Debug: draw every tree in view at this display level, with no cross-fade. */
   forceLod?: number;
+  /**
+   * Trees from this index on are scenery past the bounds (farForest.ts): drawn in view only, with
+   * no shadow and no reflection, since they stand far off in the fog and are many.
+   */
+  sceneryFrom?: number;
 }
 
 export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], world?: TreeWorld, opts: TreeSystemOptions = {}): Promise<TreeSystem> {
@@ -142,7 +176,7 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       const ref = acquireSet(ace, `props/bark/${look.bark.set}`);
       refs.push(ref);
       const [set, mips] = await Promise.all([trySet(ref), look.leaf ? leafMips(ez, look.leaf) : Promise.resolve(null)]);
-      const bark = createBarkMaterial({ map: set?.albedo ?? null, normalMap: set?.normal ?? null, roughnessMap: set?.roughness ?? null, tint: look.bark.tint, gain: look.bark.gain ?? 1, fade: true, paint: look.bark.paint }, wind);
+      const bark = createBarkMaterial({ map: set?.albedo ?? null, normalMap: set?.normal ?? null, roughnessMap: set?.roughness ?? null, tint: look.bark.tint, gain: look.bark.gain ?? 1, fade: true, paint: look.bark.paint, moss: look.bark.moss }, wind);
       disposers.push(() => bark.dispose());
       let leaf: TreeMaterialPair | null = null;
       if (mips && look.leaf) {
@@ -156,6 +190,8 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       materials.set(s, { bark, leaf });
     }));
 
+    await pace();
+    const buildJob = jobStart();
     // Group instances by species and variant.
     const groups: TreeGroup[] = [];
     const groupOf = new Int32Array(trees.length);
@@ -177,6 +213,12 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
 
     // Per-tree constants.
     const N = trees.length;
+    const sceneryFrom = Math.min(N, opts.sceneryFrom ?? N);
+    // Trees a re-bin looks at: all, or (a debug A/B) none of the scenery.
+    let binned = N;
+    // The hole's mean ground height, under its own trees, for how far a camera sees scenery.
+    let groundY = 0;
+    for (let i = 0; i < sceneryFrom; i++) groundY += trees[i].y / sceneryFrom;
     const fitA = new Float32Array(N * 4);
     const fitB = new Float32Array(N * 4);
     const mats = new Float32Array(N * 16);
@@ -187,6 +229,9 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
     const canopyBottom = new Float32Array(N);
     const height = new Float32Array(N);
     const lodScale = new Float32Array(N);
+    // A fixed draw per tree, so thinning drops the same trees from frame to frame.
+    const keep = new Float32Array(N);
+    for (let i = sceneryFrom; i < N; i++) keep[i] = hash(i * 1.618 + 0.37);
     const m4 = new Matrix4();
     const c = new Color();
     const fit: TreeFit = { kC: 1, cA: 1, cB: 0, tA: 1, kT: 1, kB: 1, kL: 1, H: 1 };
@@ -209,8 +254,32 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       crown[i] = Math.max(t.canopyRadius, t.trunkRadius) * 1.15;
       canopyBottom[i] = Math.min(t.canopyBottom, t.height);
       height[i] = t.height;
-      lodScale[i] = lodScaleFor(t);
+      // Scenery stands in the fog past the bounds: it leaves full detail sooner.
+      lodScale[i] = lodScaleFor(t) * (i < sceneryFrom ? 1 : SCENERY_LOD_SCALE);
     });
+    // Scenery is one species; tint it part way toward the hole's own mean crown color, so the wood
+    // past the bounds does not read from above as a band of another tone.
+    if (sceneryFrom < N) {
+      const mean = [0, 0, 0];
+      let wsum = 0;
+      for (let i = 0; i < sceneryFrom; i++) {
+        const leaf = SPECIES_LOOK[trees[i].species].leaf;
+        if (!leaf) continue;
+        const w = trees[i].canopyRadius * trees[i].canopyRadius;
+        c.set(leaf.color);
+        mean[0] += c.r * w; mean[1] += c.g * w; mean[2] += c.b * w;
+        wsum += w;
+      }
+      for (let i = sceneryFrom; i < N && wsum > 0; i++) {
+        const leaf = SPECIES_LOOK[trees[i].species].leaf;
+        if (!leaf) continue;
+        c.set(leaf.color);
+        for (let k = 0; k < 3; k++) {
+          const own = k === 0 ? c.r : k === 1 ? c.g : c.b;
+          colors[i * 3 + k] *= Math.min(1.4, Math.max(0.75, 1 + SCENERY_TINT * (mean[k] / wsum / Math.max(1e-4, own) - 1)));
+        }
+      }
+    }
 
     /* ── Meshes ── */
     let mainCamera: Camera | null = null;
@@ -236,7 +305,11 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
     };
     const makeBatch = (cap: number, withColor: boolean): Batch => {
       const dyn = (n: number) => new InstancedBufferAttribute(new Float32Array(cap * n), n).setUsage(35048 /* DynamicDrawUsage */);
-      return { matrix: dyn(16), fitA: dyn(4), fitB: dyn(4), color: withColor ? dyn(3) : null, fade: dyn(1), count: 0, min: new Vector3(), max: new Vector3(), wood: null, leaves: null };
+      return {
+        matrix: dyn(16), fitA: dyn(4), fitB: dyn(4), color: withColor ? dyn(3) : null, fade: dyn(1), count: 0,
+        ids: new Int32Array(cap).fill(-1), lo: Infinity, hi: -1, fadeLo: Infinity, fadeHi: -1,
+        min: new Vector3(), max: new Vector3(), wood: null, leaves: null,
+      };
     };
     type Role = { kind: 'view' } | { kind: 'cascade'; index: number } | { kind: 'mirror' };
     const makeMesh = (g: TreeGroup, b: Batch, level: number, kind: 'bark' | 'leaves', role: Role, name: string): InstancedMesh | null => {
@@ -359,21 +432,32 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
 
     const push = (b: Batch, i: number, fade: number) => {
       const k = b.count++;
-      const ma = b.matrix.array as Float32Array;
-      for (let j = 0; j < 16; j++) ma[k * 16 + j] = mats[i * 16 + j];
-      const fa = b.fitA.array as Float32Array;
-      const fb = b.fitB.array as Float32Array;
-      for (let j = 0; j < 4; j++) {
-        fa[k * 4 + j] = fitA[i * 4 + j];
-        fb[k * 4 + j] = fitB[i * 4 + j];
+      // A slot that already holds this tree holds its matrix, fit, and color too.
+      if (b.ids[k] !== i) {
+        b.ids[k] = i;
+        if (k < b.lo) b.lo = k;
+        if (k > b.hi) b.hi = k;
+        const ma = b.matrix.array as Float32Array;
+        for (let j = 0; j < 16; j++) ma[k * 16 + j] = mats[i * 16 + j];
+        const fa = b.fitA.array as Float32Array;
+        const fb = b.fitB.array as Float32Array;
+        for (let j = 0; j < 4; j++) {
+          fa[k * 4 + j] = fitA[i * 4 + j];
+          fb[k * 4 + j] = fitB[i * 4 + j];
+        }
+        if (b.color) {
+          const ca = b.color.array as Float32Array;
+          ca[k * 3] = colors[i * 3];
+          ca[k * 3 + 1] = colors[i * 3 + 1];
+          ca[k * 3 + 2] = colors[i * 3 + 2];
+        }
       }
-      if (b.color) {
-        const ca = b.color.array as Float32Array;
-        ca[k * 3] = colors[i * 3];
-        ca[k * 3 + 1] = colors[i * 3 + 1];
-        ca[k * 3 + 2] = colors[i * 3 + 2];
+      const fd = b.fade.array as Float32Array;
+      if (fd[k] !== fade) {
+        fd[k] = fade;
+        if (k < b.fadeLo) b.fadeLo = k;
+        if (k > b.fadeHi) b.fadeHi = k;
       }
-      (b.fade.array as Float32Array)[k] = fade;
       const r = radius[i];
       const x = center[i * 3];
       const y = center[i * 3 + 1];
@@ -387,19 +471,37 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
     };
     const reset = (b: Batch) => {
       b.count = 0;
+      b.lo = b.fadeLo = Infinity;
+      b.hi = b.fadeHi = -1;
       b.min.set(Infinity, Infinity, Infinity);
       b.max.set(-Infinity, -Infinity, -Infinity);
     };
+    const upload = (attr: InstancedBufferAttribute | null, lo: number, hi: number) => {
+      if (!attr) return;
+      const start = lo * attr.itemSize;
+      const end = (hi + 1) * attr.itemSize;
+      // A range still waiting for a draw (a re-bin on a frame that drew nothing of this batch) is
+      // widened, not replaced: three uploads pending ranges only when the attribute is next drawn.
+      const r = attr.updateRanges[0];
+      if (r) {
+        const e = Math.max(r.start + r.count, end);
+        r.start = Math.min(r.start, start);
+        r.count = e - r.start;
+      } else attr.addUpdateRange(start, end - start);
+      attr.needsUpdate = true;
+    };
     const finish = (b: Batch, fade: boolean) => {
       const n = b.count;
-      if (n > 0) {
-        for (const attr of [b.matrix, b.fitA, b.fitB, b.color, fade ? b.fade : null]) {
-          if (!attr) continue;
-          attr.clearUpdateRanges();
-          attr.addUpdateRange(0, n * attr.itemSize);
-          attr.needsUpdate = true;
-        }
+      // Only the slots this re-bin changed go to the GPU; the rest are as they were.
+      const hi = Math.min(b.hi, n - 1);
+      if (b.lo <= hi) {
+        upload(b.matrix, b.lo, hi);
+        upload(b.fitA, b.lo, hi);
+        upload(b.fitB, b.lo, hi);
+        upload(b.color, b.lo, hi);
       }
+      const fhi = Math.min(b.fadeHi, n - 1);
+      if (fade && b.fadeLo <= fhi) upload(b.fade, b.fadeLo, fhi);
       for (const m of [b.wood, b.leaves]) {
         if (!m) continue;
         m.count = n;
@@ -451,7 +553,15 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       visibleCount = 0;
       perLod.fill(0);
       cascadeCount.fill(0);
-      for (let i = 0; i < N; i++) {
+      // From near the ground, scenery past this is behind the wood and the fog; from above it shows.
+      // Cheaper tiers (shorter full detail) see less of it from the ground.
+      const groundReach = Math.min(SCENERY_REACH_MAX_M, Math.max(SCENERY_REACH_MIN_M, 1.25 * r0));
+      const lift = Math.max(0, cp.y - groundY);
+      const sceneryReach = groundReach + SCENERY_REACH_PER_M * lift;
+      // Tiers that reach past the shortest reach thin the far scenery out from the ground, down to
+      // SCENERY_THIN of it at the reach; a camera above the wood sees all of it.
+      const thin = SCENERY_THIN * Math.min(1, (groundReach - SCENERY_REACH_MIN_M) / (SCENERY_REACH_MAX_M - SCENERY_REACH_MIN_M)) * Math.max(0, 1 - lift / 15);
+      for (let i = 0; i < binned; i++) {
         const cx = center[i * 3];
         const cy = center[i * 3 + 1];
         const cz = center[i * 3 + 2];
@@ -460,17 +570,18 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
         const dy = cy - cp.y;
         const dz = cz - cp.z;
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) - rad * 0.5;
+        if (i >= sceneryFrom && (dist > sceneryReach || keep[i] < thin * Math.min(1, Math.max(0, (dist - SCENERY_THIN_FROM_M) / (groundReach - SCENERY_THIN_FROM_M))))) continue;
         const h = height[i];
         const len = h * reach;
         sphere.center.set(cx, cy, cz);
         sphere.radius = rad;
         const seen = frustum.intersectsSphere(sphere);
         // Past this, neither the tree nor its shadow reaches a cascade.
-        const castable = dist - len <= shadowDist + rad;
+        const castable = i < sceneryFrom && dist - len <= shadowDist + rad;
         // The mirror camera sees what the view would see of the tree's image below the water.
         const mirrorLevel = water.level();
         let mirrored = false;
-        if (mirrorLevel !== null) {
+        if (mirrorLevel !== null && i < sceneryFrom) {
           sphere.center.set(cx, 2 * mirrorLevel - cy, cz);
           sphere.radius = rad;
           mirrored = frustum.intersectsSphere(sphere) && water.reflects(cp, cx, cy - h * 0.5, cz, h, crown[i]);
@@ -525,9 +636,12 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       for (const m of viewMeshes) if (m.visible) vis++;
       return { trees: N, visible: visibleCount, perLod: [...perLod], meshes: viewMeshes.length, visibleMeshes: vis, cascades: cascadeCount.slice(0, Math.max(0, lastCascades)) };
     };
+    jobEnd('build: trees', buildJob);
     // For debug scenes that only reach the scene graph.
     root.userData.aceStats = stats;
     root.userData.aceRebin = rebin;
+    root.userData.aceScenery = (on: boolean) => { binned = on ? N : sceneryFrom; };
+    root.userData.aceCamera = () => mainCamera;
 
     let disposed = false;
     return {
@@ -546,7 +660,11 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
         const q = ace.quality();
         const moved = camera.position.distanceToSquared(lastPos) > 0.25 || camDir.dot(lastDir) < 0.9995
           || lastFullDetail !== q.treeFullDetailM || lastCascades !== q.shadows.cascades || lastFov !== camera.fov || lastAspect !== camera.aspect;
-        if (moved) rebin(camera);
+        if (moved) {
+          const j = jobStart();
+          rebin(camera);
+          jobEnd('instance update', j);
+        }
       },
       rebin,
       stats,

@@ -1,5 +1,8 @@
 /** Messages between the director and the preview worker. Plain data only. */
 import type { DifficultyDef, FlightPrediction, LieInfo, ShotSetup, SwingResult, ThrowResult, WindState } from '../../core/types';
+import type { GroundData } from '../../render/terrain/groundData';
+import type { HorizonData } from '../../render/terrain/horizon';
+import type { BotSpec, TurnPlan } from './plan';
 
 /** A wind field to rebuild from its state, seed, and scale. */
 export interface WindSpec {
@@ -72,10 +75,56 @@ export interface PredictionReply {
   sims?: number;
 }
 
-export type PreviewRequest = { kind: 'hole'; courseId: string; hole: number } | PredictJob | ThrowJob;
+/** A turn's plan (plan.ts): the caddie's advice, a bot's turn, or a new putter's putt. */
+export interface PlanJob {
+  kind: 'plan';
+  id: number;
+  courseId: string;
+  hole: number;
+  golferId: string;
+  /** The bag as the director orders it. */
+  bag: string[];
+  lie: LieInfo;
+  difficulty: DifficultyDef;
+  /** The caddie's wind: the hole's steady wind as the difficulty feels it. */
+  wind: WindSpec;
+  bot: BotSpec | null;
+  /** Solve the putt for this putter. */
+  putter?: string;
+}
+
+/** Fill the caddie's reach table for a golfer and bag, so the first plan is as quick as the rest. */
+export interface WarmJob {
+  kind: 'warm';
+  courseId: string;
+  hole: number;
+  golferId: string;
+  bag: string[];
+}
+
+/** The water's horizon map for a hole, made here while the main thread builds the rest. */
+export interface HorizonJob {
+  kind: 'horizon';
+  id: number;
+  courseId: string;
+  hole: number;
+}
+
+/** The ground's grid and skirt geometry for a hole, made here while the main thread builds the rest. */
+export interface GroundJob {
+  kind: 'ground';
+  id: number;
+  courseId: string;
+  hole: number;
+}
+
+export type PreviewRequest = { kind: 'hole'; courseId: string; hole: number } | PredictJob | ThrowJob | PlanJob | WarmJob | HorizonJob | GroundJob;
 
 export type PreviewReply =
   | { kind: 'ready'; courseId: string; hole: number }
   | PredictionReply
   | { kind: 'thrown'; id: number; result: ThrowResult; ms: number }
+  | { kind: 'plan'; id: number; plan: TurnPlan; ms: number }
+  | { kind: 'horizon'; id: number; data: HorizonData; ms: number }
+  | { kind: 'ground'; id: number; data: GroundData; ms: number }
   | { kind: 'error'; id: number; message: string };
