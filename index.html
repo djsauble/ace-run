@@ -4,7 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Ace Run</title>
-    <link rel="icon" href="data:," />
+    <!-- Its own icon: with none, Chrome shows the one cached for the github.io origin, another game's. -->
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="%BASE_URL%favicon-32.png" />
+    <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
+    <meta name="theme-color" content="#343231" />
   </head>
   <body>
     <canvas id="game"></canvas>

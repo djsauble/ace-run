@@ -66,6 +66,24 @@ export interface AudioStats {
   beds: number;
 }
 
+export type AudioBus = 'sfx' | 'ambience' | 'music';
+
+/** Capture-time hooks for tools/audio-capture.mjs. Nothing here changes the mix until a tool sets it. */
+export interface AudioDebugHooks {
+  /** Master as heard (after the safety clip) and each bus after its volume. Null before the context opens. */
+  buses(): { master: AudioNode; sfx: AudioNode; ambience: AudioNode; music: AudioNode } | null;
+  /** The current ambience bed's layers by name. */
+  layers(): Readonly<Record<string, GainNode>>;
+  /** Called with the context time on every play, setFlight, and setAmbience, before anything is dropped. */
+  onCall: ((name: 'play' | 'setFlight' | 'setAmbience', args: unknown[], t: number) => void) | null;
+  /** Sound ids that play nothing; 'flight' silences the whir. */
+  readonly muted: Set<string>;
+  /** Mutes an ambience layer by name, in this bed and the ones after it. */
+  muteLayer(name: string, on: boolean): void;
+  /** Keeps only this bus's volume up; null restores the mix. */
+  solo(bus: AudioBus | null): void;
+}
+
 export interface AudioEngineDebug extends AudioEngine {
   /**
    * Opens the context and starts building noise and one-shots in idle time, without starting
@@ -81,6 +99,7 @@ export interface AudioEngineDebug extends AudioEngine {
   musicStats(): MusicStats | null;
   /** Schedule ambience events up to this context time. update() does this as time passes. */
   pump(until: number): void;
+  readonly debug: AudioDebugHooks;
 }
 
 /** Most effects at once. Past this the oldest is cut. */
@@ -96,6 +115,11 @@ export const MAX_VOICES = 32;
 export const MUSIC_LEVEL = 0.5;
 /** The music setting older saves lack reads as this. */
 export const DEFAULT_MUSIC_VOLUME = 0.5;
+/**
+ * A whir that setFlight has not refreshed for this long fades out on its own, in the audio graph, so
+ * a caller that never says the flight ended, or a page that stops calling, cannot leave it on.
+ */
+export const FLIGHT_HOLD_S = 0.4;
 /** Scheduling lead so a sound never starts in the past. */
 const LEAD = 0.005;
 /** How far ahead ambience events are scheduled. */
@@ -122,6 +146,8 @@ interface Flight {
   pan: StereoPannerNode;
   /** Context time to tear down, once the whir has faded. Infinity while flying. */
   stopAt: number;
+  /** Context time of the last setFlight that kept it going. */
+  refreshedAt: number;
 }
 
 function openContext(): BaseAudioContext | null {
@@ -176,6 +202,13 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   let wantAmbience: { theme: ThemeId | null; wind: number } = { theme: null, wind: 0 };
   let wantMusic: MusicScene | null = null;
 
+  const muted = new Set<string>();
+  const mutedLayers = new Set<string>();
+  let soloBus: AudioBus | null = null;
+  let onCall: AudioDebugHooks['onCall'] = null;
+  const busLevel = (bus: AudioBus) =>
+    soloBus && soloBus !== bus ? 0 : bus === 'music' ? curve(vol.music) * MUSIC_LEVEL : curve(bus === 'sfx' ? vol.sfx : vol.ambience);
+
   const playing: Playing[] = [];
   let flight: Flight | null = null;
   let bed: AmbienceBed | null = null;
@@ -216,6 +249,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
           if (wideFills.length) finish(wideFills);
           return bank.brownWide;
         },
+        get whiteLong() {
+          if (wideFills.length) finish(wideFills);
+          return bank.whiteLong;
+        },
       };
       shots = new ShotCache(ctx, rng.fork('shots'), SHOTS);
       master = ctx.createGain();
@@ -237,9 +274,9 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
         master.connect(ctx.destination);
       }
       master.gain.value = curve(vol.master);
-      sfxBus.gain.value = curve(vol.sfx);
-      ambBus.gain.value = curve(vol.ambience);
-      musicBus.gain.value = curve(vol.music) * MUSIC_LEVEL;
+      sfxBus.gain.value = busLevel('sfx');
+      ambBus.gain.value = busLevel('ambience');
+      musicBus.gain.value = busLevel('music');
     } catch {
       ctx = null;
       disabled = true;
@@ -403,6 +440,8 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   }
 
   function play(id: string, o?: { intensity?: number; pan?: number; surface?: SurfaceType }): void {
+    if (onCall && ctx) onCall('play', [id, o], ctx.currentTime);
+    if (muted.has(id)) return;
     if (!ctx || !noise || !sfxBus || silent()) return;
     if (vol.master <= 0 || vol.sfx <= 0) return;
     const entry = soundEntry(id);
@@ -477,7 +516,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     pan.connect(sfxBus as GainNode);
     src.start(now);
     lfo.start(now);
-    return { nodes: [src, bp, bp2, am, lfo, depth, level, pan], src, lfo, bp, bp2, lfoFreq: lfo.frequency, level, pan, stopAt: Infinity };
+    return { nodes: [src, bp, bp2, am, lfo, depth, level, pan], src, lfo, bp, bp2, lfoFreq: lfo.frequency, level, pan, stopAt: Infinity, refreshedAt: now };
   }
 
   function teardownFlight(): void {
@@ -493,6 +532,8 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
   }
 
   function setFlight(speed: number, pan: number): void {
+    if (onCall && ctx) onCall('setFlight', [speed, pan], ctx.currentTime);
+    if (muted.has('flight')) speed = 0;
     if (!ctx || !noise) return;
     if (silent() && !flight) return;
     const now = ctx.currentTime;
@@ -506,10 +547,15 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     }
     if (!flight) flight = buildFlight(now);
     flight.stopAt = Infinity;
+    flight.refreshedAt = now;
     const x = clamp(s / 30, 0, 1.2);
     // White noise through the band-pass near 1 kHz, brought to unit RMS, then to the whir level.
     const norm = 4 / Math.sqrt(((Math.PI / 2) * (1000 / 1.3)) / (ctx.sampleRate / 2));
-    flight.level.gain.setTargetAtTime(0.05 * norm * x ** 1.5, now, 0.06);
+    const level = flight.level.gain;
+    // Drops the fade the last call left waiting, then leaves a new one.
+    level.cancelScheduledValues(now + 1e-4);
+    level.setTargetAtTime(0.05 * norm * x ** 1.5, now, 0.06);
+    level.setTargetAtTime(0, now + FLIGHT_HOLD_S, 0.05);
     flight.bp.frequency.setTargetAtTime(220 + 42 * s, now, 0.05);
     flight.bp2.frequency.setTargetAtTime(220 + 42 * s, now, 0.05);
     flight.lfoFreq.setTargetAtTime(8 + 0.5 * s, now, 0.1);
@@ -535,6 +581,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     if (theme) {
       bed = createBed(ctx, noise, rng.fork(`bed${serial++}`), theme, ambBus, wind, now + LEAD);
       bed.schedule(now + LOOKAHEAD);
+      for (const name of mutedLayers) {
+        const g = bed.layers()[name];
+        if (g) g.gain.value = 0;
+      }
     }
   }
 
@@ -546,6 +596,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       // onended does this; the sweep is a backstop for engines that drop the event.
       if (p.v.end + 0.25 < now) disposeVoice(p);
     }
+    if (flight && flight.stopAt === Infinity && now - flight.refreshedAt > FLIGHT_HOLD_S) flight.stopAt = flight.refreshedAt + FLIGHT_HOLD_S + 0.5;
     if (flight && now > flight.stopAt) teardownFlight();
     for (let i = fadingBeds.length - 1; i >= 0; i--) {
       if (fadingBeds[i].end + 0.1 < now) {
@@ -585,10 +636,10 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
       if (!ctx || !master || !sfxBus || !ambBus || !musicBus) return;
       const now = ctx.currentTime;
       master.gain.setTargetAtTime(curve(vol.master), now, 0.03);
-      sfxBus.gain.setTargetAtTime(curve(vol.sfx), now, 0.03);
-      ambBus.gain.setTargetAtTime(curve(vol.ambience), now, 0.03);
+      sfxBus.gain.setTargetAtTime(busLevel('sfx'), now, 0.03);
+      ambBus.gain.setTargetAtTime(busLevel('ambience'), now, 0.03);
       // Slower, so a pause eases the music down rather than stepping it.
-      musicBus.gain.setTargetAtTime(curve(vol.music) * MUSIC_LEVEL, now, 0.12);
+      musicBus.gain.setTargetAtTime(busLevel('music'), now, 0.12);
       player?.setAudible(musicAudible());
     },
     setMusic(scene) {
@@ -597,6 +648,7 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     },
     play,
     setAmbience(theme, windSpeed) {
+      if (onCall && ctx) onCall('setAmbience', [theme, windSpeed], ctx.currentTime);
       wantAmbience = { theme, wind: Number.isFinite(windSpeed) ? Math.max(0, windSpeed) : 0 };
       applyAmbience();
     },
@@ -613,6 +665,36 @@ export function createAudioEngine(opts: AudioEngineOptions = {}): AudioEngineDeb
     },
     pump(until) {
       bed?.schedule(until);
+    },
+    debug: {
+      buses() {
+        if (!master || !sfxBus || !ambBus || !musicBus) return null;
+        // The safety clip, when there is one, is the last bus node and the one that feeds the speakers.
+        const heard = busNodes[busNodes.length - 1];
+        return { master: heard, sfx: sfxBus, ambience: ambBus, music: musicBus };
+      },
+      layers: () => bed?.layers() ?? {},
+      get onCall() {
+        return onCall;
+      },
+      set onCall(f) {
+        onCall = f;
+      },
+      muted,
+      muteLayer(name, on) {
+        if (on) mutedLayers.add(name);
+        else mutedLayers.delete(name);
+        const g = bed?.layers()[name];
+        if (g) g.gain.value = on ? 0 : 1;
+      },
+      solo(bus) {
+        soloBus = bus;
+        if (!ctx || !sfxBus || !ambBus || !musicBus) return;
+        const now = ctx.currentTime;
+        sfxBus.gain.setTargetAtTime(busLevel('sfx'), now, 0.03);
+        ambBus.gain.setTargetAtTime(busLevel('ambience'), now, 0.03);
+        musicBus.gain.setTargetAtTime(busLevel('music'), now, 0.03);
+      },
     },
     stats() {
       let nodes = 0;

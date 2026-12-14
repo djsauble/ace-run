@@ -57,6 +57,7 @@ const SAMPLE: PerfSample = {
   gpu: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)',
   window: { w: 1920, h: 1080, dpr: 2, screenW: 3840, screenH: 2160 },
   input: { name: 'Controller 1', label: 'Xbox Wireless Controller', dating: 'poll times' },
+  pad: { dating: 'stamp', intervalMs: 4 },
 };
 
 describe('performance overlay: text', () => {
@@ -72,7 +73,17 @@ describe('performance overlay: text', () => {
       'GPU NVIDIA GeForce RTX 3070 Direct3D11',
       'Window 1920×1080 at 2× pixels',
       'Controller 1, Xbox · poll times',
+      'Pad dated by stamp, polls 4.0 ms',
     ]);
+  });
+
+  it('says how a pad is dated and how often it polls, and nothing for the keyboard', () => {
+    const unknown = { ...SAMPLE, pad: { dating: 'stamp', intervalMs: NaN } };
+    expect(perfLines(unknown)[8]).toBe('Pad dated by stamp, polls unknown');
+    expect(perfLines({ ...SAMPLE, pad: null })[8]).toBe('');
+    const copy = (x: PerfSample) => perfReport(x, 'UA', 'now').split('\n').find((l) => l.startsWith('Pad timing:'));
+    expect(copy(unknown)).toBe('Pad timing: dated by stamp, polling interval unknown');
+    expect(copy({ ...SAMPLE, pad: null })).toBe('Pad timing: no pad');
   });
 
   it('keeps each line in its place when the renderer has not started', () => {
@@ -100,7 +111,7 @@ describe('performance overlay: text', () => {
   it('copies a few plain lines with the full GPU name and the browser', () => {
     const text = perfReport(SAMPLE, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131', '2026-12-12T00:00:00.000Z');
     const lines = text.split('\n');
-    expect(lines.length).toBe(9);
+    expect(lines.length).toBe(10);
     expect(text).toContain('59.8 fps, p50 16.6 ms, p95 18.4 ms');
     expect(text).toContain('GPU work: p50 8.1 ms, p95 12.0 ms');
     expect(text).toContain('2496x1404 of 3840x2160, scale 0.65, adaptive on, half rate off');
@@ -108,6 +119,7 @@ describe('performance overlay: text', () => {
     expect(text).toContain('GPU: ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)');
     expect(text).toContain('device pixel ratio 2, screen 3840x2160');
     expect(text).toContain('Controller 1 (Xbox Wireless Controller), presses dated by poll times');
-    expect(lines[8]).toBe('Browser: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131');
+    expect(text).toContain('Pad timing: dated by stamp, polling interval 4.0 ms');
+    expect(lines[9]).toBe('Browser: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131');
   });
 });

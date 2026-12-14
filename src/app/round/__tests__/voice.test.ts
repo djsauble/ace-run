@@ -42,7 +42,7 @@ describe('control hints', () => {
 
 describe('relief line', () => {
   const relief = (obstacle: ObstacleRelief['obstacle']): ObstacleRelief => ({
-    from: { x: 0, y: 0, z: 0 }, to: { x: 0, z: 2 }, movedM: 2, obstacle,
+    from: { x: 0, y: 0, z: 0 }, to: { x: 0, z: 2 }, movedM: 2, obstacle, tier: 'playable',
   });
 
   it('says where it lay and that relief is free, between the headline and the distances', () => {

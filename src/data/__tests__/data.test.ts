@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DIFFICULTIES, DISCS, FRIENDS, GOLFERS, PERSONAS, ROSTER, WIND_PRESETS, discById, golferById } from '../index';
 import type { DiscClass, GolferDef } from '../../core/types';
+import { friend } from '../friends';
+import { golferMeta } from '../../ui/setupModel';
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 const PUBLIC = fileURLToPath(new URL('../../../public/', import.meta.url));
@@ -294,6 +296,52 @@ describe('photo golfers', () => {
     expect(a('daniel').headwear.under, 'peach underside').toBeDefined();
     expect(a('daniel').facialHair.length!, 'a long beard').toBeGreaterThan(0.4);
     for (const g of FRIENDS) expect(g.appearance.frame, g.id).toBe('masc');
+  });
+  it('play as the owner described them', () => {
+    const TABLE = [
+      ['marcus', 'right', 'backhand', 88, 70, 68, 72, 76, 76],
+      ['nathan', 'left', 'backhand', 75, 75, 75, 75, 75, 75],
+      ['caleb', 'right', 'backhand', 80, 62, 62, 76, 82, 88],
+      ['daniel', 'right', 'backhand', 70, 76, 78, 90, 68, 68],
+    ];
+    expect(FRIENDS.map((g) => {
+      const a = g.attributes;
+      return [g.id, g.handedness, g.preferredStyle, a.power, a.accuracy, a.control, a.putting, a.forehand, a.scramble];
+    })).toEqual(TABLE);
+  });
+  it('keep the profiles the owner gave: the biggest arm, the least consistent, the best putter, the one lefty', () => {
+    const top = (k: keyof GolferDef['attributes']) => Math.max(...FRIENDS.map((g) => g.attributes[k]));
+    const low = (k: keyof GolferDef['attributes']) => Math.min(...FRIENDS.map((g) => g.attributes[k]));
+    const others = (id: string) => FRIENDS.filter((g) => g.id !== id);
+    const f = (id: string) => golferById(id).attributes;
+    for (const g of others('marcus')) expect(g.attributes.power, g.id).toBeLessThan(f('marcus').power);
+    expect(f('marcus').power).toBe(top('power'));
+    for (const g of others('caleb')) {
+      expect(g.attributes.accuracy, g.id).toBeGreaterThan(f('caleb').accuracy);
+      expect(g.attributes.control, g.id).toBeGreaterThan(f('caleb').control);
+    }
+    expect(f('caleb').accuracy).toBe(low('accuracy'));
+    for (const g of others('daniel')) expect(g.attributes.putting, g.id).toBeLessThan(f('daniel').putting);
+    expect(FRIENDS.filter((g) => g.handedness === 'left').map((g) => g.id)).toEqual(['nathan']);
+    // The lobby's line under the portrait is where a player reads the hand.
+    expect(golferMeta(golferById('nathan'))).toBe('Left-handed, backhand');
+    expect(golferMeta(golferById('marcus'))).toBe('Right-handed, backhand');
+  });
+  it('bios say what the owner said and nothing more', () => {
+    expect(Object.fromEntries(FRIENDS.map((g) => [g.id, g.bio]))).toEqual({
+      marcus: 'The biggest arm in the group.',
+      nathan: "The group's left-hander.",
+      caleb: 'Anything can happen, and often does.',
+      daniel: 'The best putter in the group.',
+    });
+  });
+  it('friend() still makes an even, right-handed backhand friend with the all-round bag', () => {
+    const g = friend('sam', 'Sam', golferById('bo').appearance, {});
+    expect(g).toMatchObject({ id: 'sam', name: 'Sam', nickname: '', hometown: '', handedness: 'right', preferredStyle: 'backhand', putterId: 'anchor', custom: true });
+    expect(Object.values(g.attributes)).toEqual([75, 75, 75, 75, 75, 75]);
+    expect(g.bag).toEqual(golferById('nathan').bag);
+    expectAttributes(g);
+    expectBag(g);
   });
 });
 

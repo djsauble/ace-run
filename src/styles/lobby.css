@@ -288,9 +288,15 @@
   text-overflow: ellipsis;
 }
 
+/* Room for "Forehand ★" on one line: a wrapped label makes its slot taller than the others and
+   pushes the hints out of it. */
 .slot__attrs .attr {
-  grid-template-columns: 5.4em minmax(0, 1fr) 1.6em;
+  grid-template-columns: 5.7em minmax(0, 1fr) 1.6em;
   gap: 6px;
+}
+
+.slot__attrs .attr__label {
+  white-space: nowrap;
 }
 
 .slot__attrs .attr__track {
@@ -502,11 +508,6 @@
     font-size: 16px;
   }
 
-  /* Wide enough for "Forehand ★" on one line. */
-  .slot__attrs .attr {
-    grid-template-columns: 5.7em minmax(0, 1fr) 1.6em;
-  }
-
   .slot__opt {
     grid-template-columns: 4.4em minmax(0, 1fr);
     padding: 2px 2px;
@@ -541,8 +542,10 @@
 }
 
 @media (max-height: 800px) {
+  /* Smaller, never hidden: it is the only line that says which hand a golfer throws with. */
   .slot__meta {
-    display: none;
+    font-size: 15px;
+    line-height: 1.2;
   }
 
   .slot__attrs {
@@ -582,6 +585,11 @@
 
   .slot__pick {
     gap: 6px;
+  }
+
+  .slot__meta {
+    font-size: 14px;
+    line-height: 1.15;
   }
 
   .slot__attrs {

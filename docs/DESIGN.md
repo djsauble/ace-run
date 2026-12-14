@@ -326,7 +326,7 @@ A swing is a timing game, so it must not depend on the frame rate:
 ### Three-click
 
 1. **Press.** The power marker climbs from 0 to 100% in `1.25 s / meterSpeed` (putts: `1.6 s / meterSpeed`), then on to 110% in another 0.2 s. It holds a beat and falls back. If it falls to zero the swing cancels at no cost.
-2. **Press.** Power locks. For putts and approaches the caddie's tick marks the power that reaches the target. The marker then runs to the release line. The run takes `(0.55 + 0.45 × lockedPower) s / meterSpeed`.
+2. **Press.** Power locks. The caddie's tick marks the power that carries the disc and shape in hand to the target (section 8, "The power tick"). The marker then runs to the release line. The run takes `(0.55 + 0.45 × lockedPower) s / meterSpeed`.
 3. **Press at the line.** With Δt the miss in milliseconds, `goodMs = 80 × sweetSpot × forgiveness` and `perfectMs = 30 × sweetSpot × forgiveness`. `timing = clamp(Δt / goodMs, −1.5, 1.5)`. Quality: perfect inside `perfectMs`, good inside `goodMs`, ok to 1.25, poor beyond. No press by 1.5 is a shank at +1.5.
 
 ### Analog
@@ -357,7 +357,7 @@ The player sees the golfer from behind, the hole ahead, and the preview. They ca
 
 ### Preview
 
-`predictFlight` simulates the shot thrown perfectly at a given power, with `ideal: true`. It must run in under 4 ms so the arc follows the stick. Recompute when the setup changes. The preview uses the caddie's power until the player swings.
+`predictFlight` simulates the shot thrown perfectly at a given power, with `ideal: true`. It must run in under 4 ms so the arc follows the stick. Recompute when the setup changes. Until the player swings, the preview flies the setup in hand at the power tick (see "The power tick").
 
 What shows depends on `difficulty.preview`: `full` draws the arc with wind, the landing ring, and the rest marker. `noWind` draws the same from a no-wind simulation. `landing` draws only a landing ring from a no-wind simulation. `none` draws a short aim line. A blocked path ends in a red marker at the trunk or rock.
 
@@ -373,6 +373,19 @@ What shows depends on `difficulty.preview`: `full` draws the arc with wind, the 
 - `note` is one short line in the game's voice: "Tempest, flat, right edge. It fades home."
 
 With `difficulty.caddieAuto` the caddie sets every new lie. The player may change anything.
+
+### The power tick
+
+The tick on the meter and the preview describe the setup in hand, on every difficulty. They never describe a shot the player is not about to throw.
+
+- **Target.** The caddie's suggestion carries its target (`CaddieSuggestion.target`): the basket, or the spot it is playing to.
+- **The caddie's own shot.** While the setup in hand is the caddie's (same disc, style, shot, and angles, and an aim within a quarter of a degree), the tick is the caddie's power.
+- **Any other setup.** The tick is solved for it: the power, 0.05 to 1, at which a perfect throw of this disc and shape comes to rest as far from the lie as the target is. It matches range, not the point, because the player may aim anywhere and the tick should not wander as they turn. When no power reaches that range, the tick sits where the throw comes nearest it: at 1 for a target out of reach, lower when full power only runs into a trunk.
+- **When.** At the start of a turn where the player kept their own disc (Tour), and after any change of disc, style, shot, hyzer, launch, or nose. Turning the aim alone re-solves only after ten degrees. Caddie reset puts back the caddie's shot, power, and preview.
+- **Whose wind.** The tick is the caddie's, so it is solved in the caddie's model: the hole's steady wind as the difficulty feels it. The preview then flies the setup at the tick in the difficulty's own model. On Pro and Tour the tick allows for wind the preview does not draw, as the caddie's own shot does.
+- **Putts.** A putt whose launch, hyzer, or nose the player changed gets the power that carries those angles into the chains. The make chance shows only for the solved putt.
+- **Cost.** The solve runs in the preview worker: bracket and bisect on range, twelve simulated throws at most. An aim frame never pays for it. Without the worker it advances one simulation a frame. While it runs, the tick and the arc keep their last values; a turn that has no tick yet shows none. A result that lands after the swing has started is dropped, so the meter keeps the tick the player saw.
+- **Bots.** They take the caddie's shot and the caddie's power, so none of this moves a score.
 
 ### Putting
 
@@ -390,6 +403,12 @@ Inside circle 2 the shot type defaults to putt. `solvePutt` finds the heading, l
 - **Scoring.** Each throw is a stroke. Penalties add strokes.
 - **OB.** Resting on OB ground or in water costs one stroke. The next lie is where the disc last crossed in bounds, one meter inside the line, or the hole's drop zone if it has one. Find the crossing by walking the throw samples back from rest.
 - **Hazard.** One stroke. Play it where it lies.
+- **Free relief.** A disc at rest inside a shrub or sage, or within 0.3 m of a trunk or a rock, cannot be thrown from where it lies. The lie moves, at no cost, to the nearest playable spot within 8 m.
+  - *Every spot* is no nearer the basket, in bounds, dry, and of the same hazard status (a hazard lie stays in its hazard, penalty and all). The straight walk to it crosses no OB, water, or hazard edge. It has 0.6 m of air to every shrub, trunk, and rock.
+  - *A playable spot* also has room to stand and an open line, for a throw toward the basket or toward the fairway 30 m ahead. Room to stand is a half-meter circle 0.8 m behind the lie, free of obstacles, in bounds, and dry, on ground of 20° or less. (The circle may reach into a hazard; only the lie counts.) An open line is a flight's first 8 m, from 1 m up and rising at 9°, that meets no shrub, trunk, low crown, rock, or rising ground. It is checked from the lie itself, so a release inside a low crown is not an open line, and it stops at the basket when the basket is nearer. Every obstacle counts as a quarter meter wider on both sides, the release's own offset, because relief does not know which hand will throw.
+  - *The search* rings outward a quarter meter at a time, tries spots a quarter meter apart along each ring, and starts each ring straight back from the basket. A playable spot anywhere in reach beats a lesser one nearer by. Among playable spots, one with an open line to the basket beats a nearer one that is open only toward the fairway, if it is no more than 2 m farther. With nothing playable, the lie goes to the nearest spot with room to stand; with none of those, to the nearest clear one; and with nothing clear, the disc is played where it lies.
+  - A putt that will be given gets no relief. Nor does a lie that is merely behind a tree.
+  - `ObstacleRelief` (from `game`) says where the disc lay, where the lie went, what it was in, and which kind of spot it found. The numbers live in `TUNING.lie`.
 - **Mando.** A ground track that crosses a mando's miss line costs one stroke and goes to the drop zone, or back to the previous lie if there is none.
 - **Holing out.** `rest.inBasket` ends the hole for that player.
 - **Gimmes.** If the disc rests in bounds within `gimmeM`, add one stroke and hole out. Set `gimme` on the outcome.
@@ -509,7 +528,7 @@ To add one:
 
 1. Run `swift tools/golfer-face.swift --input <photo> --out-dir public/golfers/<id> --overlay shots/<id>-overlay.png`. It finds the face on this machine with Apple's Vision framework and writes `face.jpg`, `face.json` (landmarks and jaw contour), and `portrait.jpg`. Check the overlay. Use the override flags when a dot is off.
 2. Add a `GolferDef` to `FRIENDS`: appearance from the photo, `appearance.face` from `face.json`, and `portrait`.
-3. Set attributes that sum to 450, a bag of ten, and the handedness.
+3. Say how they play: `friend()` takes an optional last argument with attributes that sum to 450, a bag of ten, the putter, the hand, the style, and a bio. Left out, the friend gets 75 across the board, the all-round bag, and a right-handed backhand.
 4. Give them reactions: a block in `reactions`, with a signature move of their own.
 5. Run `npm run faces` to bake the photo face, add the new id to the tests that pin the friends list, and run `npm test`.
 
@@ -586,7 +605,9 @@ Every sound effect and ambience is synthesized with Web Audio. No samples. The s
 - Soundtrack: a menu theme and a round playlist, streamed, never decoded whole, and not requested until music is wanted. `setMusic('menu' | 'round' | null)` crossfades between them. The default level sits under the effects so the chains ring over it. `assets/manifests/music.json` lists the tracks; `npm run music` re-fetches them, checks each license page, measures loudness, and writes `public/assets/credits/music.md`. Swap a track by editing the manifest.
 
 - Ambience by theme: wind through firs and a creek; surf and gulls; dry wind and a far raven. Wind level follows wind speed.
-- The disc: a snap at release, a whir in flight that follows speed and pans with position.
+- Nothing in a bed may pulse or repeat at a rate an ear can follow. A filter that moves is driven by slow band-limited noise, never by sine oscillators, and is held inside a safe range. Looped noise runs 15 s or longer (the beds use 23 s). The forest creek once swept its band on three sines over a two-second noise loop, and throbbed at 4 Hz.
+- The disc: a snap at release, a whir in flight that follows speed and pans with position. The whir fades by itself if nothing refreshes it for a moment, so it can never be left on.
+- Nobody on the build can listen, so sound is checked by measurement. `node tools/audio-capture.mjs` records each bus (master, effects, ambience, music) in headless Chrome through the engine's debug handle (`window.__aceAudio`), and reports levels, the modulation spectrum, and any repeat. Run it after changing a bed: no modulation peak 6 dB over its neighbors from 0.2 to 30 Hz, and no repeat inside 20 s.
 - Hits: a woody knock for trunks, a rustle for foliage, a thud by surface for ground, a scrape for skips, a splash, a rock clack.
 - The basket: chains are a burst of bright, inharmonic, short-decay partials, heavier with intensity. A dull clang for the cage, a ping for the pole, a clank for the band.
 - The meter: a soft lock tick, and a brighter one for a perfect swing.

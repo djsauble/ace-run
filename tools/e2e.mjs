@@ -228,6 +228,55 @@ function fakeGamepads() {
   };
 }
 
+/**
+ * One standard pad on pad0 that behaves as Chrome's do: the browser polls it every `P` ms on a fixed
+ * grid, so a change shows at the first poll after it, and Gamepad.timestamp moves only when the data
+ * changes, to that poll. window.__cpad.press(button, atMs, holdMs) schedules a press at a performance.now()
+ * time; tick(t) is the first poll at or after t, which is when a press at t is stamped.
+ */
+function chromeGamepad(P) {
+  const phase = (performance.timeOrigin * 7.31) % P;
+  const tick = (t) => Math.ceil((t - phase) / P) * P + phase;
+  const events = [];
+  let applied = 0;
+  const buttons = new Array(17).fill(0);
+  const axes = [0, 0, 0, 0];
+  let stamp = 0;
+  const add = (e) => {
+    let i = events.length;
+    while (i > applied && events[i - 1].t > e.t) i--;
+    events.splice(i, 0, e);
+  };
+  const act = { playEffect: () => Promise.resolve('complete') };
+  Object.defineProperty(Navigator.prototype, 'getGamepads', {
+    configurable: true,
+    value: () => {
+      const now = performance.now();
+      const last = Math.floor((now - phase) / P) * P + phase;
+      while (applied < events.length && events[applied].t <= last) {
+        const e = events[applied++];
+        (e.axis ? axes : buttons)[e.i] = e.v;
+        stamp = tick(e.t);
+      }
+      return [{
+        id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', index: 0, connected: true, mapping: 'standard', timestamp: stamp,
+        buttons: buttons.map((v) => ({ pressed: v > 0.5, touched: v > 0, value: v })), axes: axes.slice(), vibrationActuator: act, hapticActuators: [],
+      }, null, null, null];
+    },
+  });
+  window.__cpad = {
+    P,
+    tick,
+    press(i, at, holdMs = 60) {
+      add({ t: at, i, v: 1 });
+      add({ t: at + holdMs, i, v: 0 });
+    },
+    axis(i, v, at) {
+      add({ t: at, i, v, axis: true });
+    },
+  };
+}
+
 /* ───────────── Helpers ───────────── */
 
 class Check {
@@ -401,6 +450,57 @@ function inOrder(seq, wanted) {
   let i = 0;
   for (const s of seq) if (s === wanted[i]) i++;
   return i === wanted.length;
+}
+
+/** Reading the director's tick and preview stats (debug.aim(), debug.previewStats()). */
+function tickHelpers(h, page) {
+  const aim = () => page.evaluate(() => ({ ...window.__game.director.debug.aim(), setup: window.__game.snapshot().setup }));
+  const stats = () => page.evaluate(() => window.__game.director.debug.previewStats());
+  return {
+    aim,
+    stats,
+    range: (a, b) => Math.hypot(b.x - a.x, b.z - a.z),
+    brief: (a) => ({ tick: a.tick, solved: a.tickSolved, pending: a.solvePending, caddie: a.advicePower, pp: a.predictionPower, disc: a.setup?.discId }),
+    /** No solve out and the preview drawn. */
+    async settled(timeout = 10000) {
+      try {
+        await page.waitForFunction(() => {
+          const a = window.__game.director.debug.aim();
+          return !a.solvePending && a.prediction !== null && a.tick !== null;
+        }, null, { timeout, polling: 50 });
+      } catch (err) {
+        const a = await aim();
+        throw new Error(`the tick did not settle: ${JSON.stringify({ ...a, prediction: !!a.prediction })} (${err.message.split('\n')[0]})`);
+      }
+      await h.sleep(120);
+    },
+    /** Wait for a solve to land after `solves`, and nothing else out. */
+    async solvedAfter(solves, timeout = 10000) {
+      try {
+        await page.waitForFunction((n) => {
+          const d = window.__game.director.debug;
+          return d.previewStats().solves > n && !d.aim().solvePending;
+        }, solves, { timeout, polling: 50 });
+      } catch (err) {
+        const a = await aim();
+        const st = await stats();
+        throw new Error(`no solve landed after ${solves}: solves ${st.solves}, asked ${st.solveRequests}, aim ${JSON.stringify({ ...a, prediction: !!a.prediction })} (${err.message.split('\n')[0]})`);
+      }
+      await h.sleep(120);
+      return (await aim()).setup.discId;
+    },
+  };
+}
+
+function summary(log) {
+  const ms = log.map((x) => x.ms).sort((a, b) => a - b);
+  const sims = log.map((x) => x.sims).sort((a, b) => a - b);
+  const mid = (v) => (v.length ? v[Math.floor((v.length - 1) / 2)] : NaN);
+  const r = (x) => Math.round(x * 100) / 100;
+  return {
+    n: log.length, msMedian: r(mid(ms)), msMax: r(ms[ms.length - 1] ?? NaN), simsMedian: mid(sims), simsMax: sims[sims.length - 1] ?? NaN,
+    powers: log.map((x) => r(x.power)).join(' '),
+  };
 }
 
 /* ───────────── Scenarios ───────────── */
@@ -686,6 +786,125 @@ const SCENARIOS = {
     c.ok(kept.stage === 'swing' && kept.swing?.phase !== 'cancelled', 'Esc out of the pause leaves the swing alone', { stage: kept.stage, phase: kept.swing?.phase });
   },
 
+  /**
+   * The bar stops where you pressed (DESIGN §7), as published: a pad press is judged exactly at its
+   * Gamepad.timestamp (a pad polled every 4 ms, as Chrome's are), a key press exactly at its event
+   * time, and on the frame either press is handled the bar rests at the judged value.
+   */
+  async 'meter-press'({ h, c, page }) {
+    await page.addInitScript(() => {
+      localStorage.setItem('ace-run:settings', JSON.stringify({ fastPlay: true, graphics: 'low' }));
+      // The meter's tracks as the HUD is given them, and the fill as drawn on the frame the lock is handled.
+      const hook = () => {
+        const hud = window.__game?.ui?.hud;
+        if (!hud) return setTimeout(hook, 30);
+        const update = hud.update.bind(hud);
+        window.__tracks = { power: null, marker: null, result: null, lockFill: null, frames: [] };
+        hud.update = (vm) => {
+          const out = update(vm);
+          const r = window.__tracks;
+          if (vm.phase === 'swing' && vm.swing) {
+            for (const k of ['power', 'marker']) {
+              const t = vm.meterTracks?.[k];
+              if (t) r[k] = t.keys.map((x) => ({ atMs: x.atMs, value: x.value }));
+            }
+            const m = /matrix\(([^)]*)\)/.exec(getComputedStyle(document.querySelector('.hud-meter__fill')).transform);
+            const n = /matrix\(([^)]*)\)/.exec(getComputedStyle(document.querySelector('.hud-meter__run')).transform);
+            r.frames.push({ phase: vm.swing.phase, fill: m ? Number(m[1].split(',')[0]) : NaN, needle: n ? Number(n[1].split(',')[4]) : NaN });
+            if (vm.swing.lockedPower !== null && r.lockFill === null) r.lockFill = { fill: r.frames[r.frames.length - 1].fill, locked: vm.swing.lockedPower };
+            if (vm.swing.result && !r.result) r.result = { ...vm.swing.result };
+          }
+          return out;
+        };
+      };
+      hook();
+    });
+    const URL = '/?quick=1&mode=practice&course=cedar-hollow&holes=1&seed=3&difficulty=amateur&speed=8';
+    // The power track's top: the fill's full width (src/ui/meter.ts).
+    const TRACK_MAX = 1.15;
+
+    /** One 3-click swing: each press on the pad's poll grid, or a key event, so its date is known exactly. */
+    const swing = (pad, lockAt, releaseOffMs) => page.evaluate(async ([pad, lockAt, releaseOffMs]) => {
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const until = async (f, ms = 15000) => {
+        const end = performance.now() + ms;
+        while (!f()) {
+          if (performance.now() > end) throw new Error(`swing: timed out at ${window.__game.snapshot().stage}`);
+          await frame();
+        }
+      };
+      const press = async (afterMs) => {
+        if (pad) {
+          const at = window.__cpad.tick(performance.now() + afterMs);
+          window.__cpad.press(0, at, 60);
+          return at;
+        }
+        await new Promise((r) => setTimeout(r, afterMs));
+        const e = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true });
+        window.dispatchEvent(e);
+        setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true })), 50);
+        return e.timeStamp;
+      };
+      const snap = () => window.__game.snapshot();
+      const r = window.__tracks;
+      r.power = r.marker = r.result = r.lockFill = null;
+      r.frames = [];
+      const t0 = await press(5);
+      await until(() => snap().swing?.phase === 'backswing' && r.power);
+      await until(() => snap().swing.power >= lockAt);
+      const t1 = await press(7);
+      await until(() => snap().swing?.phase !== 'backswing' && r.marker);
+      const marker = r.marker;
+      const t2 = await press(Math.max(20, marker[1].atMs + releaseOffMs - performance.now()));
+      await until(() => r.result);
+      // A few frames of rest after the release.
+      for (let k = 0; k < 4; k++) await frame();
+      const judged = window.__game.director.debug.judgedPresses();
+      return { t0, t1, t2, power: r.power, marker, judged, result: r.result, lockFill: r.lockFill, frames: r.frames.slice() };
+    }, [pad, lockAt, releaseOffMs]);
+    const trackAt = (keys, ms) => {
+      if (!(ms > keys[0].atMs)) return keys[0].value;
+      for (let i = 1; i < keys.length; i++) if (ms < keys[i].atMs) return keys[i - 1].value + ((ms - keys[i - 1].atMs) / (keys[i].atMs - keys[i - 1].atMs)) * (keys[i].value - keys[i - 1].value);
+      return keys[keys.length - 1].value;
+    };
+    const check = (label, r) => {
+      const j = r.judged;
+      const off = { start: j.startAtMs - r.t0, lock: j.lockAtMs - r.t1, release: j.releaseAtMs - r.t2 };
+      c.ok(Object.values(off).every((v) => Math.abs(v) < 1e-3), `${label}: each press is judged at its own date`, off);
+      // The locked power is the power track's value at the press, and the forward run starts there.
+      const climbPerMs = (r.power[1].value - r.power[0].value) / (r.power[1].atMs - r.power[0].atMs);
+      const lockOffMs = (r.lockFill.locked - trackAt(r.power, r.t1)) / climbPerMs;
+      c.ok(Math.abs(lockOffMs) < 1e-3 && Math.abs(r.marker[0].atMs - r.t1) < 1e-3, `${label}: the locked power is the track's at the press`, { lockOffMs, run: r.marker[0].atMs - r.t1 });
+      const goodMs = (r.marker[2].atMs - r.marker[1].atMs) / 1.5;
+      const missOff = r.result.timing * goodMs - (r.t2 - r.marker[1].atMs);
+      c.ok(Math.abs(missOff) < 1e-3, `${label}: the release's timing is the run track's at the press`, { missOff });
+      // The bar rests at the judged value on the frame the press is handled, and stays there.
+      c.ok(Math.abs(r.lockFill.fill - r.lockFill.locked / TRACK_MAX) < 1e-5, `${label}: the fill rests at the locked power on the lock's frame`, r.lockFill);
+      const fwd = r.frames.filter((f) => f.phase !== 'backswing');
+      c.ok(fwd.every((f) => Math.abs(f.fill - fwd[0].fill) < 1e-6), `${label}: and does not move after it`, { frames: fwd.length, min: Math.min(...fwd.map((f) => f.fill)), max: Math.max(...fwd.map((f) => f.fill)) });
+      const done = r.frames.filter((f) => f.phase === 'done');
+      c.ok(done.length >= 2 && done.every((f) => Math.abs(f.needle - done[0].needle) < 1e-3), `${label}: the needle rests from the release's frame`, done.map((f) => f.needle));
+    };
+    const plans = [[0.45, -40], [0.7, 15], [0.85, 0], [0.6, 60]];
+
+    for (const pad of [true, false]) {
+      const dev = pad ? 'pad0' : 'kbm';
+      await h.load(`${URL}&device=${dev}`, 180000);
+      await h.waitStage('aim', { holdMs: 600 });
+      for (let i = 0; i < plans.length; i++) {
+        const r = await swing(pad, ...plans[i]);
+        check(`${pad ? 'pad' : 'keyboard'} ${i + 1}`, r);
+        if (i === 0) await h.shot(`${pad ? '1-pad' : '2-keyboard'}`);
+        await h.waitStage('outcome', { timeout: 60000 });
+        await h.sleep(150);
+        // Retry from the same tee: View held on the pad, R on the keyboard.
+        if (pad) await page.evaluate(() => window.__cpad.press(8, window.__cpad.tick(performance.now() + 6), 750));
+        else await h.tap('KeyR');
+        await h.waitStage('aim', { timeout: 30000, holdMs: 450 });
+      }
+    }
+  },
+
   /** Short bot rounds of match play and skins finish with a sensible results screen. */
   async modes({ h, c }) {
     for (const [mode, seed] of [['match', 31], ['skins', 44]]) {
@@ -904,6 +1123,258 @@ const SCENARIOS = {
     c.ok(s.holeIndex === 1 && !s.paused, 'Continue starts hole 2', { holeIndex: s.holeIndex, stage: s.stage, paused: s.paused });
   },
 
+  /**
+   * The power tick and the preview fit the disc and shape in hand (DESIGN §8). On Amateur a new disc
+   * gets a solved tick whose preview rests at the caddie's target range, and the caddie's reset
+   * brings the caddie's power back. A hyzer step solves again; a 5° turn does not. On Tour the kept
+   * disc's tick is solved at the next lie and the landing ring is flown at it. A putt with a new
+   * launch gets a new tick and loses the make chance.
+   */
+  async 'caddie-tick'({ h, c, page }) {
+    const T = tickHelpers(h, page);
+    const deg = (r) => (r * 180) / Math.PI;
+
+    // Amateur, tee of hole 1: the caddie's own shot.
+    await h.load('/?quick=1&course=cedar-hollow&holes=1-2&seed=3&difficulty=amateur', 180000);
+    await h.waitStage('aim', { holdMs: 800 });
+    let a = await T.aim();
+    c.ok(a.adviceTarget && a.advicePower !== null, 'the caddie names a target and a power', { target: a.adviceTarget, power: a.advicePower });
+    c.ok(a.tick === a.advicePower && !a.tickSolved && !a.solvePending, 'the first tick is the caddie\'s power', T.brief(a));
+    await T.settled();
+    a = await T.aim();
+    c.ok(a.predictionPower === a.advicePower, 'the preview flies the caddie\'s shot', T.brief(a));
+    await h.shot('1-caddie');
+
+    // A new disc: the tick moves to the power that gets it to the target's range.
+    let before = await T.stats();
+    await h.tap('KeyE');
+    const disc = await T.solvedAfter(before.solves);
+    a = await T.aim();
+    const R = T.range(a.lie, a.adviceTarget);
+    const got = T.range(a.lie, a.prediction.rest);
+    const bound = a.tick <= 0.05 + 1e-9 || a.tick >= 1 - 1e-9;
+    c.ok(a.setup.discId !== a.adviceSetup.discId && a.tickSolved && a.tick !== a.advicePower, 'a new disc gets its own tick', T.brief(a));
+    c.ok(a.predictionPower === a.tick, 'the preview flies the new tick', T.brief(a));
+    c.ok(bound || Math.abs(got - R) <= Math.max(3, 0.04 * R), 'the preview rests at the target\'s range', { R, got, tick: a.tick, disc });
+    await h.shot('2-new-disc');
+
+    // Caddie reset: the caddie's power, exactly, and its preview, with no solve.
+    before = await T.stats();
+    await h.tap('KeyC');
+    await h.sleep(400);
+    await T.settled();
+    a = await T.aim();
+    const after = await T.stats();
+    c.ok(a.tick === a.advicePower && !a.tickSolved && a.setup.discId === a.adviceSetup.discId, 'reset returns the caddie\'s power exactly', T.brief(a));
+    c.ok(after.solveRequests === before.solveRequests && a.predictionPower === a.advicePower, 'reset solves nothing and previews the caddie\'s shot', { before: before.solveRequests, after: after.solveRequests, pp: a.predictionPower });
+
+    // A hyzer step solves again.
+    before = await T.stats();
+    await h.tap('BracketRight');
+    await T.solvedAfter(before.solves);
+    a = await T.aim();
+    c.ok(a.tickSolved && a.setup.hyzerDeg > a.adviceSetup.hyzerDeg, 'a hyzer step solves the tick again', { ...T.brief(a), hyzer: a.setup.hyzerDeg, caddieHyzer: a.adviceSetup.hyzerDeg });
+    const hyzerTick = a.tick;
+
+    // Turning five degrees re-flies the preview at the same tick, with no solve.
+    before = await T.stats();
+    const h0 = a.setup.heading;
+    const rest0 = a.prediction.rest;
+    await page.keyboard.down('ShiftLeft');
+    await page.keyboard.down('KeyD');
+    await page.waitForFunction((h0) => Math.abs(window.__game.snapshot().setup.heading - h0) >= (5 * Math.PI) / 180, h0, { timeout: 5000, polling: 'raf' });
+    await page.keyboard.up('KeyD');
+    await page.keyboard.up('ShiftLeft');
+    await h.sleep(500);
+    await T.settled();
+    a = await T.aim();
+    const turned = deg(Math.abs(a.setup.heading - h0));
+    const st = await T.stats();
+    c.ok(turned >= 5 && turned < 10, 'the aim turned five degrees', turned);
+    c.ok(st.solveRequests === before.solveRequests && a.tick === hyzerTick && a.tickSolved, 'a five-degree turn does not solve again', { before: before.solveRequests, after: st.solveRequests, tick: a.tick, hyzerTick });
+    c.ok(a.predictionPower === a.tick && (a.prediction.rest.x !== rest0.x || a.prediction.rest.z !== rest0.z), 'the preview re-flew at the current tick', { rest0, rest: a.prediction.rest });
+    c.ok(st.mainThread === 0, 'no preview or solve ran on the main thread', st.mainThread);
+
+    // Tour: throw a disc the caddie did not pick; at the next lie the tick is solved for it.
+    await h.load('/?quick=1&course=cedar-hollow&holes=1-2&seed=3&difficulty=tour', 180000);
+    await h.waitStage('aim', { holdMs: 800 });
+    await T.settled();
+    a = await T.aim();
+    c.ok(a.tick === a.advicePower, 'Tour starts the hole on the caddie\'s shot', T.brief(a));
+    // Two discs faster than the caddie's pick, thrown soft: the next lie is well short of the basket,
+    // where the caddie wants something slower than the kept disc.
+    before = await T.stats();
+    await h.tap('KeyE');
+    await h.sleep(150);
+    await h.tap('KeyE');
+    await T.solvedAfter(before.solves);
+    a = await T.aim();
+    const kept = a.setup.discId;
+    c.ok(kept !== a.adviceSetup.discId && a.tickSolved, 'the player picks another disc, and its tick is solved', { kept, caddie: a.adviceSetup.discId, tick: a.tick });
+    await h.threeClick(0.45);
+    await h.waitStage('outcome', { timeout: 60000, holdMs: 300 });
+    // Watch the ticks the HUD is given from here on.
+    await page.evaluate(() => {
+      const hud = window.__game.ui.hud;
+      const update = hud.update.bind(hud);
+      window.__hudTicks = [];
+      hud.update = (vm) => {
+        if (vm.phase === 'aim') window.__hudTicks.push({ throwNumber: vm.player.throwNumber, tick: vm.powerTarget });
+        return update(vm);
+      };
+    });
+    await h.sleep(250);
+    await h.tap('Enter');
+    let s = await h.waitStage(['aim', 'holeSummary'], { timeout: 30000, holdMs: 300 });
+    c.ok(s.stage === 'aim' && s.throwNumber === 2, 'the next lie is up', { stage: s.stage, throwNumber: s.throwNumber });
+    await T.settled();
+    a = await T.aim();
+    c.ok(a.setup.discId === kept && a.adviceSetup.discId !== kept, 'Tour keeps the player\'s disc, and the caddie picks another', { kept, setup: a.setup.discId, caddie: a.adviceSetup.discId });
+    c.ok(a.tickSolved && a.tick !== null && a.tick !== a.advicePower, 'the tick is solved for the kept disc', T.brief(a));
+    c.ok(a.predictionPower === a.tick && a.prediction, 'the landing ring is flown at the tick', T.brief(a));
+    const hudTicks = (await page.evaluate(() => window.__hudTicks)).filter((x) => x.throwNumber === 2);
+    const firstSet = hudTicks.findIndex((x) => x.tick !== null);
+    c.ok(hudTicks.length > 0 && hudTicks[0].tick === null && firstSet > 0 && hudTicks.slice(firstSet).every((x) => x.tick === a.tick),
+      'the HUD shows no tick until the solve lands, then the solved one', { frames: hudTicks.length, nullFrames: firstSet, tick: a.tick });
+    await h.shot('3-tour-kept');
+
+    // A putt with a new launch: a new tick, and no make chance.
+    await h.load('/?quick=1&startDistanceM=8&course=cedar-hollow&holes=1&seed=11', 180000);
+    await h.waitStage('aim', { holdMs: 1500 });
+    await T.settled();
+    a = await T.aim();
+    const makeShown = () => page.evaluate(() => {
+      const el = document.querySelector('.hud-lie__make');
+      return !!el && !el.hidden && getComputedStyle(el).display !== 'none' && /Make chance/.test(el.textContent ?? '');
+    });
+    c.ok(a.setup.shot === 'putt' && a.makeChance !== null && (await makeShown()), 'the solved putt shows its make chance', { shot: a.setup.shot, make: a.makeChance });
+    before = await T.stats();
+    await h.tap('ArrowUp');
+    await T.solvedAfter(before.solves);
+    await h.sleep(150);
+    a = await T.aim();
+    c.ok(a.tickSolved && a.tick !== a.advicePower && a.predictionPower === a.tick, 'a new launch gets a new tick', T.brief(a));
+    c.ok(a.makeChance === null && !(await makeShown()), 'and the make chance is hidden', { make: a.makeChance });
+    await h.shot('4-putt-launch');
+    await h.tap('KeyC');
+    await h.sleep(300);
+    a = await T.aim();
+    c.ok(a.tick === a.advicePower && a.makeChance !== null && (await makeShown()), 'reset brings the solved putt and its make chance back', T.brief(a));
+  },
+
+  /**
+   * Aim frames stay cheap while the tick is solved: with the worker, nothing simulates on the main
+   * thread and posting a request costs next to nothing; without it, never more than one simulation
+   * a frame. Prints the worker's solve times for a putter approach, a driver, and a roller.
+   */
+  async 'tick-cost'({ h, c, page }) {
+    const T = tickHelpers(h, page);
+    const CLASS = {
+      anchor: 'putter', wisp: 'putter', bulwark: 'putter', compass: 'midrange', keystone: 'midrange', drifter: 'midrange',
+      ridgeline: 'fairway', switchback: 'fairway', talon: 'fairway', kestrel: 'fairway', feather: 'fairway',
+    };
+    const classOf = (id) => CLASS[id] ?? 'distance';
+    const churn = async (ms, keys) => {
+      const t0 = Date.now();
+      let i = 0;
+      await page.keyboard.down('KeyD');
+      let turning = 'KeyD';
+      while (Date.now() - t0 < ms) {
+        await h.tap(keys[i % keys.length], 30);
+        i++;
+        if (i % 6 === 0) {
+          await page.keyboard.up(turning);
+          turning = turning === 'KeyD' ? 'KeyA' : 'KeyD';
+          await page.keyboard.down(turning);
+        }
+        await h.sleep(90);
+      }
+      await page.keyboard.up(turning);
+      return i;
+    };
+    /** Pick a disc of `cls` and a shot, then step the hyzer and launch round a loop: one solve a step. */
+    const solvesFor = async (cls, shot, steps) => {
+      // From the caddie's own shot, so the angles are the caddie's.
+      await h.tap('KeyC');
+      await h.sleep(150);
+      // Not the caddie's disc: its power would be the first solve's hint.
+      const wrong = (a) => classOf(a.setup.discId) !== cls || a.setup.discId === a.adviceSetup.discId;
+      for (let k = 0; k < 12 && wrong(await T.aim()); k++) {
+        await h.tap(cls === 'putter' ? 'KeyQ' : 'KeyE');
+        await h.sleep(120);
+      }
+      for (let k = 0; k < 4 && (await T.aim()).setup.shot !== shot; k++) {
+        await h.tap('KeyT');
+        await h.sleep(120);
+      }
+      // One hyzer step first, so the cycle below never comes back to the caddie's own shot.
+      let before = (await T.stats()).solves;
+      await h.tap('BracketRight');
+      await T.solvedAfter(before);
+      const from = (await T.stats()).solveLog.length;
+      const cycle = ['BracketRight', 'ArrowUp', 'BracketLeft', 'ArrowDown'];
+      for (let k = 0; k < steps; k++) {
+        before = (await T.stats()).solves;
+        // Every other solve starts cold, as the first solve for a disc at a lie does.
+        if (k % 2 === 0) await page.evaluate(() => window.__game.director.debug.forgetHints());
+        await h.tap(cycle[k % cycle.length]);
+        await T.solvedAfter(before);
+      }
+      const a = await T.aim();
+      const log = (await T.stats()).solveLog.slice(from);
+      return {
+        disc: a.setup.discId, shot: a.setup.shot, all: summary(log), cold: summary(log.filter((x) => !x.hinted)), warm: summary(log.filter((x) => x.hinted)),
+      };
+    };
+
+    // With the worker: 20 s of constant disc, angle, and aim changes on the tee.
+    await h.load('/?quick=1&course=cedar-hollow&holes=1&seed=3&difficulty=amateur', 180000);
+    await h.waitStage('aim', { holdMs: 800 });
+    await T.settled();
+    const presses = await churn(20000, ['KeyE', 'BracketRight', 'ArrowUp', 'KeyQ', 'BracketLeft', 'ArrowDown', 'Period', 'KeyE', 'Comma', 'KeyQ']);
+    await T.settled();
+    const w = await T.stats();
+    c.ok(w.mainThread === 0, 'with the worker no preview or solve ran on the main thread', w.mainThread);
+    c.ok(w.solves > 10 && w.postMaxMs < 2, 'posting requests costs next to nothing', { presses, posts: w.posts, solves: w.solves, solveRequests: w.solveRequests, postMaxMs: w.postMaxMs });
+    console.error(`e2e tick-cost: worker churn ${presses} presses, ${w.posts} posts, ${w.solveRequests} solves asked, ${w.solves} landed, post max ${w.postMaxMs.toFixed(3)} ms`);
+
+    const driver = await solvesFor('distance', 'drive', 16);
+    const roller = await solvesFor('distance', 'roller', 16);
+    await h.load('/?quick=1&startDistanceM=40&course=cedar-hollow&holes=1&seed=3&difficulty=amateur', 180000);
+    await h.waitStage('aim', { holdMs: 800 });
+    await T.settled();
+    const putter = await solvesFor('putter', 'approach', 16);
+    for (const [name, r] of Object.entries({ putter, driver, roller })) {
+      for (const k of ['all', 'cold', 'warm']) {
+        const x = r[k];
+        console.error(`e2e tick-cost: worker solves, ${name} (${r.disc} ${r.shot}) ${k}: n ${x.n}, ms median ${x.msMedian} max ${x.msMax}, sims median ${x.simsMedian} max ${x.simsMax}, powers ${x.powers}`);
+      }
+      c.ok(r.cold.n > 0 && r.all.simsMax <= 12, `${name} solves stay within twelve simulations`, r);
+    }
+
+    // Without the worker: the same churn, one simulation a frame at most.
+    await page.addInitScript(() => {
+      const W = window.Worker;
+      window.Worker = class extends W {
+        constructor(url, opts) {
+          if (opts?.name === 'ace-preview') throw new Error('e2e: no preview worker');
+          super(url, opts);
+        }
+      };
+    });
+    await h.load('/?quick=1&course=cedar-hollow&holes=1&seed=3&difficulty=amateur', 180000);
+    await h.waitStage('aim', { holdMs: 800 });
+    await churn(10000, ['KeyE', 'BracketRight', 'ArrowUp', 'KeyQ', 'BracketLeft', 'ArrowDown']);
+    await T.settled(20000);
+    const m = await T.stats();
+    const fb = summary(m.solveLog);
+    console.error(`e2e tick-cost: fallback ${m.mainThread} main-thread sims, ${m.solves} solves, most in one frame ${m.frameSimsMax}; solve wall ms median ${fb.msMedian} max ${fb.msMax}`);
+    c.ok(m.mainThread > 0 && m.solves > 0 && m.solveLog.every((x) => !x.worker), 'without the worker, previews and solves run here', { mainThread: m.mainThread, solves: m.solves });
+    c.ok(m.frameSimsMax === 1, 'never more than one simulation in a frame', m.frameSimsMax);
+    const a = await T.aim();
+    c.ok(a.tick !== null && !a.solvePending, 'the fallback lands its tick', T.brief(a));
+  },
+
   /** Menus to a running round and back to the menu, twice, without leaking a loop or listeners. */
   async 'round-trip'({ h, c }) {
     await h.load('/');
@@ -986,6 +1457,7 @@ async function runOnce(browser, base, name, fn, fake) {
   await context.addInitScript(instrument);
   if (name === 'gamepad-analog') await context.addInitScript(fakeGamepad);
   if (name === 'lobby' || name === 'pad-drop') await context.addInitScript(fakeGamepads);
+  if (name === 'meter-press') await context.addInitScript(chromeGamepad, 4);
   const page = await context.newPage();
   const shots = [];
   const c = new Check();

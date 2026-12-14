@@ -24,6 +24,15 @@ const WINDOW = 64;
 const SLACK_MS = 1;
 /** New data older than this before our previous read is not on our clock. */
 const MAX_LAG_MS = 50;
+/** Stamp steps longer than this are pauses in the data, not a run of polls. */
+const RUN_MAX_MS = 25;
+/** Run steps needed before the polling interval is trusted. */
+const RUN_MIN = 8;
+/**
+ * The smallest steady run step: a reader that misses a poll now and then makes some steps two polls
+ * long, so a low quantile rather than the median.
+ */
+const RUN_QUANTILE = 0.2;
 
 /** Fixed-size ring of numbers, for medians and counts over the recent past. */
 class Ring {
@@ -51,6 +60,21 @@ class Ring {
     const a = Array.from(this.buf.subarray(0, this.n)).sort((x, y) => x - y);
     return a[(this.n - 1) >> 1];
   }
+  /** The q quantile, sorted in `scratch` (at least as long as the ring), so it allocates nothing. */
+  quantile(q: number, scratch: Float64Array): number {
+    const n = this.n;
+    if (n === 0) return NaN;
+    for (let k = 0; k < n; k++) {
+      const v = this.buf[k];
+      let j = k;
+      while (j > 0 && scratch[j - 1] > v) {
+        scratch[j] = scratch[j - 1];
+        j--;
+      }
+      scratch[j] = v;
+    }
+    return scratch[Math.min(n - 1, Math.max(0, Math.round(q * (n - 1))))];
+  }
   clear(): void {
     this.n = this.i = 0;
   }
@@ -76,6 +100,11 @@ export class PadClock {
   private steps = new Ring(WINDOW);
   private gaps = new Ring(WINDOW);
   private lags = new Ring(WINDOW);
+  /** Stamp steps between new data seen in a run, as a moving stick gives them. For reports only. */
+  private runs = new Ring(WINDOW);
+  private readonly scratch = new Float64Array(WINDOW);
+  /** The stamp-mode interval as of the last change to `runs`; NaN to work it out again. */
+  private runStep = NaN;
 
   /**
    * One read of the pad at `at`, carrying the pad's `stamp`. `changed` is whether anything in the
@@ -96,6 +125,10 @@ export class PadClock {
         this.idle.push(changed ? 0 : 1);
         this.lags.push(at - stamp);
         if (!changed && Number.isFinite(prevStamp)) this.steps.push(stamp - prevStamp);
+        if (changed && Number.isFinite(prevStamp) && stamp - prevStamp <= RUN_MAX_MS) {
+          this.runs.push(stamp - prevStamp);
+          this.runStep = NaN;
+        }
       }
     }
     if (changed && prevAt >= 0) this.stuck.push(forward ? 0 : 1);
@@ -149,6 +182,19 @@ export class PadClock {
     return this.steps.median();
   }
 
+  /**
+   * The browser's polling interval for this pad (ms), as its stamps show it: the steady smallest step
+   * between new data in a run ('stamp'), or between stamps with nothing new ('poll'). NaN until known.
+   * Reported only: no press is dated by it.
+   */
+  intervalMs(): number {
+    const m = this.mode();
+    if (m === 'poll') return this.pollMs();
+    if (m !== 'stamp' || this.runs.length < RUN_MIN) return NaN;
+    if (Number.isNaN(this.runStep)) this.runStep = this.runs.quantile(RUN_QUANTILE, this.scratch);
+    return this.runStep;
+  }
+
   /** Median gap between our reads (ms). */
   readGapMs(): number {
     return this.gaps.median();
@@ -164,6 +210,7 @@ export class PadClock {
     this.prevStamp = NaN;
     this.everValid = false;
     this.edgeAt = this.edgeSpread = this.dataAt = NaN;
-    for (const r of [this.idle, this.off, this.stuck, this.steps, this.gaps, this.lags]) r.clear();
+    for (const r of [this.idle, this.off, this.stuck, this.steps, this.gaps, this.lags, this.runs]) r.clear();
+    this.runStep = NaN;
   }
 }

@@ -1,27 +1,36 @@
+import { degToRad } from '../core/math';
 import type { HoleWorld, MandoGate, RockInstance, ThrowResult, TreeInstance, Vec2, Vec3 } from '../core/types';
 import { trunkRadiusAt } from '../physics/colliders';
+import { TUNING } from '../tuning';
+import type { ReliefTuning } from '../tuning/lie';
 
 /** OB relief sits this far inside the line (DESIGN §9). */
 export const OB_RELIEF_INSET_M = 1;
 
-/** Free relief from an obstacle moves the lie back along the line of play at most this far (m). */
-export const RELIEF_MAX_M = 5;
+/** Free relief from an obstacle reaches at most this far from where the disc lies (m). */
+export const RELIEF_MAX_M = TUNING.lie.relief.reachM;
 /** A lie within this much of a trunk or rock, or inside a shrub's spread, is in the obstacle (m). */
-export const RELIEF_TOUCH_M = 0.3;
+export const RELIEF_TOUCH_M = TUNING.lie.relief.touchM;
 /** A relief spot keeps this much air to every obstacle, so the release clears it (m). */
-export const RELIEF_CLEAR_M = 0.6;
-const RELIEF_STEP_M = 0.1;
+export const RELIEF_CLEAR_M = TUNING.lie.relief.clearM;
 /** Widest shrub spread or trunk flare the search must find, beyond the hash's own trunk radius (m). */
 const OBSTACLE_REACH_M = 3;
 
 export type ReliefObstacle = 'shrub' | 'sage' | 'trunk' | 'rock';
 
-/** Free relief from an obstacle: where the disc lay, where the lie went, and why. */
+/**
+ * The best kind of spot relief found: room to stand and an open line ('playable'), room to stand
+ * only ('standable'), or merely clear of the obstacle ('clear').
+ */
+export type ReliefTier = 'playable' | 'standable' | 'clear';
+
+/** Free relief from an obstacle: where the disc lay, where the lie went, why, and how good the spot is. */
 export interface ObstacleRelief {
   from: Vec3;
   to: Vec2;
   movedM: number;
   obstacle: ReliefObstacle;
+  tier: ReliefTier;
 }
 
 const treeScratch: TreeInstance[] = [];
@@ -54,47 +63,357 @@ export function obstacleAt(world: HoleWorld, x: number, z: number, margin: numbe
   return found;
 }
 
+// Spot grades, best first. Both playable grades report as 'playable'.
+const BASKET = 0;
+const FAIRWAY = 1;
+const STANDABLE = 2;
+const CLEAR = 3;
+const TIERS: readonly ReliefTier[] = ['playable', 'playable', 'standable', 'clear'];
+// What the search still needs to learn about a spot, so it skips checks that cannot change the answer.
+const WANT_ALL = 0;
+const WANT_PLAYABLE = 1;
+const WANT_BASKET = 2;
+
 /**
- * Free relief for a disc at rest in a shrub or sage, or hard against a trunk or rock: the lie moves
- * straight back along the line of play, away from the basket, to the first clear spot within
- * RELIEF_MAX_M. It never crosses OB or water, never moves into or out of a hazard, and so never
- * ends nearer the basket. Null when the lie is clear, or when no clear spot is in reach.
- * `cameFrom` sets the line when the disc rests on the basket itself.
+ * Free relief for a disc at rest in a shrub or sage, or hard against a trunk or rock (DESIGN §9).
+ * The lie moves to the nearest spot within reach that is playable: no nearer the basket, in bounds,
+ * dry, of the same hazard status, reached by a walk that crosses no OB, water, or hazard edge, clear
+ * of every obstacle, with room to stand and an open line toward the basket or the fairway ahead.
+ * A spot open toward the basket beats a nearer one open only toward the fairway when it is at most
+ * basketLineExtraM farther. With no playable spot in reach it takes the nearest standable one, then
+ * the nearest clear one. Rings run outward and each starts straight back from the basket, so the
+ * search is deterministic and the line of play wins ties. Null when the lie is clear, or when nothing
+ * clear is in reach. `cameFrom` sets "straight back" when the disc rests on the basket itself.
  */
 export function obstacleRelief(world: HoleWorld, at: Vec3, cameFrom: Vec2 | null = null): ObstacleRelief | null {
-  const obstacle = obstacleAt(world, at.x, at.z, RELIEF_TOUCH_M);
+  const t = TUNING.lie.relief;
+  const obstacle = obstacleAt(world, at.x, at.z, t.touchM);
   if (!obstacle) return null;
   const b = world.basket;
-  let dx = at.x - b.x;
-  let dz = at.z - b.z;
-  let len = Math.hypot(dx, dz);
-  if (len < 1e-6 && cameFrom) {
-    dx = cameFrom.x - at.x;
-    dz = cameFrom.z - at.z;
-    len = Math.hypot(dx, dz);
-  }
-  if (len < 1e-6) return null;
-  dx /= len;
-  dz /= len;
+  const d0 = Math.hypot(at.x - b.x, at.z - b.z);
+  let a0: number;
+  if (d0 > 1e-6) a0 = Math.atan2(at.z - b.z, at.x - b.x);
+  else if (cameFrom && Math.hypot(cameFrom.x - at.x, cameFrom.z - at.z) > 1e-6) a0 = Math.atan2(cameFrom.z - at.z, cameFrom.x - at.x);
+  else return null;
+
   const kind = world.obAt(at.x, at.z);
-  const steps = Math.round(RELIEF_MAX_M / RELIEF_STEP_M);
-  for (let k = 1; k <= steps; k++) {
-    const s = k * RELIEF_STEP_M;
-    const x = at.x + dx * s;
-    const z = at.z + dz * s;
-    // Relief walks over the ground: it stops at the first OB line, water, or hazard edge.
-    if (isOut(world, x, z) || world.obAt(x, z) !== kind) return null;
-    if (!obstacleAt(world, x, z, RELIEF_CLEAR_M)) return { from: { ...at }, to: { x, z }, movedM: s, obstacle };
+  const minCosSlope = Math.cos(degToRad(t.maxSlopeDeg));
+  const rise = Math.tan(degToRad(t.lineRiseDeg));
+  // The nearest fairway-only, standable, and clear spots so far, as ring index and angle; -1 for none.
+  let fairRing = -1;
+  let fairAng = 0;
+  let standRing = -1;
+  let standAng = 0;
+  let clearRing = -1;
+  let clearAng = 0;
+  const rings = Math.round(t.reachM / t.ringStepM);
+  const extraRings = Math.round(t.basketLineExtraM / t.ringStepM);
+  let lastRing = rings;
+  for (let i = 1; i <= lastRing; i++) {
+    const r = i * t.ringStepM;
+    const n = Math.max(t.ringMinPoints, Math.ceil((2 * Math.PI * r) / t.ringArcM));
+    for (let k = 0; k < n; k++) {
+      // 0, +1, -1, +2, -2, ...: fan out to both sides of straight back.
+      const j = k === 0 ? 0 : k % 2 ? (k + 1) / 2 : -k / 2;
+      const a = a0 + (j * 2 * Math.PI) / n;
+      const x = at.x + Math.cos(a) * r;
+      const z = at.z + Math.sin(a) * r;
+      // Cheapest first: no nearer, clear, then the bounds and water lookups, which cost the most.
+      if (Math.hypot(x - b.x, z - b.z) < d0 - 1e-6) continue;
+      if (obstacleAt(world, x, z, t.clearM)) continue;
+      if (!sameGround(world, x, z, kind)) continue;
+      const want = fairRing >= 0 ? WANT_BASKET : standRing >= 0 ? WANT_PLAYABLE : WANT_ALL;
+      const grade = spotTier(world, x, z, t, minCosSlope, rise, want);
+      // A spot no better than one already found nearer cannot win.
+      if (grade === CLEAR && (clearRing >= 0 || standRing >= 0 || fairRing >= 0)) continue;
+      if (grade === STANDABLE && standRing >= 0) continue;
+      if (!walkClear(world, at.x, at.z, x, z, kind, t.walkStepM)) continue;
+      if (grade === BASKET) return result(at, x, z, r, obstacle, BASKET);
+      if (grade === FAIRWAY) {
+        if (extraRings <= 0) return result(at, x, z, r, obstacle, FAIRWAY);
+        // Look a little farther for a spot open toward the basket before settling for this one.
+        fairRing = i;
+        fairAng = a;
+        lastRing = Math.min(rings, i + extraRings);
+      } else if (grade === STANDABLE) {
+        standRing = i;
+        standAng = a;
+      } else {
+        clearRing = i;
+        clearAng = a;
+      }
+    }
   }
+  if (fairRing >= 0) return ringResult(at, fairRing, fairAng, t.ringStepM, obstacle, FAIRWAY);
+  if (standRing >= 0) return ringResult(at, standRing, standAng, t.ringStepM, obstacle, STANDABLE);
+  if (clearRing >= 0) return ringResult(at, clearRing, clearAng, t.ringStepM, obstacle, CLEAR);
   return null;
+}
+
+function ringResult(at: Vec3, ring: number, ang: number, step: number, obstacle: ReliefObstacle, grade: number): ObstacleRelief {
+  const r = ring * step;
+  return result(at, at.x + Math.cos(ang) * r, at.z + Math.sin(ang) * r, r, obstacle, grade);
+}
+
+function result(at: Vec3, x: number, z: number, r: number, obstacle: ReliefObstacle, grade: number): ObstacleRelief {
+  return { from: { x: at.x, y: at.y, z: at.z }, to: { x, z }, movedM: r, obstacle, tier: TIERS[grade] };
+}
+
+/** The straight walk from the lie to a spot stays in bounds, dry, and on the same side of every hazard edge. */
+function walkClear(world: HoleWorld, x0: number, z0: number, x1: number, z1: number, kind: number, step: number): boolean {
+  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / step));
+  for (let s = 1; s <= steps; s++) {
+    const u = s / steps;
+    if (!sameGround(world, x0 + (x1 - x0) * u, z0 + (z1 - z0) * u, kind)) return false;
+  }
+  return true;
+}
+
+/** In bounds, dry, and of hazard status `kind`. */
+function sameGround(world: HoleWorld, x: number, z: number, kind: number): boolean {
+  const o = world.obAt(x, z);
+  return o !== 1 && o === kind && !wet(world, x, z);
+}
+
+const normalScratch: Vec3 = { x: 0, y: 1, z: 0 };
+const aim: Vec2 = { x: 0, z: 0 };
+
+/**
+ * How good a clear spot is: BASKET when the line and stance toward the basket are good, FAIRWAY when
+ * only those toward the fairway ahead are. `want` says what the caller can still use: past WANT_ALL a
+ * spot that is not playable reports CLEAR without paying for stance checks, and at WANT_BASKET the
+ * fairway is not checked at all.
+ */
+function spotTier(world: HoleWorld, x: number, z: number, t: ReliefTuning, minCosSlope: number, rise: number, want: number): number {
+  if (world.normalAt(x, z, normalScratch).y < minCosSlope) return CLEAR;
+  const b = world.basket;
+  const db = Math.hypot(b.x - x, b.z - z);
+  let bx = 0;
+  let bz = 0;
+  // -1 unknown, 0 no, 1 yes: the stance toward the basket, then toward the fairway ahead.
+  let standB = -1;
+  let standF = -1;
+  if (db > 1e-6) {
+    bx = (b.x - x) / db;
+    bz = (b.z - z) / db;
+    if (lineOpen(world, x, z, bx, bz, Math.max(t.lineStepM, Math.min(t.lineM, db)), t, rise)) {
+      standB = stanceClear(world, x, z, bx, bz, t, minCosSlope) ? 1 : 0;
+      if (standB === 1) return BASKET;
+    }
+  } else {
+    standB = 0;
+  }
+  if (want === WANT_BASKET) return CLEAR;
+  fairwayAhead(world, x, z, t.fairwayAheadM, aim);
+  let fx = aim.x - x;
+  let fz = aim.z - z;
+  const len = Math.hypot(fx, fz);
+  fx /= len || 1;
+  fz /= len || 1;
+  // The fairway ahead may be the basket, or on its bearing: then it is the same line.
+  if (len <= 1e-6 || (db > 1e-6 && fx * bx + fz * bz >= 0.9999)) {
+    standF = 0;
+  } else if (lineOpen(world, x, z, fx, fz, t.lineM, t, rise)) {
+    standF = stanceClear(world, x, z, fx, fz, t, minCosSlope) ? 1 : 0;
+    if (standF === 1) return FAIRWAY;
+  }
+  if (want !== WANT_ALL) return CLEAR;
+  if (standB < 0) standB = stanceClear(world, x, z, bx, bz, t, minCosSlope) ? 1 : 0;
+  if (standB === 1) return STANDABLE;
+  if (standF < 0) standF = stanceClear(world, x, z, fx, fz, t, minCosSlope) ? 1 : 0;
+  return standF === 1 ? STANDABLE : CLEAR;
+}
+
+/**
+ * Room to stand for a throw along (ux, uz): a circle behind the lie that touches no obstacle, sits
+ * in bounds and dry, and is no steeper than the limit.
+ */
+function stanceClear(world: HoleWorld, x: number, z: number, ux: number, uz: number, t: ReliefTuning, minCosSlope: number): boolean {
+  const cx = x - ux * t.stanceBackM;
+  const cz = z - uz * t.stanceBackM;
+  if (obstacleAt(world, cx, cz, t.stanceRadiusM)) return false;
+  if (world.normalAt(cx, cz, normalScratch).y < minCosSlope) return false;
+  if (isOut(world, cx, cz)) return false;
+  for (let k = 0; k < t.stanceRimPoints; k++) {
+    const a = (k * 2 * Math.PI) / t.stanceRimPoints;
+    if (isOut(world, cx + Math.cos(a) * t.stanceRadiusM, cz + Math.sin(a) * t.stanceRadiusM)) return false;
+  }
+  return true;
+}
+
+const lineTrees: TreeInstance[] = [];
+const lineRocks: RockInstance[] = [];
+
+/**
+ * An open line along (ux, uz): a flight from lineStartM over the lie, rising at lineRiseDeg, that
+ * meets no rising ground, trunk, low crown, shrub, or rock in its first `len` meters, with every
+ * obstacle's margin widened by lineSideM.
+ */
+function lineOpen(world: HoleWorld, x0: number, z0: number, ux: number, uz: number, len: number, t: ReliefTuning, rise: number): boolean {
+  const y0 = world.heightAt(x0, z0) + t.lineStartM;
+  const yTop = y0 + len * rise;
+  // One hash query per line: keep only what the segment passes within reach of.
+  const mx = x0 + (ux * len) / 2;
+  const mz = z0 + (uz * len) / 2;
+  const side = t.lineSideM;
+  const widest = Math.max(OBSTACLE_REACH_M, maxCrownOf(world)) + Math.max(t.lineShrubM, t.lineTrunkM, t.lineCrownM) + side;
+  lineTrees.length = 0;
+  for (const tr of world.treesNear(mx, mz, len / 2 + widest, treeScratch)) {
+    let reach: number;
+    if (tr.archetype === 'shrub') reach = tr.canopyRadius + t.lineShrubM;
+    else {
+      reach = trunkRadiusAt(tr, 0) + t.lineTrunkM;
+      // Only a crown that hangs below the line's top can block it.
+      if (hasCrown(tr) && tr.y + tr.canopyBottom - t.lineCrownM < yTop) reach = Math.max(reach, tr.canopyRadius + t.lineCrownM);
+    }
+    if (segmentDist(tr.x, tr.z, x0, z0, ux, uz, len) < reach + side) lineTrees.push(tr);
+  }
+  treeScratch.length = 0;
+  lineRocks.length = 0;
+  for (const r of world.rocksNear(mx, mz, len / 2 + t.lineRockM + side, rockScratch)) {
+    if (segmentDist(r.x, r.z, x0, z0, ux, uz, len) < r.radius + t.lineRockM + side) lineRocks.push(r);
+  }
+  rockScratch.length = 0;
+
+  // From the lie itself: a release inside a low crown is not an open line.
+  for (let s = 0; s <= len + 1e-9; s += t.lineStepM) {
+    const x = x0 + ux * s;
+    const z = z0 + uz * s;
+    const y = y0 + s * rise;
+    if (world.heightAt(x, z) > y - t.lineGroundM) return false;
+    for (let i = 0; i < lineTrees.length; i++) {
+      const tr = lineTrees[i];
+      const above = y - tr.y;
+      if (above >= tr.height) continue;
+      // The disc leaves the hand off to one side, so every obstacle sits that much nearer.
+      const d = Math.max(0, Math.hypot(x - tr.x, z - tr.z) - side);
+      if (tr.archetype === 'shrub') {
+        if (d < tr.canopyRadius + t.lineShrubM) return false;
+      } else if (d < trunkRadiusAt(tr, Math.max(0, above)) + t.lineTrunkM || inCrown(tr, d, above, t.lineCrownM)) {
+        return false;
+      }
+    }
+    for (let i = 0; i < lineRocks.length; i++) {
+      const r = lineRocks[i];
+      const ra = r.radius + t.lineRockM;
+      const rb = r.radius * r.squash + t.lineRockM;
+      const h = Math.max(0, Math.hypot(x - r.x, z - r.z) - side);
+      if ((h * h) / (ra * ra) + ((y - r.y) ** 2) / (rb * rb) < 1) return false;
+    }
+  }
+  return true;
+}
+
+const hasCrown = (tr: TreeInstance) => tr.archetype !== 'snag' && tr.canopyRadius > 0;
+
+/**
+ * Inside a tree's crown grown by `m`, `above` m over its base and `d` m from its axis. The shapes
+ * are the physics': a cone from canopyBottom to the top for conifers, an ellipsoid for broadleaves.
+ */
+function inCrown(tr: TreeInstance, d: number, above: number, m: number): boolean {
+  if (!hasCrown(tr)) return false;
+  const cb = tr.canopyBottom;
+  if (above < cb - m || above > tr.height) return false;
+  if (tr.archetype === 'conifer') {
+    const frac = Math.min(1, (tr.height - above) / Math.max(1e-6, tr.height - cb));
+    return d < tr.canopyRadius * frac + m;
+  }
+  const av = Math.max(1e-6, (tr.height - cb) / 2);
+  const ey = (above - (cb + av)) / (av + m);
+  const r = tr.canopyRadius + m;
+  return (d * d) / (r * r) + ey * ey < 1;
+}
+
+/** Widest crown on a hole, so a line's one hash query reaches every crown it could pass through. */
+const maxCrown = new WeakMap<HoleWorld, number>();
+
+function maxCrownOf(world: HoleWorld): number {
+  let m = maxCrown.get(world);
+  if (m !== undefined) return m;
+  m = 0;
+  for (const tr of world.trees) if (tr.archetype !== 'shrub' && hasCrown(tr) && tr.canopyRadius > m) m = tr.canopyRadius;
+  maxCrown.set(world, m);
+  return m;
+}
+
+/** Distance from a point to the segment from (x0, z0) running `len` along the unit (ux, uz). */
+function segmentDist(px: number, pz: number, x0: number, z0: number, ux: number, uz: number, len: number): number {
+  let s = (px - x0) * ux + (pz - z0) * uz;
+  s = s < 0 ? 0 : s > len ? len : s;
+  return Math.hypot(px - (x0 + ux * s), pz - (z0 + uz * s));
+}
+
+/** Cumulative centerline length at each path sample, per world. */
+const pathAlong = new WeakMap<HoleWorld, Float64Array>();
+
+function alongOf(world: HoleWorld): Float64Array {
+  let a = pathAlong.get(world);
+  if (a) return a;
+  const p = world.path;
+  a = new Float64Array(p.length);
+  for (let i = 1; i < p.length; i++) a[i] = a[i - 1] + Math.hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z);
+  pathAlong.set(world, a);
+  return a;
+}
+
+/**
+ * The fairway ahead of a spot: the first centerline sample `ahead` m farther along than the spot's
+ * nearest centerline point, or the basket when that runs past the end or lands on the spot.
+ */
+function fairwayAhead(world: HoleWorld, x: number, z: number, ahead: number, out: Vec2): Vec2 {
+  const p = world.path;
+  const b = world.basket;
+  out.x = b.x;
+  out.z = b.z;
+  if (p.length < 2) return out;
+  const cum = alongOf(world);
+  let best = Infinity;
+  let along = 0;
+  for (let i = 0; i + 1 < p.length; i++) {
+    const ax = p[i].x;
+    const az = p[i].z;
+    const ex = p[i + 1].x - ax;
+    const ez = p[i + 1].z - az;
+    const l2 = ex * ex + ez * ez;
+    let u = l2 > 0 ? ((x - ax) * ex + (z - az) * ez) / l2 : 0;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    const dx = x - (ax + ex * u);
+    const dz = z - (az + ez * u);
+    const d2 = dx * dx + dz * dz;
+    if (d2 < best) {
+      best = d2;
+      along = cum[i] + u * (cum[i + 1] - cum[i]);
+    }
+  }
+  const target = along + ahead;
+  const n = cum.length;
+  if (target >= cum[n - 1]) return out;
+  // First sample at or past the target.
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  const q = p[lo];
+  if (Math.hypot(q.x - x, q.z - z) >= 1) {
+    out.x = q.x;
+    out.z = q.z;
+  }
+  return out;
 }
 
 const PROBES = 24;
 const BISECT_STEPS = 24;
 
 /** Water counts even where a world's OB raster forgot it, so relief never lands in a pond. */
-const isOut = (world: HoleWorld, x: number, z: number) =>
-  world.obAt(x, z) === 1 || world.waterLevelAt(x, z) > world.heightAt(x, z);
+const isOut = (world: HoleWorld, x: number, z: number) => world.obAt(x, z) === 1 || wet(world, x, z);
+
+function wet(world: HoleWorld, x: number, z: number): boolean {
+  const level = world.waterLevelAt(x, z);
+  return level !== -Infinity && level > world.heightAt(x, z);
+}
 
 /** The ground track: every sample, then the rest point, so the last leg is never skipped. */
 function trackPoint(result: ThrowResult, i: number, out: Vec2): Vec2 {

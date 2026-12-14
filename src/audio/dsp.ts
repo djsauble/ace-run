@@ -287,7 +287,18 @@ export interface NoiseBank {
   /** Stereo beds for ambience: independent channels give natural width. */
   pinkWide: AudioBuffer;
   brownWide: AudioBuffer;
+  /** Ambience: white noise as long as the beds, for a layer whose loop must not be heard. */
+  whiteLong: AudioBuffer;
 }
+
+/** Seconds of white noise: effects start it at random points and stop long before it comes round. */
+export const WHITE_NOISE_S = 2;
+/**
+ * Seconds of each bed noise. A looped bed repeats its own slow pattern once per loop: at 5 s the
+ * wind's low band came round with a correlation of 0.8 to 0.9 in every theme. Past 20 s the repeat
+ * outlasts the gusts that reshape it. The three bed buffers cost 22 MB at 48 kHz.
+ */
+export const WIDE_NOISE_S = 23;
 
 /**
  * The bank's buffers, allocated at once and filled by `fills` in order: white first, since effects
@@ -298,14 +309,15 @@ export function noiseBankJobs(ctx: BaseAudioContext, rng: Rng): { bank: NoiseBan
   const fills = (b: AudioBuffer, color: NoiseColor, label: string) =>
     Array.from({ length: b.numberOfChannels }, (_, ch) => new NoiseFill(color, b.getChannelData(ch), rng.fork(b.numberOfChannels > 1 ? label + 'LR'[ch] : label)));
   const bank: NoiseBank = {
-    white: ctx.createBuffer(1, Math.round(sr * 2), sr),
-    pinkWide: ctx.createBuffer(2, Math.round(sr * 5), sr),
-    brownWide: ctx.createBuffer(2, Math.round(sr * 5), sr),
+    white: ctx.createBuffer(1, Math.round(sr * WHITE_NOISE_S), sr),
+    pinkWide: ctx.createBuffer(2, Math.round(sr * WIDE_NOISE_S), sr),
+    brownWide: ctx.createBuffer(2, Math.round(sr * WIDE_NOISE_S), sr),
+    whiteLong: ctx.createBuffer(1, Math.round(sr * WIDE_NOISE_S), sr),
   };
   return {
     bank,
     white: fills(bank.white, 'white', 'white'),
-    wide: [...fills(bank.pinkWide, 'pink', 'pinkWide'), ...fills(bank.brownWide, 'brown', 'brownWide')],
+    wide: [...fills(bank.pinkWide, 'pink', 'pinkWide'), ...fills(bank.brownWide, 'brown', 'brownWide'), ...fills(bank.whiteLong, 'white', 'whiteLong')],
   };
 }
 

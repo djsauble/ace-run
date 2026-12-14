@@ -19,6 +19,8 @@ export interface AmbienceBed {
   sweep(now: number): void;
   dispose(): void;
   nodeCount(): number;
+  /** Each layer's own unity gain, by name, so a debug tool can mute one layer at a time. */
+  layers(): Readonly<Record<string, GainNode>>;
 }
 
 /** Wind speed in m/s mapped to 0..1.3, the shape every wind layer follows. */
@@ -33,6 +35,57 @@ interface ThemeMix {
   hiss: { type: BiquadFilterType; f: number; q: number; base: number; wind: number };
   windBase: number;
 }
+
+/**
+ * The forest creek's babble: white noise through a narrow band-pass whose centre wanders. It used to
+ * wander on three sines (4.1, 6.7 and 1.3 Hz) over the 2 s white loop, which together repeat every
+ * 10 s: a throb 28 dB over the rest of its modulation spectrum. Band-limited noise now moves it as far,
+ * at the same rates, with no period, over the bed-length white loop. A slow drift in that loop's rate
+ * makes each pass land somewhere new. The controls play the 2 s white loop slowly, so they come round
+ * every 200 s. Noise has tails the sines did not: unchecked, the centre fell through 0 Hz, where the
+ * band passes nothing, so a soft limit holds it inside 750 ± 500 Hz, the old sines' span.
+ */
+export const BABBLE = {
+  centerHz: 750,
+  q: 3,
+  level: 0.6,
+  /** The controls: the 2 s white loop at this rate, then filtered. */
+  controlRate: 0.01,
+  /** The centre's wander: a band-pass at wanderHz, scaled to wanderSdHz. */
+  wanderHz: 4,
+  wanderQ: 0.9,
+  /** That of the three old sines (peaks of 260, 150 and 90 Hz), before the limit. */
+  wanderSdHz: Math.sqrt((260 ** 2 + 150 ** 2 + 90 ** 2) / 2),
+  /** The limit: the centre moves wanderLimitHz × tanh(wander / wanderLimitHz), so small moves pass as they are. */
+  wanderLimitHz: 500,
+  /** The limiter's input full scale. Past it the curve's end holds, at tanh(4) of the limit. */
+  wanderSpanHz: 2000,
+  /** The audio's rate drift: a low-pass at driftHz, SD as a fraction of normal speed. Inaudible on white noise. */
+  driftHz: 0.3,
+  driftSd: 0.02,
+} as const;
+
+/** SD of white noise (RMS 0.25) played at `rate`, then through a filter of this noise bandwidth (Hz). */
+export function slowedNoiseSd(rate: number, noiseBandwidthHz: number): number {
+  return 0.25 * Math.sqrt(noiseBandwidthHz / (24000 * rate));
+}
+
+let softLimit: Float32Array<ArrayBuffer> | null = null;
+
+/** The wander's WaveShaper curve: input ±1 is ±wanderSpanHz, output ±1 is ±wanderLimitHz. */
+export function babbleLimitCurve(): Float32Array<ArrayBuffer> {
+  if (!softLimit) {
+    const n = 4097;
+    const k = BABBLE.wanderSpanHz / BABBLE.wanderLimitHz;
+    softLimit = new Float32Array(n);
+    for (let i = 0; i < n; i++) softLimit[i] = Math.tanh(k * ((2 * i) / (n - 1) - 1));
+  }
+  return softLimit;
+}
+
+/** Noise bandwidths: a band-pass is pi/2 times f/Q wide; a Butterworth low-pass 1.11 times its corner. */
+const bandpassNbw = (hz: number, q: number) => (Math.PI / 2) * (hz / q);
+const lowpassNbw = (hz: number) => 1.1107 * hz;
 
 const MIX: Record<ThemeId, ThemeMix> = {
   // Sheltered: soft low wind, needles hissing overhead.
@@ -70,12 +123,12 @@ export function createBed(
     if (to) n.connect(to);
     return n;
   };
-  const loop = (b: AudioBuffer, to: AudioNode) => {
+  const loop = (b: AudioBuffer, to: AudioNode, offset = rng.next() * b.duration * 0.9) => {
     const s = track(ctx.createBufferSource());
     s.buffer = b;
     s.loop = true;
     s.connect(to);
-    s.start(at, rng.next() * b.duration * 0.9);
+    s.start(at, offset);
     sources.push(s);
     return s;
   };
@@ -91,14 +144,16 @@ export function createBed(
   const out = gain(0, dest);
   out.gain.setValueAtTime(0, at);
   out.gain.linearRampToValueAtTime(1, at + 1.5);
+  const layers: Record<string, GainNode> = {};
+  const layer = (name: string, to: AudioNode = out) => (layers[name] = gain(1, to));
 
   // Wind: brown noise for the body, rising in pitch and level with speed. Gusts are three slow
   // sines at unrelated rates, so the pattern never audibly repeats.
-  const windLevel = gain(0, out);
+  const windLevel = gain(0, layer('wind'));
   const gustA = gain(1, windLevel);
   const windLp = filter('lowpass', 300, 0.5, gustA);
   loop(noise.brownWide, windLp);
-  const hissLevel = gain(0, out);
+  const hissLevel = gain(0, layer('hiss'));
   const gustB = gain(1, hissLevel);
   const hiss = filter(mix.hiss.type, mix.hiss.f, mix.hiss.q, gustB);
   loop(noise.pinkWide, hiss);
@@ -112,7 +167,7 @@ export function createBed(
   let whistleLevel: GainNode | null = null;
   if (theme === 'desert') {
     // Wind over a rock edge: a narrow band that wanders in pitch.
-    whistleLevel = gain(0, out);
+    whistleLevel = gain(0, layer('whistle'));
     const bp = filter('bandpass', 650, 16, whistleLevel);
     lfo(0.09, 110, bp.frequency);
     lfo(0.23, 40, bp.frequency);
@@ -123,17 +178,25 @@ export function createBed(
     const pan = track(ctx.createStereoPanner());
     pan.pan.value = -0.35;
     pan.connect(out);
-    const wash = filter('bandpass', 1500, 0.5, gain(0.09, pan));
+    const wash = filter('bandpass', 1500, 0.5, gain(0.09, layer('creekWash', pan)));
     loop(noise.pinkWide, wash);
-    const babble = filter('bandpass', 750, 3, gain(0.6, pan));
-    lfo(4.1, 260, babble.frequency);
-    lfo(6.7, 150, babble.frequency);
-    lfo(1.3, 90, babble.frequency);
-    loop(noise.white, babble);
+    const babble = filter('bandpass', BABBLE.centerHz, BABBLE.q, gain(BABBLE.level, layer('creekBabble', pan)));
+    const water = loop(noise.whiteLong, babble);
+    const limit = track(ctx.createWaveShaper());
+    limit.curve = babbleLimitCurve();
+    limit.oversample = 'none';
+    limit.connect(gain(BABBLE.wanderLimitHz, babble.frequency));
+    const wanderSd = BABBLE.wanderSdHz / BABBLE.wanderSpanHz;
+    const wander = filter('bandpass', BABBLE.wanderHz, BABBLE.wanderQ, gain(wanderSd / slowedNoiseSd(BABBLE.controlRate, bandpassNbw(BABBLE.wanderHz, BABBLE.wanderQ)), limit));
+    const drift = filter('lowpass', BABBLE.driftHz, Math.SQRT1_2, gain(BABBLE.driftSd / slowedNoiseSd(BABBLE.controlRate, lowpassNbw(BABBLE.driftHz)), water.playbackRate));
+    // Its own stream, so the draws after it (the birds) land as they always did.
+    const control = loop(noise.white, wander, rng.fork('babbleControl').next() * noise.white.duration);
+    control.playbackRate.value = BABBLE.controlRate;
+    control.connect(drift);
   }
   if (theme === 'links') {
     // The sea is always there, under the waves.
-    const lp = filter('lowpass', 320, 0.6, gain(0.16, out));
+    const lp = filter('lowpass', 320, 0.6, gain(0.16, layer('sea')));
     loop(noise.brownWide, lp);
   }
 
@@ -160,19 +223,21 @@ export function createBed(
   let serial = 0;
   let fading = false;
 
-  const event = (t: number, pan: number): Voice => {
+  const callsOut = layer('calls');
+  const wavesOut = theme === 'links' ? layer('waves') : callsOut;
+  const event = (t: number, pan: number, to: AudioNode = callsOut): Voice => {
     const v = new Voice(ctx, noise, rng.fork(serial++), t);
     const p = ctx.createStereoPanner();
     p.pan.value = pan;
     v.nodes.push(p);
     v.out.connect(p);
-    p.connect(out);
+    p.connect(to);
     events.push(v);
     return v;
   };
 
   const wave = (t: number) => {
-    const v = event(t, rng.range(-0.3, 0.3));
+    const v = event(t, rng.range(-0.3, 0.3), wavesOut);
     const rise = rng.range(2, 3);
     const size = rng.range(0.6, 1);
     // The swell builds as a low rumble, breaks, and washes up as hiss.
@@ -291,6 +356,7 @@ export function createBed(
       for (const v of events) n += v.nodes.length;
       return n;
     },
+    layers: () => layers,
   };
 }
 

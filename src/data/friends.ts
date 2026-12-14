@@ -2,8 +2,8 @@ import type { GolferAttributes, GolferDef } from '../core/types';
 import { publicUrl } from '../core/url';
 
 /**
- * Real people, added from photos the owner shared. First names only. Nickname and hometown stay
- * blank and the bio stays neutral, so nothing here is made up about anyone.
+ * Real people, added from photos. First names only. Nickname and hometown stay blank and each bio
+ * names only the trait its golfer plays to, so nothing here is made up about anyone.
  *
  * Each face was cut with tools/golfer-face.swift into public/golfers/<id>/ (face.jpg, face.json,
  * portrait.jpg). The landmarks and jaw contour below are copied from face.json. Points marked "set by
@@ -13,8 +13,9 @@ import { publicUrl } from '../core/url';
  * Colors are read off each photo and corrected for its light. The renderer tints the face photo to
  * skinTone, so skinTone is the one number that sets face, neck, and body alike.
  *
- * Nobody has said how these four play yet. Every attribute is 75 (the 450 budget), everyone throws
- * right-handed backhand, and everyone carries the same all-round bag. The owner will tune them.
+ * Each plays to one trait: the biggest arm, the least consistent, the best putter, a left-hander.
+ * The left-hander's ratings stay even. Each still sums to 450. The bags follow the arms: stable,
+ * fast drivers for the big arm, glide and turn for the slower one.
  *
  * Reactions (the last argument, ids from src/render/character/reactions.ts) go by what each one
  * wears, nothing more: the flat cap settles its brim, the fedora gets tipped, the raised hood keeps
@@ -29,6 +30,9 @@ const ALL_ROUND_BAG = ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 
 
 const BIO = 'Added from a photo. Even ratings for now, until a real round says otherwise.';
 
+/** How a friend plays. Anything left out takes the even default above. */
+type Play = Partial<Pick<GolferDef, 'attributes' | 'bag' | 'putterId' | 'handedness' | 'preferredStyle' | 'bio'>>;
+
 /**
  * Whether the photos ship. A build with VITE_FRIEND_PHOTOS=0 drops each friend's face crop and
  * portrait: heads get painted features, menus render a portrait, and the page never requests a
@@ -37,19 +41,25 @@ const BIO = 'Added from a photo. Even ratings for now, until a real round says o
  */
 export const FRIEND_PHOTOS = import.meta.env?.VITE_FRIEND_PHOTOS !== '0';
 
-function friend(id: string, name: string, appearance: GolferDef['appearance'], reactions: GolferDef['reactions']): GolferDef {
+export function friend(
+  id: string,
+  name: string,
+  appearance: GolferDef['appearance'],
+  reactions: GolferDef['reactions'],
+  play: Play = {},
+): GolferDef {
   const def: GolferDef = {
     id,
     name,
     nickname: '',
     hometown: '',
-    bio: BIO,
-    handedness: 'right',
-    preferredStyle: 'backhand',
-    attributes: { ...EVEN },
+    bio: play.bio ?? BIO,
+    handedness: play.handedness ?? 'right',
+    preferredStyle: play.preferredStyle ?? 'backhand',
+    attributes: { ...(play.attributes ?? EVEN) },
     appearance,
-    bag: [...ALL_ROUND_BAG],
-    putterId: 'anchor',
+    bag: [...(play.bag ?? ALL_ROUND_BAG)],
+    putterId: play.putterId ?? 'anchor',
     reactions,
     custom: true,
     portrait: publicUrl(`golfers/${id}/portrait.jpg`),
@@ -99,6 +109,13 @@ export const FRIENDS: GolferDef[] = [
     ok: ['capAdjust:slow:small'],
     bad: ['headShake', 'throwHand'],
     awful: ['handsOnHead', 'slumpKnees'],
+  },
+  // The biggest arm: stable, fast drivers that hold their line at his speed.
+  {
+    bio: 'The biggest arm in the group.',
+    attributes: { power: 88, accuracy: 70, control: 68, putting: 72, forehand: 76, scramble: 76 },
+    bag: ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'talon', 'javelin', 'tempest', 'gale', 'zephyr'],
+    putterId: 'anchor',
   }),
   // Dim, warm light. Head turned about 37 degrees. Far eye, mouth, and chin set by hand.
   friend('nathan', 'Nathan', {
@@ -135,6 +152,14 @@ export const FRIENDS: GolferDef[] = [
     ok: ['hatTip:slow:small'],
     bad: ['headShake:slow', 'lookSky:slow'],
     awful: ['slumpKnees:slow', 'handsOnHead:slow'],
+  },
+  // Left-handed and otherwise even, with the all-round bag.
+  {
+    bio: "The group's left-hander.",
+    handedness: 'left',
+    attributes: { ...EVEN },
+    bag: [...ALL_ROUND_BAG],
+    putterId: 'anchor',
   }),
   // Overcast light. Small face, hood up over a beanie. Chin set by hand.
   friend('caleb', 'Caleb', {
@@ -171,6 +196,14 @@ export const FRIENDS: GolferDef[] = [
     ok: ['fistClench:small'],
     bad: ['throwHand', 'kickGrass'],
     awful: ['slumpKnees', 'kickGrass:big'],
+  },
+  // Inconsistent: low accuracy and control, made up for by recoveries and a forehand. Stable discs
+  // forgive an off-angle release.
+  {
+    bio: 'Anything can happen, and often does.',
+    attributes: { power: 80, accuracy: 62, control: 62, putting: 76, forehand: 82, scramble: 88 },
+    bag: ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'talon', 'kestrel', 'halcyon', 'tempest', 'javelin'],
+    putterId: 'anchor',
   }),
   // Hat shade with a warm bounce off the underbrim. Eyes, mouth, and chin (under the beard) set by hand.
   friend('daniel', 'Daniel', {
@@ -209,5 +242,12 @@ export const FRIENDS: GolferDef[] = [
     ok: ['nodClap'],
     bad: ['headShake', 'throwHand'],
     awful: ['slumpKnees', 'hangHead'],
+  },
+  // The best putter, with a slower arm: glide and turn, and one stout driver for the wind.
+  {
+    bio: 'The best putter in the group.',
+    attributes: { power: 70, accuracy: 76, control: 78, putting: 90, forehand: 68, scramble: 68 },
+    bag: ['anchor', 'wisp', 'compass', 'drifter', 'keystone', 'ridgeline', 'switchback', 'halcyon', 'mirage', 'javelin'],
+    putterId: 'anchor',
   }),
 ];

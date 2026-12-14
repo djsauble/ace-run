@@ -253,6 +253,109 @@ function solveAim(world: HoleWorld, wind: WindField, golfer: GolferDef, disc: Di
   };
 }
 
+/** Trials one fixed-angle power search may fly. */
+const POWER_MAX_TRIALS = 12;
+const POWER_MIN = 0.05;
+/** A power bracket this narrow is as good as the meter can show. */
+const POWER_TOL = 0.002;
+
+/**
+ * The power that carries a perfect putt into the heart of the chains, wind included, with the
+ * setup's own heading and angles held: the solver's power search alone, for a player who changed
+ * the launch, hyzer, or nose (DESIGN §8). Resumable, one trial putt per step, deterministic.
+ */
+export class PuttPowerSearch {
+  done = false;
+  trials = 0;
+  /** False once full power is known to come up short. */
+  reachable = true;
+  private p: number;
+  private bestP: number;
+  private bestE = Infinity;
+  private aimHeight = TUNING.putt.aimHeightM;
+  private pPrev = NaN;
+  private ePrev = NaN;
+  private lo = -Infinity;
+  private hi = Infinity;
+  private readonly D: number;
+
+  constructor(
+    private readonly world: HoleWorld,
+    private readonly wind: WindField,
+    private readonly golfer: GolferDef,
+    private readonly disc: DiscDef,
+    private readonly lie: LieInfo,
+    private readonly setup: ShotSetup,
+    hint: number | null = null,
+  ) {
+    const B = world.basket;
+    const pos = releasePoint(golfer, setup.style, setup.shot, lie.position, setup.heading, { x: 0, y: 0, z: 0 });
+    this.D = Math.max(0.3, Math.hypot(B.x - pos.x, B.z - pos.z));
+    const first = hint !== null && Number.isFinite(hint)
+      ? hint
+      : initialPower(topSpeed(golfer, disc, setup.style, setup.shot), lie.powerFactor, this.D, B.y + this.aimHeight - pos.y, setup.launchDeg);
+    this.p = clamp(first, POWER_MIN, 1);
+    this.bestP = this.p;
+  }
+
+  /** The best power so far; the answer once done. */
+  get power(): number {
+    return this.bestP;
+  }
+
+  get sims(): number {
+    return this.trials;
+  }
+
+  step(): void {
+    if (this.done) return;
+    const B = this.world.basket;
+    probe.bx = B.x; probe.by = B.y; probe.bz = B.z;
+    const power = this.p;
+    const r = fly(this.world, this.wind, this.golfer, this.disc, this.lie, this.setup, power, this.setup.heading, this.D);
+    this.trials++;
+    if (r.reached) this.aimHeight = 0.5 * this.aimHeight + 0.5 * aimFor(r.descent, TUNING.putt.aimHeightM);
+    const eH = r.reached ? r.height - this.aimHeight : r.short;
+    if (Math.abs(eH) < Math.abs(this.bestE)) {
+      this.bestE = eH;
+      this.bestP = power;
+    }
+    if (Math.abs(eH) < TOLERANCE || this.trials >= POWER_MAX_TRIALS) {
+      this.done = true;
+      return;
+    }
+    // As in solveAim: a secant on height, kept inside the bracket once there is one.
+    const slope = Number.isFinite(this.pPrev) && Math.abs(power - this.pPrev) > 1e-6 ? (eH - this.ePrev) / (power - this.pPrev) : NaN;
+    if (!(slope < 0)) {
+      if (eH < 0) this.lo = Math.max(this.lo, power);
+      else this.hi = Math.min(this.hi, power);
+    }
+    let next = Number.isFinite(slope) && Math.abs(slope) > 1e-6 ? power - eH / slope : power + (eH < 0 ? 0.12 : -0.08);
+    if (Number.isFinite(this.lo) && Number.isFinite(this.hi) && !(next > this.lo && next < this.hi)) next = (this.lo + this.hi) / 2;
+    if (next >= 1 && power >= 1 - 1e-9 && eH < 0) {
+      this.reachable = false;
+      this.done = true;
+      return;
+    }
+    if ((next <= POWER_MIN && power <= POWER_MIN + 1e-9) || this.hi - this.lo < POWER_TOL) {
+      this.done = true;
+      return;
+    }
+    this.pPrev = power;
+    this.ePrev = eH;
+    this.p = clamp(next, POWER_MIN, 1);
+  }
+}
+
+/** Run a fixed-angle putt power search to the end. */
+export function solvePuttPower(
+  world: HoleWorld, wind: WindField, golfer: GolferDef, disc: DiscDef, lie: LieInfo, setup: ShotSetup, hint: number | null = null,
+): { power: number; trials: number; reachable: boolean } {
+  const s = new PuttPowerSearch(world, wind, golfer, disc, lie, setup, hint);
+  while (!s.done) s.step();
+  return { power: s.power, trials: s.trials, reachable: s.reachable };
+}
+
 /** Ballistic first guess, with lift carrying about 40% of the weight. */
 function initialPower(top: number, pf: number, D: number, rise: number, launchDeg: number): number {
   const th = degToRad(launchDeg);

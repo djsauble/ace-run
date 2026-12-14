@@ -4,28 +4,43 @@
  * that would be heard from one that schedules nothing.
  */
 
-class FakeParam {
+export interface ParamEvent {
+  type: 'set' | 'linear' | 'exponential' | 'target' | 'curve';
   value: number;
+  time: number;
+  tau?: number;
+}
+
+/** Records its automation, so a test can read what a param was told to do and when. */
+export class FakeParam {
+  value: number;
+  readonly events: ParamEvent[] = [];
   constructor(v = 0) {
     this.value = v;
   }
-  setValueAtTime(v: number) {
+  setValueAtTime(v: number, time = 0) {
     this.value = v;
+    this.events.push({ type: 'set', value: v, time });
     return this;
   }
-  linearRampToValueAtTime() {
+  linearRampToValueAtTime(v = 0, time = 0) {
+    this.events.push({ type: 'linear', value: v, time });
     return this;
   }
-  exponentialRampToValueAtTime() {
+  exponentialRampToValueAtTime(v = 0, time = 0) {
+    this.events.push({ type: 'exponential', value: v, time });
     return this;
   }
-  setTargetAtTime() {
+  setTargetAtTime(v = 0, time = 0, tau = 0) {
+    this.events.push({ type: 'target', value: v, time, tau });
     return this;
   }
-  setValueCurveAtTime() {
+  setValueCurveAtTime(_c?: Float32Array, time = 0) {
+    this.events.push({ type: 'curve', value: NaN, time });
     return this;
   }
-  cancelScheduledValues() {
+  cancelScheduledValues(time = 0) {
+    for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].time >= time) this.events.splice(i, 1);
     return this;
   }
 }
@@ -80,11 +95,14 @@ export class FakeBuffer {
 class FakeSource extends FakeNode {
   onended: (() => void) | null = null;
   started = false;
+  /** The context time start() was given. */
+  startedAt = 0;
   constructor(ctx: FakeContext) {
     super(ctx);
   }
-  start() {
+  start(when = 0) {
     this.started = true;
+    this.startedAt = when;
     this.ctx.started.push(this);
   }
   stop() {}

@@ -60,7 +60,7 @@ export const caddieDebug: { log?: (msg: string) => void } = {};
 
 export function suggestShot(ctx: CaddieContext): CaddieSuggestion {
   const p = planShot(ctx);
-  return { setup: p.setup, power: p.power, prediction: p.prediction, note: p.note };
+  return { setup: p.setup, power: p.power, prediction: p.prediction, note: p.note, target: { ...p.target } };
 }
 
 export function planShot(ctx: CaddieContext): CaddiePlan {

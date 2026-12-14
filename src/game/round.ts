@@ -220,7 +220,7 @@ class Round implements RoundEngine {
     let reason: ThrowOutcome['reason'] = null;
     let newLie: LieInfo | null = null;
     let relief: ObstacleRelief | null = null;
-    // A lie in a shrub or against a trunk or rock gets free relief back along the line of play.
+    // A lie in a shrub or against a trunk or rock gets free relief to the nearest playable spot.
     const lieFrom = (at: Vec3): { lie: LieInfo; relief: ObstacleRelief | null } => {
       // A putt that will be given needs no relief, and relief must not carry it out of gimme range.
       const given = this.config.gimmeM > 0 && dist2D(at.x, at.z, world.basket.x, world.basket.z) <= this.config.gimmeM;

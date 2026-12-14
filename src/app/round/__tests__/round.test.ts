@@ -5,7 +5,7 @@ import { DIFFICULTIES, golferById } from '../../../data';
 import { STILL_AIR } from '../../../physics/wind';
 import { makeTestWorld } from '../../../testing/worlds';
 import { runThreeClick } from '../../../input';
-import { fallbackAdvice, headingAtPole, putterFor, sortedBag } from '../caddie';
+import { fallbackAdvice, headingAtPole, puttAdvice, putterFor, sortedBag } from '../caddie';
 import { lieAtDistance, pathPointFromBasket, TEE_FRONT_MARGIN_M, TEE_PAD_TOP_M, throwLieFor } from '../geometry';
 import { SwingReplay } from '../replay';
 import { announceLine, outcomeBeat } from '../voice';
@@ -61,6 +61,18 @@ describe('caddie fallback', () => {
     expect(a.power).toBeGreaterThan(0);
     expect(a.power).toBeLessThanOrEqual(1);
     expect(Number.isFinite(a.setup.heading)).toBe(true);
+  });
+
+  it('names the point it aimed at, and putts aim at the basket', () => {
+    const tee = world.tees.pro;
+    const lie = throwLieFor(makeLie(world, tee.x, tee.z, true, bo), tee);
+    const a = fallbackAdvice({ world, wind: STILL_AIR, golfer: bo, bag: sortedBag(bo), lie, difficulty: DIFFICULTIES.amateur });
+    // The test hole is 100 m: in reach, so the basket.
+    expect(a.target).toEqual(world.basket);
+    const near = lieAtDistance(world, 8, bo);
+    const p = puttAdvice(world, STILL_AIR, bo, putterFor(bo, sortedBag(bo)), near, DIFFICULTIES.amateur);
+    expect(p.target).toEqual(world.basket);
+    expect(dist2D(p.target!.x, p.target!.z, near.position.x, near.position.z)).toBeCloseTo(near.distanceToBasket, 6);
   });
 
   it('aims a putt at the pole from the release point', () => {

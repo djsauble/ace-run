@@ -5,7 +5,7 @@ export { scoreName, scoreCallout, forScore, type ForScoreReach } from './scoring
 export { defaultRoundConfig } from './config';
 export {
   obReliefPoint, findMandoMiss, obstacleAt, obstacleRelief, OB_RELIEF_INSET_M, RELIEF_CLEAR_M, RELIEF_MAX_M,
-  RELIEF_TOUCH_M, type ObstacleRelief, type ReliefObstacle,
+  RELIEF_TOUCH_M, type ObstacleRelief, type ReliefObstacle, type ReliefTier,
 } from './relief';
 export { holeOutReach, longestCarry } from './reach';
 export { emptyStats, C1X_MIN_M, PARKED_M, BIG_DRIVE_M } from './stats';

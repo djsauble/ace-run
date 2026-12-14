@@ -5,7 +5,7 @@
 import { dist2D } from '../../core/math';
 import type {
   Bot, BotPersona, CaddieContext, CaddieSuggestion, DifficultyDef, DiscDef, GolferDef, HoleWorld, LieInfo, PuttSolution, ShotSetup,
-  ShotType, SwingContext, WindField,
+  ShotType, SwingContext, Vec3, WindField,
 } from '../../core/types';
 import { discById } from '../../data';
 import { defaultSetup, predictFlight, solvePutt } from '../../physics';
@@ -17,6 +17,8 @@ export interface Advice {
   /** Swing power for the meter tick, 0..1. */
   power: number;
   note: string;
+  /** Where the caddie means the disc to rest. The tick for any other setup is solved to its range. Null: unknown. */
+  target: Vec3 | null;
   /** Set for putts. */
   putt: PuttSolution | null;
   /** False when the fallback stood in for the real caddie. */
@@ -100,7 +102,8 @@ export function adviseShot(ctx: CaddieContext): Advice {
     if (!ai?.suggestShot) throw new Error('caddie module not loaded');
     const s = ai.suggestShot(ctx);
     if (validSetup(s.setup, ctx.bag) && Number.isFinite(s.power)) {
-      return { setup: { ...s.setup }, power: clampPower(s.power), note: s.note ?? '', putt: null, fromCaddie: true };
+      const target = s.target && [s.target.x, s.target.y, s.target.z].every(Number.isFinite) ? { ...s.target } : null;
+      return { setup: { ...s.setup }, power: clampPower(s.power), note: s.note ?? '', target, putt: null, fromCaddie: true };
     }
     throw new Error('caddie returned an unusable setup');
   } catch (err) {
@@ -147,7 +150,7 @@ export function fallbackAdvice(ctx: CaddieContext): Advice {
   }
   if (!best) {
     const disc = bag[0];
-    return { setup: defaultSetup(golfer, disc, style, shot, heading), power: 1, note: '', putt: null, fromCaddie: false };
+    return { setup: defaultSetup(golfer, disc, style, shot, heading), power: 1, note: '', target: { ...target }, putt: null, fromCaddie: false };
   }
   let power = 1;
   if (best.total > want * 1.1) {
@@ -162,7 +165,7 @@ export function fallbackAdvice(ctx: CaddieContext): Advice {
     power = (lo + hi) / 2;
   }
   const note = target === world.basket ? `${best.disc.name} at the pin.` : `${best.disc.name} down the fairway.`;
-  return { setup: best.setup, power: clampPower(power), note, putt: null, fromCaddie: false };
+  return { setup: best.setup, power: clampPower(power), note, target: { ...target }, putt: null, fromCaddie: false };
 }
 
 /** Heading from the putt's release point straight at the pole, for 'line' and 'none' assists. */
@@ -185,5 +188,5 @@ export function puttAdvice(
   const setup = { ...sol.setup, discId: disc.id };
   if (difficulty.puttAssist !== 'aimAndLine') setup.heading = headingAtPole(world, golfer, lie);
   const note = difficulty.puttAssist === 'aimAndLine' ? `${disc.name}. Firm, into the heart of the chains.` : `${disc.name}. Aimed at the pole. Read the wind.`;
-  return { setup, power: clampPower(sol.power), note, putt: sol, fromCaddie: true };
+  return { setup, power: clampPower(sol.power), note, target: { ...world.basket }, putt: sol, fromCaddie: true };
 }

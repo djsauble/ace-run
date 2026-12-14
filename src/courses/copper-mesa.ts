@@ -236,8 +236,17 @@ export const copperMesa: CourseDef = {
     {
       number: 8, name: 'Cottonwood Seep', par: 4, seed: 308,
       path: [{ x: 0, z: 0, w: 12 }, { x: 5, z: -114, w: 16, y: -3 }, { x: -32, z: -166, w: 10, y: -4 }, { x: -88, z: -190, w: 9, y: -4 }],
-      amTeeAt: 0.18,
-      terrain: { roughness: 0.8, features: [{ kind: 'plateau', x: -88, z: -190, radius: 9, height: 2, edge: 7 }] },
+      // The am tee sits back on the knoll: from further down, a pinyon hides the seep.
+      amTeeAt: 0.14,
+      terrain: {
+        roughness: 0.8,
+        features: [
+          { kind: 'plateau', x: -88, z: -190, radius: 9, height: 2, edge: 7 },
+          // The tees stand on a knoll and a swale runs down to the seep, so the water shows from both.
+          { kind: 'mound', x: 0, z: 6, radius: 75, height: 10 },
+          { kind: 'ridge', x1: -24, z1: -52, x2: -36, z2: -98, width: 32, height: -5 },
+        ],
+      },
       vegetation: {
         density: 4,
         mix: MIX,

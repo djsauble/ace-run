@@ -1,12 +1,13 @@
 /**
  * The director's side of the preview worker. One request in flight at a time; while it runs, only
- * the newest setup waits, so a turning aim never queues stale work. If the worker cannot start or
- * keeps failing, `async` goes false and the director previews on the main thread instead.
+ * the newest setup waits, so a turning aim never queues stale work. A request may carry a power
+ * tick to solve first. If the worker cannot start or keeps failing, `async` goes false and the
+ * director previews (and solves) on the main thread instead.
  */
-import type { FlightPrediction, ThrowResult } from '../../core/types';
-import type { PreviewReply, PreviewRequest, ThrowJob } from './previewProtocol';
+import type { ThrowResult } from '../../core/types';
+import type { PredictJob, PredictionReply, PreviewReply, PreviewRequest, ThrowJob } from './previewProtocol';
 
-type Predict = Extract<PreviewRequest, { kind: 'predict' }>;
+type Predict = PredictJob;
 
 /** Errors in a row before the worker is given up on. */
 const MAX_ERRORS = 3;
@@ -19,11 +20,13 @@ export class PreviewClient {
   private errors = 0;
   private failed = false;
   /** Called with each finished preview, in request order. */
-  onResult: ((id: number, p: FlightPrediction, ms: number) => void) | null = null;
+  onResult: ((reply: PredictionReply) => void) | null = null;
   /** Called once if the worker is given up on, so a waiting preview can be run another way. */
   onFail: (() => void) | null = null;
   /** Called with each simulated throw. */
   onThrow: ((id: number, result: ThrowResult, ms: number) => void) | null = null;
+  /** Called with each request the worker failed, so whatever waits on that id can stop waiting. */
+  onError: ((id: number, message: string) => void) | null = null;
 
   constructor() {
     if (typeof Worker === 'undefined') {
@@ -82,6 +85,7 @@ export class PreviewClient {
     this.onResult = null;
     this.onFail = null;
     this.onThrow = null;
+    this.onError = null;
     this.failed = true;
     this.worker?.terminate();
     this.worker = null;
@@ -102,12 +106,13 @@ export class PreviewClient {
     }
     if (m.kind === 'prediction') {
       this.errors = 0;
-      this.onResult?.(m.id, m.prediction, m.ms);
+      this.onResult?.(m);
     } else if (m.kind === 'thrown') {
       this.errors = 0;
       this.onThrow?.(m.id, m.result, m.ms);
     } else {
       console.warn('Preview worker error:', m.message);
+      this.onError?.(m.id, m.message);
       if (++this.errors >= MAX_ERRORS) this.giveUp();
     }
   }

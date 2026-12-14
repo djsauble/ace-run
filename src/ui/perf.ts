@@ -9,6 +9,7 @@
  */
 import { loadJSON, saveJSON } from '../core/storage';
 import type { DeviceId, GameRenderer, InputManager } from '../core/types';
+import { padInfo } from '../input';
 import { h, setShown, setText } from './dom';
 
 export const PERF_KEY = 'perf';
@@ -61,6 +62,8 @@ export interface PerfSample {
   gpu: string | null;
   window: { w: number; h: number; dpr: number; screenW: number; screenH: number };
   input: { name: string; label: string; dating: string | null };
+  /** A pad's dating mode and polling interval (ms, NaN until known); null for the keyboard and mouse. */
+  pad: { dating: string; intervalMs: number } | null;
 }
 
 const QUALITY: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', ultra: 'Ultra' };
@@ -96,7 +99,11 @@ export function shortGpu(name: string): string {
 }
 
 /** How many lines the overlay has. Each keeps its place; an empty one is hidden. */
-export const PERF_LINES = 8;
+export const PERF_LINES = 9;
+
+function pollText(p: { intervalMs: number }): string {
+  return Number.isFinite(p.intervalMs) ? ms(p.intervalMs) : 'unknown';
+}
 
 /** The lines the overlay shows, in order. Short enough for a narrow panel. */
 export function perfLines(s: PerfSample): string[] {
@@ -111,6 +118,7 @@ export function perfLines(s: PerfSample): string[] {
     `GPU ${s.gpu ? shortGpu(s.gpu) : 'not known yet'}`,
     `Window ${s.window.w}×${s.window.h} at ${+s.window.dpr.toFixed(2)}× pixels`,
     `${s.input.name}${padMake(s.input.label)}${s.input.dating ? ` · ${s.input.dating}` : ''}`,
+    s.pad ? `Pad dated by ${s.pad.dating}, polls ${pollText(s.pad)}` : '',
   ];
 }
 
@@ -135,6 +143,7 @@ export function perfReport(s: PerfSample, userAgent: string, when: string): stri
     `GPU: ${s.gpu ?? 'unknown'}`,
     `Window: ${s.window.w}x${s.window.h} CSS px, device pixel ratio ${s.window.dpr}, screen ${s.window.screenW}x${s.window.screenH}`,
     `Input: ${s.input.name}${s.input.label ? ` (${s.input.label})` : ''}, presses dated by ${s.input.dating ?? 'unknown'}`,
+    `Pad timing: ${s.pad ? `dated by ${s.pad.dating}, polling interval ${pollText(s.pad)}` : 'no pad'}`,
     `Browser: ${userAgent}`,
   ];
   return lines.join('\n');
@@ -313,6 +322,13 @@ export function createPerfOverlay(root: HTMLElement, input: InputManager, qualit
     }
     const kbm = id === 'kbm';
     const name = kbm ? 'Keyboard and mouse' : `Controller ${Number(id.slice(3)) + 1}`;
+    let pad: PerfSample['pad'] = null;
+    try {
+      const p = kbm ? null : padInfo(input, id);
+      if (p) pad = { dating: p.dating, intervalMs: p.intervalMs };
+    } catch {
+      // An input stub says nothing about it.
+    }
     return {
       frames,
       render,
@@ -325,6 +341,7 @@ export function createPerfOverlay(root: HTMLElement, input: InputManager, qualit
       window: win,
       // A pad's label names its make; the keyboard's says nothing its name does not.
       input: { name, label: kbm ? '' : str(dev?.label) ?? '', dating: datingOf(dev) },
+      pad,
     };
   }
 

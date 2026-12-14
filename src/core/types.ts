@@ -647,6 +647,12 @@ export interface CaddieSuggestion {
   prediction: FlightPrediction;
   /** A short reason, in the game's voice. */
   note: string;
+  /**
+   * Where the caddie means the disc to come to rest: the basket, or a spot on the way. The power
+   * tick for any other disc or shape is solved against this point (DESIGN §8). Missing means the
+   * caddie could not say, and the tick stays at `power`.
+   */
+  target?: Vec3;
 }
 
 /* ─────────────────────── Difficulty and settings ────────────────────── */
@@ -1123,7 +1129,10 @@ export interface HudViewModel {
    * arrives.
    */
   meterTracks?: { power: MeterTrack | null; marker: MeterTrack | null } | null;
-  /** Caddie's power tick for the meter, 0..1, or null. */
+  /**
+   * The meter's power tick, 0..1: the caddie's power, or one solved for the setup in hand
+   * (DESIGN §8). Null outside aim and swing, and while a turn's first solve is still out.
+   */
   powerTarget: number | null;
   flight: { distanceM: number; heightM: number; speed: number } | null;
   standings: Standing[];

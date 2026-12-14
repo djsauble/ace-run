@@ -6,10 +6,17 @@
  * "Pad timing" shows, per pad, how its presses are dated and why: what its timestamp was seen to
  * do (see src/input/padClock.ts), how often we read it, how often it polls itself, and how long
  * before we saw it the last press is thought to have happened. Press a few buttons and read it off.
+ *
+ * "Tap test" measures how a player's presses land against the screen. A needle sweeps at the
+ * power fill's speed, on the compositor and the wall clock as the HUD's meter does, and the player
+ * taps the swing button as it crosses the line. Each tap's dated time minus the crossing is shown
+ * raw: nothing is subtracted from it, and the game judges a swing press at that same dated time.
  */
 import type { DebugScene, DeviceId, DeviceState, InputAction, SwingContext, SwingController } from '../../core/types';
 import { DIFFICULTIES } from '../../data/difficulty';
-import { ACTIONS, AXES, actionGlyphs, axisGlyph, createInput, createSwingController, padInfo, type PadInfo } from '../../input';
+import {
+  ACTIONS, AXES, actionGlyphs, axisGlyph, createInput, createSwingController, padInfo, powerCurve, type PadInfo, type TimedSwingInput,
+} from '../../input';
 import { TUNING } from '../../tuning';
 
 const INK = '#343231';
@@ -20,6 +27,13 @@ const DIM = '#8a8682';
 const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
 const IDS: DeviceId[] = ['kbm', 'pad0', 'pad1', 'pad2', 'pad3'];
 const RESULT_HOLD_S = 1.8;
+/** Taps before the tap test says anything, and the most it keeps per device. */
+const TAPS_FIRST = 8;
+const TAPS_KEPT = 40;
+/** A tap farther than this from a crossing was not aimed at it (ms). */
+const TAP_MISS_MS = 250;
+/** Where the line sits on the tap track, as a fraction of it. */
+const TAP_LINE = 0.75;
 
 const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   const input = createInput(window);
@@ -30,6 +44,8 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
     { ctl: createSwingController('analog'), restartIn: 0, last: '' },
   ];
   for (const m of meters) m.ctl.start(swingCtx);
+  // The needle crosses the track as the power fill does at this difficulty: 0 to 115% at the climb's speed.
+  const tapPeriodMs = 1.15 * powerCurve(swingCtx).climb * 1000;
 
   canvas.style.background = INK;
   const g = canvas.getContext('2d')!;
@@ -39,7 +55,7 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   const style = document.createElement('style');
   style.textContent = `
     .it-h{font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:${DIM};border-bottom:2px solid ${SOFT};padding-bottom:4px;margin:0 0 8px}
-    .it-dev{display:grid;grid-template-columns:54px 1fr;gap:2px 8px;font-size:16px;padding:5px 8px;border-left:4px solid transparent}
+    .it-dev{display:grid;grid-template-columns:54px 1fr;gap:0 8px;font-size:16px;padding:3px 8px;border-left:4px solid transparent}
     .it-dev.on{border-left-color:${PAPER}}
     .it-dev.active{border-left-color:${LIME}}
     .it-dev .s{grid-column:2;color:${DIM};font-size:14px}
@@ -51,7 +67,7 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
     .it-a.held .k{color:${INK}}
     .it-a.held .n::before{content:'● '}
     .it-a.flash{border-color:${PAPER}}
-    .it-ax{display:grid;grid-template-columns:64px 1fr 52px;gap:8px;align-items:center;font-size:16px;margin:4px 0}
+    .it-ax{display:grid;grid-template-columns:64px 1fr 52px;gap:8px;align-items:center;font-size:16px;margin:2px 0}
     .it-bar{position:relative;height:12px;border:2px solid ${SOFT}}
     .it-bar i{position:absolute;top:0;bottom:0;background:${LIME}}
     .it-bar b{position:absolute;left:50%;top:-4px;bottom:-4px;width:2px;background:${SOFT}}
@@ -60,11 +76,17 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   panel.append(style);
 
   const header = el('div', 'grid-column:1 / -1;display:flex;align-items:baseline;gap:20px;border-bottom:2px solid ' + SOFT + ';padding-bottom:10px');
-  const title = el('h1', 'font-size:30px;font-weight:400;margin:0');
+  const title = el('h1', 'font-size:30px;font-weight:400;margin:0;white-space:nowrap');
   title.textContent = 'Input tester';
   const hint = el('p', `font-size:16px;color:${DIM};margin:0`);
   hint.textContent = `Space, click, or A for the 3-click meter. Left-drag down and flick up, or pull the right stick back and push, for analog. ${difficulty.label}, ${swingCtx.shot}.`;
-  header.append(title, hint);
+  // Pointer events on this alone, and the press kept from the window, so a click to copy is not a tap.
+  const copyBtn = el('button', `margin-left:auto;flex:none;white-space:nowrap;pointer-events:auto;font:inherit;font-size:16px;color:${INK};background:${PAPER};border:0;padding:4px 14px;cursor:pointer`);
+  copyBtn.type = 'button';
+  copyBtn.tabIndex = -1;
+  copyBtn.textContent = 'Copy readout';
+  copyBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  header.append(title, hint, copyBtn);
   panel.append(header);
 
   // Left column: devices, then the axes of the active device.
@@ -100,8 +122,18 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
     left.append(row);
     return { fill, num, name, ax };
   });
-  const pointerLine = el('p', `font-size:14px;color:${DIM};margin-top:10px`);
+  const pointerLine = el('p', `font-size:14px;color:${DIM};margin:6px 0 0`);
   left.append(pointerLine);
+
+  // Tap test: a track the needle sweeps, the line, and what the taps say.
+  const tapHead = heading('Tap test');
+  tapHead.style.marginTop = '10px';
+  const tapTrack = el('div', `position:relative;height:30px;border:2px solid ${PAPER};margin-top:4px`);
+  const tapLine = el('div', `position:absolute;top:-6px;bottom:-6px;width:4px;margin-left:-2px;background:${LIME};left:${TAP_LINE * 100}%`);
+  const tapNeedle = el('div', `position:absolute;top:0;bottom:0;left:0;width:3px;margin-left:-1px;background:${PAPER};will-change:transform`);
+  tapTrack.append(tapLine, tapNeedle);
+  const tapText = el('div', 'font-size:14px;line-height:1.3;margin-top:6px;white-space:pre-wrap;font-variant-numeric:tabular-nums lining-nums');
+  left.append(tapHead, tapTrack, tapText);
   panel.append(left);
 
   // Middle: every action.
@@ -147,6 +179,90 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
   panel.append(right);
   root.replaceChildren(panel);
 
+  /* ── Tap test. ── */
+  interface Taps { raw: number[]; missed: number }
+  const taps = new Map<DeviceId, Taps>();
+  let tapDev: DeviceId | null = null;
+  // The needle runs on the wall clock from here: the crossings are tapT0 + (k + TAP_LINE) × period.
+  const tapT0 = performance.now();
+  let tapAnim: Animation | null = null;
+  let tapWidth = 0;
+  const playTapNeedle = () => {
+    const w = tapTrack.clientWidth;
+    if (w === tapWidth && tapAnim) return;
+    tapWidth = w;
+    tapAnim?.cancel();
+    tapAnim = tapNeedle.animate([{ transform: 'translateX(0px)' }, { transform: `translateX(${w}px)` }], {
+      duration: tapPeriodMs, iterations: Infinity, easing: 'linear',
+    });
+    tapAnim.startTime = tapT0;
+  };
+
+  function tap(id: DeviceId, dev: DeviceState): void {
+    const inp = dev.swingInput() as TimedSwingInput;
+    const at = inp.pressAtMs && inp.pressAtMs > 0 ? inp.pressAtMs : inp.atMs ?? performance.now();
+    const k = Math.round((at - tapT0) / tapPeriodMs - TAP_LINE);
+    const off = at - (tapT0 + (k + TAP_LINE) * tapPeriodMs);
+    let t = taps.get(id);
+    if (!t) {
+      t = { raw: [], missed: 0 };
+      taps.set(id, t);
+    }
+    tapDev = id;
+    if (Math.abs(off) > TAP_MISS_MS) {
+      t.missed++;
+      return;
+    }
+    t.raw.push(off);
+    if (t.raw.length > TAPS_KEPT) t.raw.shift();
+  }
+
+  const devName = (id: DeviceId) => (id === 'kbm' ? 'Keyboard and mouse' : `Controller ${Number(id.slice(3)) + 1}`);
+  const signed = (v: number) => `${v >= 0 ? '+' : '\u2212'}${Math.abs(v).toFixed(1)} ms`;
+
+  /** The tap test's lines, for the screen and the copy. */
+  function tapLines(): string[] {
+    const t = tapDev ? taps.get(tapDev) : undefined;
+    if (!tapDev || !t) return ['Tap A, Space, or click as the', 'needle crosses the line.'];
+    const n = t.raw.length;
+    const lines = [`${devName(tapDev)}, ${n} tap${n === 1 ? '' : 's'}${t.missed ? `, ${t.missed} missed` : ''}.`];
+    if (n < TAPS_FIRST) {
+      lines.push(`Tap ${TAPS_FIRST - n} more as it crosses.`);
+      return lines;
+    }
+    const raw = meanSpread(t.raw);
+    lines.push(`Taps land ${signed(raw.mean)}, spread ${raw.spread.toFixed(1)} ms.`);
+    return lines;
+  }
+
+  function copyText(): string {
+    const out = ['Ace Run input tester', `Tap test: ${tapLines().join(' ')}`];
+    const t = tapDev ? taps.get(tapDev) : undefined;
+    if (tapDev && t && t.raw.length) {
+      const raw = meanSpread(t.raw);
+      out.push(
+        `Tap minus crossing for ${devName(tapDev)}: mean ${raw.mean.toFixed(1)} ms, spread ${raw.spread.toFixed(1)} ms`,
+        `Taps (ms from the line): ${t.raw.map((v) => v.toFixed(1)).join(' ')}`,
+      );
+    }
+    for (const pid of IDS) {
+      const info = pid === 'kbm' ? null : padInfo(input, pid);
+      if (info) out.push(...timingLines(info).map((l) => l.trim()));
+    }
+    out.push(`Browser: ${navigator.userAgent}`);
+    return out.join('\n');
+  }
+
+  copyBtn.addEventListener('click', () => {
+    const text = copyText();
+    navigator.clipboard.writeText(text).then(
+      () => (copyBtn.textContent = 'Copied.'),
+      () => (copyBtn.textContent = 'Copy failed.'),
+    );
+    setTimeout(() => (copyBtn.textContent = 'Copy readout'), 1500);
+  });
+  (window as unknown as { __tapTest?: object }).__tapTest = { periodMs: tapPeriodMs, t0: tapT0, line: TAP_LINE, taps, lines: tapLines, copy: copyText };
+
   /* ── Frame loop. ── */
   let lastT = performance.now();
   let frames = 0;
@@ -163,6 +279,12 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
     const activeId = input.lastActive();
     const active = input.device(activeId);
     const any = input.any();
+
+    playTapNeedle();
+    for (const id of IDS) {
+      const d = input.device(id);
+      if (d.connected && d.pressed('swing')) tap(id, d);
+    }
 
     for (let i = 0; i < IDS.length; i++) {
       const d = input.device(IDS[i]);
@@ -209,6 +331,8 @@ const inputTester: DebugScene = ({ canvas, root, params, ready }) => {
       const text = lines.length ? lines.join('\n') : 'No pad yet. Press a button on one.';
       if (timingBox.textContent !== text) timingBox.textContent = text;
     }
+    const tapNow = tapLines().join('\n');
+    if (tapText.textContent !== tapNow) tapText.textContent = tapNow;
 
     const p = input.device('kbm').pointer!;
     pointerLine.textContent = `Pointer ${p.x.toFixed(0)}, ${p.y.toFixed(0)}  ${p.left ? 'L ' : ''}${p.right ? 'R ' : ''}wheel ${p.wheel}`;
@@ -371,6 +495,18 @@ const DATING: Record<PadInfo['dating'], string> = {
   sample: 'between our reads (no usable stamp)',
 };
 
+/** Mean and spread (sample standard deviation) of a list of ms. */
+function meanSpread(v: readonly number[]): { mean: number; spread: number } {
+  const n = v.length;
+  if (n === 0) return { mean: NaN, spread: NaN };
+  let sum = 0;
+  for (const x of v) sum += x;
+  const mean = sum / n;
+  let sq = 0;
+  for (const x of v) sq += (x - mean) * (x - mean);
+  return { mean, spread: n > 1 ? Math.sqrt(sq / (n - 1)) : 0 };
+}
+
 function ms(v: number): string {
   return Number.isFinite(v) ? `${v.toFixed(1)} ms` : '\u2013';
 }
@@ -380,7 +516,7 @@ function timingLines(i: PadInfo): string[] {
   const p = i.lastPress;
   return [
     `${i.id} \u00b7 ${i.label} \u00b7 ${i.standard ? 'standard' : `mapping "${i.mapping}"`}, ${i.buttons} buttons, ${i.axes} axes`,
-    `   Dated ${DATING[i.dating]} \u00b7 read every ${ms(i.readGapMs)} \u00b7 pad polls ${ms(i.pollMs)} \u00b7 lag ${ms(i.lagMs)}`,
+    `   Dated ${DATING[i.dating]} \u00b7 read every ${ms(i.readGapMs)} \u00b7 pad polls ${ms(i.intervalMs)} \u00b7 lag ${ms(i.lagMs)}`,
     `   Last press ${p ? `${ms(p.ageMs)} before seen, \u00b1${ms(p.spreadMs)}, button ${p.button}` : 'none yet'}`,
   ];
 }

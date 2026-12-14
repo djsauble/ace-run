@@ -856,6 +856,7 @@ export function createInput(target: Window): InputManager {
         dating: pad.clock.mode(),
         readGapMs: pad.clock.readGapMs(),
         pollMs: pad.clock.pollMs(),
+        intervalMs: pad.clock.intervalMs(),
         lagMs: pad.clock.lagMs(),
         lastPress: pad.lastPress ? { ...pad.lastPress } : null,
         heldOff: pad.heldOff,
@@ -885,6 +886,8 @@ export interface PadInfo {
   readGapMs: number;
   /** The pad's own polling interval, from timestamp steps with nothing new (ms). NaN if it has none. */
   pollMs: number;
+  /** The browser's polling interval as the stamps show it, in either mode (ms). NaN until known. For reports only. */
+  intervalMs: number;
   /** Median of our read time minus the pad's timestamp when it moved (ms). */
   lagMs: number;
   lastPress: PadPressInfo | null;

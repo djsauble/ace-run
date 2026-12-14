@@ -2,13 +2,13 @@
  * Putting (DESIGN §8): the solved perfect putt is holed, and makeChance behaves.
  */
 import { describe, expect, it } from 'vitest';
-import type { DifficultyDef, GolferDef, HoleWorld, LieInfo, Vec3, WindField } from '../../core/types';
+import type { DifficultyDef, GolferDef, HoleWorld, LieInfo, ShotSetup, Vec3, WindField } from '../../core/types';
 import { DIFFICULTIES } from '../../data/difficulty';
 import { discById } from '../../data/discs';
 import { golferById } from '../../data/golfers';
 import { makeTestWorld } from '../../testing/worlds';
 import { PERFECT, predictFlight } from '../predict';
-import { solvePutt, solvePuttDetailed } from '../putt';
+import { PuttPowerSearch, solvePutt, solvePuttDetailed, solvePuttPower } from '../putt';
 import { simulateThrow } from '../sim';
 import { computeRelease, perfectSwing } from '../throwModel';
 import { createWindField, STILL_AIR } from '../wind';
@@ -190,5 +190,64 @@ describe('speed', () => {
     for (const c of cases) solvePutt(c.w, c.wind, bo, anchor, c.lie, DIFFICULTIES.amateur);
     const ms = (performance.now() - t0) / cases.length;
     expect(ms).toBeLessThan(40);
+  });
+});
+
+describe('the fixed-angle putt power', () => {
+  /** A perfect putt of `setup` at `power`, flown ideal: is it holed? */
+  const holed = (world: HoleWorld, wind: WindField, lie: LieInfo, setup: ShotSetup, power: number) => {
+    const release = computeRelease({ golfer: bo, disc: anchor, setup, swing: perfectSwing(power), lie, difficulty: PERFECT, seed: 1 });
+    return simulateThrow(world, wind, anchor, release, { seed: 1, ideal: true }).rest.inBasket;
+  };
+
+  it('agrees with solvePutt for the solver\'s own angles', () => {
+    for (const d of [4, 8, 14]) {
+      const w = green(d, 0);
+      const lie = lieAt(w);
+      const sol = solvePutt(w, STILL_AIR, bo, anchor, lie, DIFFICULTIES.amateur);
+      const r = solvePuttPower(w, STILL_AIR, bo, anchor, lie, sol.setup);
+      expect(Math.abs(r.power - sol.power), `${d} m`).toBeLessThan(0.02);
+      expect(r.trials).toBeLessThanOrEqual(12);
+      expect(r.reachable).toBe(true);
+    }
+  });
+
+  it('holes the putt with the player\'s own launch, hyzer, or nose', () => {
+    const wind = uniform(Math.PI / 2, 3);
+    for (const d of [5, 9]) {
+      const w = green(d, 0);
+      const lie = lieAt(w);
+      const sol = solvePutt(w, wind, bo, anchor, lie, DIFFICULTIES.amateur);
+      for (const change of [{ launchDeg: sol.setup.launchDeg + 3 }, { launchDeg: sol.setup.launchDeg - 2 }, { hyzerDeg: 4 }, { noseDeg: -1 }]) {
+        const setup = { ...sol.setup, ...change };
+        const r = solvePuttPower(w, wind, bo, anchor, lie, setup, sol.power);
+        expect(r.trials, JSON.stringify(change)).toBeLessThanOrEqual(12);
+        expect(holed(w, wind, lie, setup, r.power), `${d} m ${JSON.stringify(change)}`).toBe(true);
+      }
+    }
+  });
+
+  it('says full power when the angles cannot reach', () => {
+    const w = green(18, 0);
+    const lie = lieAt(w);
+    const sol = solvePutt(w, STILL_AIR, bo, anchor, lie, DIFFICULTIES.amateur);
+    const r = solvePuttPower(w, STILL_AIR, bo, anchor, lie, { ...sol.setup, launchDeg: -12 });
+    expect(r.power).toBe(1);
+    expect(r.reachable).toBe(false);
+  });
+
+  it('is deterministic and runs a trial a step', () => {
+    const w = green(7, 1);
+    const lie = lieAt(w);
+    const setup = { ...solvePutt(w, STILL_AIR, bo, anchor, lie, DIFFICULTIES.amateur).setup, launchDeg: 12 };
+    const a = solvePuttPower(w, STILL_AIR, bo, anchor, lie, setup, 0.4);
+    const s = new PuttPowerSearch(w, STILL_AIR, bo, anchor, lie, setup, 0.4);
+    while (!s.done) {
+      const n = s.trials;
+      s.step();
+      expect(s.trials).toBe(n + 1);
+    }
+    expect(s.power).toBe(a.power);
+    expect(s.trials).toBe(a.trials);
   });
 });

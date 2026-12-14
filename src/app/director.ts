@@ -19,6 +19,7 @@ import { DIFFICULTIES, PERSONAS, discById, golferById } from '../data';
 import { createRound } from '../game';
 import { createMeterSwingController, holdOffPresses, type MeterKey, type MeterSwingController, type MeterTimeline, type TimedSwingInput } from '../input';
 import { createWindField, defaultSetup, predictFlight } from '../physics';
+import type { PowerSearch } from '../physics/solvePower';
 import { ReactionChooser, reactionMood } from '../render/character/reactions';
 import { asAceRenderer, isAceRenderer, type AceRenderer } from '../render/renderer';
 import { meshHeightAt } from '../render/terrain/splat';
@@ -36,8 +37,8 @@ import {
 import { clearHoldHeading, outcomeHoldHeading } from './round/holdView';
 import { createHudModel, standingOf, writeLie, writeShot, type HudModel } from './round/hud';
 import { PreviewClient } from './round/preview';
-import type { ThrowJob } from './round/previewProtocol';
-import { simulateThrowJob } from './round/throwJob';
+import type { PredictionReply, SolveSpec, ThrowJob, WindSpec } from './round/previewProtocol';
+import { simulateThrowJob, tickSearch } from './round/throwJob';
 import { REACTION_PACE, chainsHold, reactionHold } from './round/reactionShot';
 import { SwingReplay } from './round/replay';
 import { RoundScene } from './round/scene';
@@ -70,7 +71,13 @@ const AIM = {
   lookPitchMax: 0.55,
   /** Minimum real time between preview runs while the setup keeps changing (ms). */
   previewGapMs: 40,
+  /** A setup is the caddie's own while its heading is this close to the caddie's. */
+  ownHeadingRad: degToRad(0.25),
+  /** A solved tick stands until the aim turns this far from where it was solved. */
+  resolveTurnRad: degToRad(10),
 };
+/** Solves kept for previewStats().solveLog. */
+const SOLVE_LOG = 400;
 
 /** A new turn whose lie is farther than this from the camera cuts instead of blending (m). */
 const CUT_BEYOND_M = 30;
@@ -113,16 +120,63 @@ interface Seat {
   deviceLabel: string;
 }
 
+/** Preview and tick-solve counters, for debug scenes and tests. */
+export interface PreviewStats {
+  lastMs: number;
+  maxMs: number;
+  runs: number;
+  turnMaxMs: number;
+  turnLastMs: number;
+  /** Preview and solve simulations flown on the main thread. */
+  mainThread: number;
+  /** Most simulations flown on the main thread in one frame. */
+  frameSimsMax: number;
+  /** Main-thread cost of posting a preview request (ms). */
+  postLastMs: number;
+  postMaxMs: number;
+  posts: number;
+  solveRequests: number;
+  solves: number;
+  /** The latest solves: time (ms, worker or main thread), simulations, and what was solved. */
+  solveLog: { ms: number; sims: number; mode: 'range' | 'putt'; discId: string; shot: ShotType; power: number; worker: boolean; hinted: boolean }[];
+}
+
 /** Extra hooks for debug scenes and tests. Not part of the Director contract. */
 export interface DirectorDebug {
   engine(): RoundEngine | null;
-  previewStats(): { lastMs: number; maxMs: number; runs: number; turnMaxMs: number; turnLastMs: number; mainThread: number };
-  /** The aim as the director holds it: caddie power, preview, and the throw lie. */
-  aim(): { powerTarget: number; prediction: { landing: Vec3; rest: Vec3; carry: number; total: number } | null; lie: Vec3 | null; note: string };
+  previewStats(): PreviewStats;
+  /**
+   * The aim as the director holds it. `powerTarget` is the power a swing would use now; `tick` is
+   * the meter's tick (null while the first solve of a turn is out); `tickSolved` says it was solved
+   * for the setup in hand rather than taken from the caddie.
+   */
+  aim(): {
+    powerTarget: number;
+    tick: number | null;
+    tickSolved: boolean;
+    solvePending: boolean;
+    advicePower: number | null;
+    adviceTarget: Vec3 | null;
+    adviceSetup: ShotSetup | null;
+    /** The power the shown preview was flown at. */
+    predictionPower: number | null;
+    makeChance: number | null;
+    prediction: { landing: Vec3; rest: Vec3; carry: number; total: number } | null;
+    lie: Vec3 | null;
+    note: string;
+  };
+  /** Forget this lie's solved powers, so the next solve starts without a hint. */
+  forgetHints(): void;
   /** The last thrown disc's rest point, or null. */
   lastRest(): Vec3 | null;
   /** The last throw's swing, setup, and release speed. */
   lastThrow(): { swing: SwingResult; setup: ShotSetup; releaseSpeed: number } | null;
+  /**
+   * When the current or last human swing's presses were judged (performance.now() ms), read off the
+   * meter's tracks and the controller's state: the start, the lock (where the forward track begins),
+   * and a three-click release (null for a shank, an analog swing, or before it). Null with no human swing.
+   */
+  judgedPresses(): { device: DeviceId; startAtMs: number; lockAtMs: number | null; releaseAtMs: number | null } | null;
 }
 
 export function createDirector(deps: DirectorDeps): Director & { debug: DirectorDebug } {
@@ -158,7 +212,26 @@ class RoundDirector implements Director {
   private lie: LieInfo | null = null;
   private setup: ShotSetup | null = null;
   private advice: Advice | null = null;
-  private powerTarget = 1;
+  /** The meter's tick: the caddie's power, or one solved for the setup in hand. Null until the turn's first lands. */
+  private tickPower: number | null = null;
+  /** The tick was solved for `tickSetup` at `tickHeading`, rather than taken from the caddie. */
+  private tickSolved = false;
+  private tickSetup: ShotSetup | null = null;
+  private tickHeading = 0;
+  /** The solve out for the setup in hand: its request (-1 on the main thread), setup, and heading. */
+  private pendingId = -1;
+  private pendingSetup: ShotSetup | null = null;
+  private pendingHeading = 0;
+  private pendingHinted = false;
+  /** Without the worker: the solve under way here, one simulation a frame. */
+  private syncSearch: PowerSearch | null = null;
+  private syncSolveMs = 0;
+  /** Last solved power per disc, style, and shot on this lie: the next solve's hint. */
+  private readonly solveHints = new Map<string, number>();
+  /** The power the shown prediction was flown at. */
+  private predictionPower: number | null = null;
+  private frameSims = 0;
+  private solveLog: PreviewStats['solveLog'] = [];
   private caddieNote = '';
   private bot: BotTurn | null = null;
   private view: 'aim' | 'target' | 'map' = 'aim';
@@ -168,7 +241,10 @@ class RoundDirector implements Director {
   private previewDirty = true;
   private poseDirty = true;
   private lastPreviewAt = -Infinity;
-  private preview = { lastMs: 0, maxMs: 0, runs: 0, turnMaxMs: 0, turnLastMs: 0, mainThread: 0 };
+  private preview = {
+    lastMs: 0, maxMs: 0, runs: 0, turnMaxMs: 0, turnLastMs: 0, mainThread: 0, frameSimsMax: 0, postLastMs: 0, postMaxMs: 0, posts: 0,
+    solveRequests: 0, solves: 0,
+  };
   private previews: PreviewClient | null = null;
   /** Preview ids below this were asked for an earlier turn. */
   private previewFloor = 0;
@@ -196,6 +272,9 @@ class RoundDirector implements Director {
   private readonly stamped: MeterTimeline = { power: null, marker: null };
   private readonly meterTracks: { power: MeterTrack | null; marker: MeterTrack | null } = { power: null, marker: null };
   private restampMeter = false;
+  /** For debug.judgedPresses: when the human swing on the meter's tracks began, and its lock (performance.now() ms), or NaN. */
+  private swingOriginMs = NaN;
+  private swingLockMs = NaN;
   private lockTicked = false;
   private swingResult: SwingResult | null = null;
   private thrownSetup: ShotSetup | null = null;
@@ -252,20 +331,43 @@ class RoundDirector implements Director {
 
   readonly debug: DirectorDebug = {
     engine: () => this.engine,
-    previewStats: () => ({ ...this.preview }),
+    previewStats: () => ({ ...this.preview, solveLog: this.solveLog.slice() }),
     aim: () => ({
-      powerTarget: this.powerTarget,
+      powerTarget: this.swingPower(),
+      tick: this.tickPower,
+      tickSolved: this.tickSolved,
+      solvePending: this.pendingSetup !== null,
+      advicePower: this.advice?.power ?? null,
+      adviceTarget: this.advice?.target ? { ...this.advice.target } : null,
+      adviceSetup: this.advice ? { ...this.advice.setup } : null,
+      predictionPower: this.predictionPower,
+      makeChance: this.setup ? this.makeChanceFor(this.setup) : null,
       prediction: this.prediction
         ? { landing: { ...this.prediction.landing }, rest: { ...this.prediction.rest }, carry: this.prediction.carry, total: this.prediction.total }
         : null,
       lie: this.lie ? { ...this.lie.position } : null,
       note: this.caddieNote,
     }),
+    forgetHints: () => this.solveHints.clear(),
     lastRest: () => (this.result ? { ...this.result.rest.position } : null),
     lastThrow: () =>
       this.result && this.swingResult && this.thrownSetup
         ? { swing: { ...this.swingResult }, setup: { ...this.thrownSetup }, releaseSpeed: this.result.stats.releaseSpeed }
         : null,
+    judgedPresses: () => {
+      const seat = this.seat;
+      const o = this.swingOriginMs;
+      if (!seat || seat.persona || !Number.isFinite(o)) return null;
+      const st = seat.swing.state;
+      // A finished three-click swing's elapsed is its release press (swing.ts, press()).
+      const released = st.phase === 'done' && st.result?.mechanic === 'threeClick' && st.result.quality !== 'shank';
+      return {
+        device: seat.cfg.device,
+        startAtMs: o,
+        lockAtMs: Number.isFinite(this.swingLockMs) ? this.swingLockMs : null,
+        releaseAtMs: released ? o + st.elapsed * 1000 : null,
+      };
+    },
   };
 
   constructor(deps: DirectorDeps) {
@@ -402,11 +504,14 @@ class RoundDirector implements Director {
       const engine = createRound(config);
       this.engine = engine;
       const previews = new PreviewClient();
-      previews.onResult = (id, p, ms) => this.onPreview(id, p, ms);
+      previews.onResult = (r) => this.onPreview(r);
       previews.onFail = () => {
+        // A solve that was out is asked again here, a simulation a frame.
+        this.cancelPending();
         this.previewDirty = true;
       };
       previews.onThrow = (id, r) => this.onThrown(id, r);
+      previews.onError = (id) => this.onPreviewError(id);
       this.previews = previews;
       this.seats = config.players.map((cfg, index) => {
         const golfer = golferById(cfg.golferId);
@@ -480,6 +585,7 @@ class RoundDirector implements Director {
   }
 
   update(dt: number): void {
+    this.frameSims = 0;
     const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
     if (dt > 0 && Number.isFinite(dt)) this.fps += (1 / Math.max(1e-3, dt) - this.fps) * Math.min(1, dt * 2);
     if (!this.isActive || !this.scene || this.stage === 'loading' || this.stage === 'idle') return;
@@ -645,7 +751,13 @@ class RoundDirector implements Director {
     this.seat = seat;
     this.lie = throwLieFor(t.lie, world.tees[seat.cfg.tee] ?? null);
     this.prediction = null;
+    this.predictionPower = null;
     this.previewFloor = this.previews?.peekId ?? 0;
+    this.cancelPending();
+    this.solveHints.clear();
+    this.tickPower = null;
+    this.tickSolved = false;
+    this.tickSetup = null;
     scene.fx.setPrediction(null, seat.cfg.color, seat.difficulty.preview);
     scene.fx.setPuttLine(null, null, seat.cfg.color);
     this.previewDirty = true;
@@ -667,13 +779,12 @@ class RoundDirector implements Director {
       const seed = hashSeed(this.config!.seed, 'bot', world.number, seat.index, t.throwNumber, this.retries);
       this.bot = playBot(seat.persona, seed, ctx, seat.cfg.swing, () => this.adviceFor(seat, ctx), (s, p) => this.swingContext(seat, s.shot, p));
       this.setup = { ...this.bot.setup };
-      this.powerTarget = clamp(this.bot.powerTarget, 0.05, 1);
+      this.tickPower = clamp(this.bot.powerTarget, 0.05, 1);
       this.advice = null;
       this.caddieNote = this.bot.note;
     } else {
       const a = this.adviceFor(seat, ctx);
       this.advice = a;
-      this.powerTarget = a.power;
       this.caddieNote = a.note;
       let setup = { ...a.setup };
       if (!seat.difficulty.caddieAuto && seat.last && !a.putt) {
@@ -684,6 +795,8 @@ class RoundDirector implements Director {
         this.caddieNote = '';
       }
       this.setup = setup;
+      // The caddie's own shot keeps the caddie's power; any other is solved behind the intro or the first aim frames.
+      if (this.caddieOwn(setup)) this.tickPower = a.power;
     }
     this.placeGolfer(true);
   }
@@ -903,9 +1016,8 @@ class RoundDirector implements Director {
     if (dev.repeat('noseDown')) this.nudge('noseDeg', -0.5, -15, 15);
     if (dev.pressed('resetAim') && this.advice) {
       this.setup = { ...this.advice.setup };
-      this.powerTarget = this.advice.power;
       this.caddieNote = this.advice.note;
-      this.previewDirty = true;
+      this.useCaddieTick();
       this.poseDirty = true;
     }
     if (dev.pressed('mapView')) this.view = this.view === 'map' ? 'aim' : 'map';
@@ -935,13 +1047,13 @@ class RoundDirector implements Director {
     const shut = this.swingGuard.blocks(dt, swingBusy(inp, analog));
     if (analog) {
       // Re-arm only when the meter's context changes, so a slow pull is not reset mid-way.
-      if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.powerTarget !== this.armedPower) this.armAnalog(seat);
+      if (ctl.state.phase !== 'ready' || shot !== this.armedShot || this.swingPower() !== this.armedPower) this.armAnalog(seat);
       if (!shut) {
         const st = ctl.update(step, inp);
         if (st.phase === 'backswing') this.enterSwing(st);
       }
     } else if (!shut && dev.pressed('swing')) {
-      ctl.start(this.swingContext(seat, shot, this.powerTarget));
+      ctl.start(this.swingContext(seat, shot, this.swingPower()));
       this.enterSwing(ctl.update(step, inp));
     }
 
@@ -956,7 +1068,7 @@ class RoundDirector implements Director {
 
   private armAnalog(seat: Seat): void {
     this.armedShot = this.setup!.shot;
-    this.armedPower = this.powerTarget;
+    this.armedPower = this.swingPower();
     seat.swing.start(this.swingContext(seat, this.armedShot, this.armedPower));
   }
 
@@ -972,7 +1084,6 @@ class RoundDirector implements Director {
       const a = puttAdvice(this.engine!.world(), this.windFor(seat.difficulty), seat.golfer, disc, this.lie!, seat.difficulty);
       this.advice = a;
       this.setup = { ...a.setup };
-      this.powerTarget = a.power;
     }
     this.previewDirty = true;
     this.poseDirty = true;
@@ -983,17 +1094,9 @@ class RoundDirector implements Director {
     const seat = this.seat!;
     const s = this.setup!;
     const disc = discById(s.discId);
-    const wasPutt = s.shot === 'putt';
     this.setup = defaultSetup(seat.golfer, disc, style, shot, s.heading);
     const a = this.advice;
-    if (shot === 'putt' && a?.putt) {
-      this.setup.launchDeg = a.setup.launchDeg;
-      this.powerTarget = a.power;
-    } else if (a && a.setup.shot === shot) {
-      this.powerTarget = a.power;
-    } else if (wasPutt !== (shot === 'putt')) {
-      this.powerTarget = shot === 'putt' ? 0.6 : 1;
-    }
+    if (shot === 'putt' && a?.putt) this.setup.launchDeg = a.setup.launchDeg;
     this.previewDirty = true;
     this.poseDirty = true;
   }
@@ -1004,29 +1107,164 @@ class RoundDirector implements Director {
     this.previewDirty = true;
   }
 
+  /* ───────────────────────────── Tick ───────────────────────────── */
+
+  /** The power a swing started now would use: the tick on screen, else the caddie's. */
+  private swingPower(): number {
+    return this.tickPower ?? this.advice?.power ?? 1;
+  }
+
+  /** The caddie's own shot: its disc, style, shot, and angles, and its heading to a quarter degree. */
+  private caddieOwn(s: ShotSetup): boolean {
+    const a = this.advice;
+    return !!a && sameShape(a.setup, s) && Math.abs(angleDiff(s.heading, a.setup.heading)) <= AIM.ownHeadingRad;
+  }
+
+  /** Make chance shows only while the putt in hand is the solved one: same disc and angles. */
+  private makeChanceFor(s: ShotSetup): number | null {
+    const a = this.advice;
+    return s.shot === 'putt' && a?.putt && sameShape(a.setup, s) ? a.putt.makeChance : null;
+  }
+
+  private useCaddieTick(): void {
+    this.tickPower = this.advice ? this.advice.power : this.tickPower;
+    this.tickSolved = false;
+    this.tickSetup = null;
+    this.cancelPending();
+    this.previewDirty = true;
+  }
+
+  /** Forget the solve that is out: its answer, if it comes, is dropped. */
+  private cancelPending(): void {
+    this.pendingId = -1;
+    this.pendingSetup = null;
+    this.syncSearch = null;
+  }
+
   /**
-   * Previews run in a worker: the newest setup goes out as soon as it changes. Without the worker,
-   * at most one runs per frame, and not more often than previewGapMs while the aim keeps moving.
+   * Keep the tick true to the setup in hand (DESIGN §8): the caddie's power for the caddie's own
+   * shot, else a power solved for this disc, style, shot, and angles. Turning alone keeps a solved
+   * tick until the aim has moved resolveTurnRad. Returns the solve to ask for, or null when the
+   * tick stands or a solve for this setup is already out.
+   */
+  private tickWanted(s: ShotSetup): SolveSpec | null {
+    const a = this.advice;
+    if (!a || !this.seat || this.seat.persona) return null;
+    if (this.caddieOwn(s)) {
+      if (this.tickSolved || this.tickPower !== a.power || this.pendingSetup) this.useCaddieTick();
+      return null;
+    }
+    if (this.pendingSetup) {
+      if (sameShape(this.pendingSetup, s)) return null;
+      this.cancelPending();
+    }
+    if (this.tickSolved && this.tickSetup && sameShape(this.tickSetup, s) && Math.abs(angleDiff(s.heading, this.tickHeading)) <= AIM.resolveTurnRad) return null;
+    const spec = this.solveSpec(s, a);
+    // The caddie named no target: nothing to solve against, so the tick stays at its power.
+    if (!spec && this.tickPower === null) this.tickPower = a.power;
+    return spec;
+  }
+
+  private solveSpec(s: ShotSetup, a: Advice): SolveSpec | null {
+    const putt = !!a.putt && s.shot === 'putt';
+    if (!putt && !a.target) return null;
+    const lp = this.lie!.position;
+    const range = putt || !a.target ? 0 : dist2D(lp.x, lp.z, a.target.x, a.target.z);
+    const sameKind = a.setup.discId === s.discId && a.setup.style === s.style && a.setup.shot === s.shot;
+    const hint = this.solveHints.get(hintKey(s)) ?? (sameKind ? a.power : null);
+    return { mode: putt ? 'putt' : 'range', range, wind: this.caddieWindSpec(this.seat!.difficulty), hint };
+  }
+
+  /** The caddie's wind: the hole's steady wind as the difficulty feels it, whatever the preview shows. */
+  private caddieWindSpec(d: DifficultyDef): WindSpec {
+    return { state: steadyWind(this.engine!.windState()), seed: this.windSeed(), scale: d.windScale };
+  }
+
+  private markPending(id: number, s: ShotSetup, spec: SolveSpec): void {
+    this.pendingId = id;
+    this.pendingHinted = spec.hint !== null;
+    this.pendingSetup = { ...s };
+    this.pendingHeading = s.heading;
+    this.preview.solveRequests++;
+  }
+
+  /** A solve came back for the setup that is out. */
+  private landTick(power: number, sims: number, ms: number, worker: boolean, mode: 'range' | 'putt'): void {
+    const ps = this.pendingSetup!;
+    this.tickPower = clamp(power, 0.05, 1);
+    this.tickSolved = true;
+    this.tickSetup = ps;
+    this.tickHeading = this.pendingHeading;
+    this.solveHints.set(hintKey(ps), this.tickPower);
+    this.pendingId = -1;
+    this.pendingSetup = null;
+    this.preview.solves++;
+    this.solveLog.push({ ms, sims, mode, discId: ps.discId, shot: ps.shot, power: this.tickPower, worker, hinted: this.pendingHinted });
+    if (this.solveLog.length > SOLVE_LOG) this.solveLog.splice(0, this.solveLog.length - SOLVE_LOG);
+    // The aim turned while the solve was out: fly the preview again from here.
+    if (this.setup && this.setup.heading !== this.tickHeading) this.previewDirty = true;
+  }
+
+  private noteSim(): void {
+    this.preview.mainThread++;
+    this.frameSims++;
+    if (this.frameSims > this.preview.frameSimsMax) this.preview.frameSimsMax = this.frameSims;
+  }
+
+  /**
+   * Previews run in a worker: the newest setup goes out as soon as it changes, carrying a tick
+   * solve when the setup in hand needs one. Without the worker, at most one simulation runs per
+   * frame (a solve's step or a preview), and previews not more often than previewGapMs while the
+   * aim keeps moving.
    */
   private updatePreview(): void {
-    if (!this.previewDirty) return;
+    const client = this.previews;
+    const sync = !client?.async;
+    if (!this.previewDirty && !(sync && this.syncSearch)) return;
     const seat = this.seat!;
     const s = this.setup!;
     const d = seat.difficulty;
     const e = this.engine!;
     const world = e.world();
-    const client = this.previews;
-    if (client?.async) {
+    const solve = this.tickWanted(s);
+    if (!sync) {
+      // While a solve is out the arc waits for its answer, which brings the arc too.
+      if (!solve && this.pendingSetup) return;
       this.previewDirty = false;
-      client.request({
+      const t0 = performance.now();
+      const id = client!.request({
         courseId: e.course.id,
         hole: world.number,
         golferId: seat.golfer.id,
         setup: s,
-        power: this.powerTarget,
+        power: this.swingPower(),
         lie: this.lie!,
-        wind: d.preview === 'full' ? { state: steadyWind(e.windState()), seed: this.windSeed(), scale: d.windScale } : null,
+        wind: d.preview === 'full' ? this.caddieWindSpec(d) : null,
+        solve,
       });
+      const ms = performance.now() - t0;
+      this.preview.postLastMs = ms;
+      this.preview.postMaxMs = Math.max(this.preview.postMaxMs, ms);
+      this.preview.posts++;
+      if (solve) this.markPending(id, s, solve);
+      return;
+    }
+    if (solve) {
+      this.syncSearch = tickSearch(world, this.windFor(d), seat.golfer, discById(s.discId), { ...s }, this.lie!, solve);
+      this.syncSolveMs = 0;
+      this.markPending(-1, s, solve);
+    }
+    const search = this.syncSearch;
+    if (search) {
+      const t0 = performance.now();
+      search.step();
+      this.noteSim();
+      this.syncSolveMs += performance.now() - t0;
+      if (search.done) {
+        this.syncSearch = null;
+        this.landTick(search.power, search.sims, this.syncSolveMs, false, solveMode(this.pendingSetup!, this.advice));
+        this.previewDirty = true;
+      }
       return;
     }
     const now = performance.now();
@@ -1034,19 +1272,51 @@ class RoundDirector implements Director {
     this.previewDirty = false;
     this.lastPreviewAt = now;
     const wind = d.preview === 'full' ? this.windFor(d) : null;
-    const p = predictFlight(world, wind, seat.golfer, discById(s.discId), s, this.powerTarget, this.lie!);
-    this.preview.mainThread++;
+    const power = this.swingPower();
+    const p = predictFlight(world, wind, seat.golfer, discById(s.discId), s, power, this.lie!);
+    this.noteSim();
     this.notePreviewMs(performance.now() - now);
+    this.predictionPower = power;
     this.applyPrediction(p);
   }
 
-  private onPreview(id: number, p: FlightPrediction, ms: number): void {
+  private onPreview(r: PredictionReply): void {
     // A late answer for an earlier turn, or for a shot already thrown.
+    if (r.id < this.previewFloor || (this.stage !== 'aim' && this.stage !== 'swing' && this.stage !== 'intro')) return;
+    if (!this.seat || !this.setup) return;
+    this.notePreviewMs(r.ms);
+    if (r.solved) {
+      // Superseded by a newer setup, or the caddie's own shot came back.
+      if (r.id !== this.pendingId) return;
+      if (this.stage === 'swing') {
+        // The meter keeps what the player saw when they pressed; aim asks again if the swing is cancelled.
+        this.cancelPending();
+        this.previewDirty = true;
+        return;
+      }
+      this.landTick(r.power, r.sims ?? 0, r.solveMs ?? r.ms, true, solveMode(this.pendingSetup!, this.advice));
+    } else if (this.pendingSetup) {
+      return;
+    }
+    this.predictionPower = r.power;
+    if (this.stage === 'intro') this.prediction = r.prediction;
+    else this.applyPrediction(r.prediction);
+  }
+
+  /**
+   * The worker failed a request. Nothing else will answer it, so a solve waiting on it would hold
+   * the tick and the arc for good: drop it and ask again next frame (three failures in a row move
+   * the work to this thread). Until an answer lands, a turn with no tick takes the caddie's power.
+   */
+  private onPreviewError(id: number): void {
     if (id < this.previewFloor || (this.stage !== 'aim' && this.stage !== 'swing' && this.stage !== 'intro')) return;
     if (!this.seat || !this.setup) return;
-    this.notePreviewMs(ms);
-    if (this.stage === 'intro') this.prediction = p;
-    else this.applyPrediction(p);
+    if (id === this.pendingId) {
+      this.cancelPending();
+      // The meter keeps what the player saw once the swing has started.
+      if (this.tickPower === null && this.advice && this.stage !== 'swing') this.tickPower = this.advice.power;
+    }
+    this.previewDirty = true;
   }
 
   private notePreviewMs(ms: number): void {
@@ -1116,6 +1386,7 @@ class RoundDirector implements Director {
     this.view = 'aim';
     this.stamped.power = this.stamped.marker = null;
     this.meterTracks.power = this.meterTracks.marker = null;
+    this.swingOriginMs = this.swingLockMs = NaN;
     const seat = this.seat;
     if (seat && !seat.persona) this.stampMeter(seat.swing, st);
   }
@@ -1144,14 +1415,18 @@ class RoundDirector implements Director {
     this.stamped.marker = tl.marker;
     // The controller's clock has advanced by exactly the wall time it was fed, so this is when it began.
     const origin = (this.swingAtMs ?? performance.now()) - st.elapsed * 1000;
+    // A finished swing's elapsed is its last press, not the clock: keep the origin the tracks had.
+    if (tl.power || tl.marker) this.swingOriginMs = origin;
     this.meterTracks.power = tl.power ? wallTrack(tl.power, origin) : null;
     this.meterTracks.marker = tl.marker ? wallTrack(tl.marker, origin) : null;
+    // The forward track starts at the judged lock.
+    if (this.meterTracks.marker) this.swingLockMs = this.meterTracks.marker.keys[0].atMs;
   }
 
   private startBotSwing(): void {
     const seat = this.seat!;
     const b = this.bot!;
-    this.replay.start(this.swingContext(seat, b.setup.shot, this.powerTarget), b.swing);
+    this.replay.start(this.swingContext(seat, b.setup.shot, this.swingPower()), b.swing);
     this.enterSwing(this.replay.state);
   }
 
@@ -1737,12 +2012,11 @@ class RoundDirector implements Director {
     } else {
       vm.prediction = null;
     }
-    const putt = this.advice?.putt;
-    vm.makeChance = (phase === 'aim' || phase === 'swing') && s.shot === 'putt' && putt && this.advice?.setup.discId === s.discId ? putt.makeChance : null;
+    vm.makeChance = phase === 'aim' || phase === 'swing' ? this.makeChanceFor(s) : null;
     vm.swing = phase === 'swing' ? this.swingState : null;
     // A bot's replay runs on the game clock, which fast-forward changes, so the HUD draws it as it comes.
     vm.meterTracks = phase === 'swing' && !seat.persona ? this.meterTracks : null;
-    vm.powerTarget = phase === 'swing' || phase === 'aim' ? this.powerTarget : null;
+    vm.powerTarget = phase === 'swing' || phase === 'aim' ? this.tickPower : null;
     vm.flight = phase === 'flight' || phase === 'result' ? hud.flight : null;
     vm.standings = this.standings;
     vm.caddieNote = phase === 'aim' ? this.caddieNote : '';
@@ -1883,6 +2157,21 @@ function aimSide(golfer: GolferDef, style: ThrowStyle, shot: ShotType): 1 | -1 {
 /** "A", "A and B", "A, B and C". */
 function listOf(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** Same disc, style, shot, and angles. */
+function sameShape(a: ShotSetup, b: ShotSetup): boolean {
+  return a.discId === b.discId && a.style === b.style && a.shot === b.shot && a.hyzerDeg === b.hyzerDeg && a.launchDeg === b.launchDeg
+    && a.noseDeg === b.noseDeg;
+}
+
+/** Solves for the same disc, style, and shot hint each other. */
+function hintKey(s: ShotSetup): string {
+  return `${s.discId}|${s.style}|${s.shot}`;
+}
+
+function solveMode(s: ShotSetup, a: Advice | null): 'range' | 'putt' {
+  return a?.putt && s.shot === 'putt' ? 'putt' : 'range';
 }
 
 function indexOfDisc(bag: DiscDef[], id: string): number {

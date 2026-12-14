@@ -119,6 +119,23 @@ describe('caddie', () => {
     }
   });
 
+  it('says where it means the disc to rest, and nothing else changes', () => {
+    const world = makeTestWorld({ basket: { x: 10, z: -160 }, trees: [{ x: 2, z: -60, height: 12, canopyBottom: 4, canopyRadius: 3 }] });
+    for (const ctx of [ctxFor(world), ctxFor(world, 6, -150, false)]) {
+      const plan = planShot(ctx);
+      const s = suggestShot(ctx);
+      expect(s.target).toEqual(plan.target);
+      expect(s.setup).toEqual(plan.setup);
+      expect(s.power).toBe(plan.power);
+      expect(s.note).toBe(plan.note);
+      expect(s.prediction.rest).toEqual(plan.prediction.rest);
+    }
+    // A putt aims at the basket.
+    const putt = suggestShot(ctxFor(world, 10, -150, false));
+    expect(putt.setup.shot).toBe('putt');
+    expect(putt.target).toEqual(world.basket);
+  });
+
   it('gives the same answer for the same lie', () => {
     const world = makeTestWorld({ basket: { x: 10, z: -120 }, trees: [{ x: 2, z: -60, height: 12, canopyBottom: 4, canopyRadius: 3 }] });
     const a = suggestShot(ctxFor(world));
