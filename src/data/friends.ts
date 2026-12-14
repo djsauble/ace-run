@@ -14,8 +14,10 @@ import { publicUrl } from '../core/url';
  * skinTone, so skinTone is the one number that sets face, neck, and body alike.
  *
  * Each plays to one trait: the biggest arm, the least consistent, the best putter, a left-hander.
- * The left-hander's ratings stay even. Each still sums to 450. The bags follow the arms: stable,
- * fast drivers for the big arm, glide and turn for the slower one.
+ * The left-hander's ratings stay even. Each still sums to 450. The other ratings are set so each
+ * friend scores like a roster golfer in bot rounds, inside the roster's range (docs/BALANCE.md):
+ * the trait is plain, and nobody is simply better. The bags follow the arms: stable, fast drivers
+ * for the big arm, glide and turn for the slower one.
  *
  * Reactions (the last argument, ids from src/render/character/reactions.ts) go by what each one
  * wears, nothing more: the flat cap settles its brim, the fedora gets tipped, the raised hood keeps
@@ -110,10 +112,10 @@ export const FRIENDS: GolferDef[] = [
     bad: ['headShake', 'throwHand'],
     awful: ['handsOnHead', 'slumpKnees'],
   },
-  // The biggest arm: stable, fast drivers that hold their line at his speed.
+  // The biggest arm, paid for on and around the green: stable, fast drivers that hold their line at his speed.
   {
     bio: 'The biggest arm in the group.',
-    attributes: { power: 88, accuracy: 70, control: 68, putting: 72, forehand: 76, scramble: 76 },
+    attributes: { power: 88, accuracy: 67, control: 67, putting: 66, forehand: 81, scramble: 81 },
     bag: ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'talon', 'javelin', 'tempest', 'gale', 'zephyr'],
     putterId: 'anchor',
   }),
@@ -201,7 +203,7 @@ export const FRIENDS: GolferDef[] = [
   // forgive an off-angle release.
   {
     bio: 'Anything can happen, and often does.',
-    attributes: { power: 80, accuracy: 62, control: 62, putting: 76, forehand: 82, scramble: 88 },
+    attributes: { power: 80, accuracy: 65, control: 65, putting: 80, forehand: 80, scramble: 80 },
     bag: ['anchor', 'bulwark', 'compass', 'keystone', 'ridgeline', 'talon', 'kestrel', 'halcyon', 'tempest', 'javelin'],
     putterId: 'anchor',
   }),
@@ -246,7 +248,7 @@ export const FRIENDS: GolferDef[] = [
   // The best putter, with a slower arm: glide and turn, and one stout driver for the wind.
   {
     bio: 'The best putter in the group.',
-    attributes: { power: 70, accuracy: 76, control: 78, putting: 90, forehand: 68, scramble: 68 },
+    attributes: { power: 70, accuracy: 70, control: 70, putting: 90, forehand: 75, scramble: 75 },
     bag: ['anchor', 'wisp', 'compass', 'drifter', 'keystone', 'ridgeline', 'switchback', 'halcyon', 'mirage', 'javelin'],
     putterId: 'anchor',
   }),

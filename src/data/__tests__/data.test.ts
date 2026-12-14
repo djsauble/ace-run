@@ -299,10 +299,10 @@ describe('photo golfers', () => {
   });
   it('play as the owner described them', () => {
     const TABLE = [
-      ['marcus', 'right', 'backhand', 88, 70, 68, 72, 76, 76],
+      ['marcus', 'right', 'backhand', 88, 67, 67, 66, 81, 81],
       ['nathan', 'left', 'backhand', 75, 75, 75, 75, 75, 75],
-      ['caleb', 'right', 'backhand', 80, 62, 62, 76, 82, 88],
-      ['daniel', 'right', 'backhand', 70, 76, 78, 90, 68, 68],
+      ['caleb', 'right', 'backhand', 80, 65, 65, 80, 80, 80],
+      ['daniel', 'right', 'backhand', 70, 70, 70, 90, 75, 75],
     ];
     expect(FRIENDS.map((g) => {
       const a = g.attributes;
@@ -316,6 +316,10 @@ describe('photo golfers', () => {
     const f = (id: string) => golferById(id).attributes;
     for (const g of others('marcus')) expect(g.attributes.power, g.id).toBeLessThan(f('marcus').power);
     expect(f('marcus').power).toBe(top('power'));
+    expect(f('marcus').power).toBeGreaterThanOrEqual(88);
+    expect(f('caleb').accuracy).toBeLessThanOrEqual(66);
+    expect(f('caleb').control).toBeLessThanOrEqual(66);
+    expect(f('daniel').putting).toBeGreaterThanOrEqual(90);
     for (const g of others('caleb')) {
       expect(g.attributes.accuracy, g.id).toBeGreaterThan(f('caleb').accuracy);
       expect(g.attributes.control, g.id).toBeGreaterThan(f('caleb').control);

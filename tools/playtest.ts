@@ -3,7 +3,7 @@
  *
  *   npx tsx tools/playtest.ts [options]
  *
- * --course <id|all>          course, or all three (default all)
+ * --course <id|all>          a course, a comma list, or all five (default all)
  * --holes <spec>             1-18, 1-9, 10-18, or a list like 2,5,7-9 (default all)
  * --difficulty <id|all>      rookie, amateur, pro, tour (default amateur)
  * --persona <id|all>         novice, casual, skilled, expert (default casual)
@@ -12,7 +12,8 @@
  * --wind <preset|default>    calm, breezy, windy, gusty, or the course's own (default)
  * --rounds N                 rounds per cell (default 20)
  * --seed N                   base seed (default 1). Round r uses the same seed in every cell.
- * --suite targets|scores|core  every cell the §19 targets need, only the score table's, or those plus windy; print the targets
+ * --suite targets|scores|core  targets: every cell the §19 targets need (60). scores: Bo, 3-click, default wind (30).
+ *                            core: scores plus the other-wind cells (33). Each prints the targets
  * --targets                  print each §19 target beside the measured value
  * --holes-table              print the per-hole table for every cell (default when one cell runs)
  * --json <file>              write cell stats and round summaries as JSON
@@ -38,7 +39,7 @@ import { TUNING } from '../src/tuning';
 // Above main(): main runs at module load, so a later const would still be in its dead zone.
 const HELP = `usage: npx tsx tools/playtest.ts [--course id|all] [--holes 1-18] [--difficulty id|all] [--persona id|all]
   [--golfer id|all] [--mechanic threeClick|analog|both] [--wind preset|default] [--rounds N] [--seed N]
-  [--suite targets] [--targets] [--holes-table] [--json file] [--throws] [--workers N] [--quiet] [--tune json|@file]`;
+  [--suite targets|scores|core] [--targets] [--holes-table] [--json file] [--throws] [--workers N] [--quiet] [--tune json|@file]`;
 
 /** Merge plain objects key by key; numbers, strings, and arrays replace. */
 function mergeInto(dst: Record<string, unknown>, src: Record<string, unknown>): void {
@@ -211,8 +212,8 @@ function pick<T extends string>(v: string, all: readonly T[], what: string): T[]
 
 function cellsFor(a: Args): CellSpec[] {
   if (a.suite) {
-    // 'scores' is the score table alone: Bo, 3-click, default wind, the eight difficulty and persona pairs.
-    // 'core' adds the windy cells.
+    // 'scores' is Bo on 3-click in each course's own wind: the score bands, the course bands, and the ladder.
+    // 'core' adds the wind cells.
     if (a.suite === 'scores') return targetSuite().filter((c) => c.golfer === 'bo' && c.mechanic === 'threeClick' && c.wind === 'default');
     if (a.suite === 'core') return targetSuite().filter((c) => c.golfer === 'bo' && c.mechanic === 'threeClick');
     if (a.suite !== 'targets') throw new Error(`unknown suite: ${a.suite}`);

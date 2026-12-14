@@ -3,7 +3,7 @@
  * targets. Pure, so the playtest tool and tests share it.
  */
 import type { BotPersona, DifficultyId, SwingMechanic, ThemeId, WindPresetId } from '../core/types';
-import { courseById } from '../courses';
+import { COURSES, courseById } from '../courses';
 import { ROSTER } from '../data/golfers';
 import type { RoundReport } from './harness';
 
@@ -162,8 +162,37 @@ export interface TargetRow {
   status: 'PASS' | 'FAIL' | 'n/a';
 }
 
-const COURSE_IDS = ['saltgrass-links', 'cedar-hollow', 'copper-mesa'];
+/** The three courses the eight score bands, the golfer rows, and the mechanics rows average over. */
+const ORIGINAL = ['saltgrass-links', 'cedar-hollow', 'copper-mesa'];
 const FULL = Array.from({ length: 18 }, (_, i) => i + 1);
+const THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands'];
+
+/** The eight score bands over the three original courses (Bo, 3-click, default wind). */
+const SCORE_BANDS: [DifficultyId, BotPersona['id'], number, number][] = [
+  ['rookie', 'novice', -2, 6], ['rookie', 'casual', -8, -1], ['amateur', 'novice', 6, 16], ['amateur', 'casual', -1, 7],
+  ['amateur', 'skilled', -9, -2], ['pro', 'skilled', -4, 4], ['pro', 'expert', -10, -3], ['tour', 'expert', -5, 3],
+];
+
+/** Bands of their own for the easiest and the hardest course. */
+const COURSE_BANDS: [string, DifficultyId, BotPersona['id'], number, number][] = [
+  ['foundry-park', 'rookie', 'novice', -6, 2], ['foundry-park', 'amateur', 'novice', -2, 8], ['foundry-park', 'amateur', 'casual', -9, -2],
+  ['stag-moor', 'amateur', 'casual', 3, 12], ['stag-moor', 'pro', 'skilled', 0, 9], ['stag-moor', 'tour', 'expert', -3, 7],
+];
+
+/** Wind against a course's own: [course, other preset, want, ok], read as other minus default. */
+const WIND_ROWS: [string, WindPresetId, string, (x: number) => boolean][] = [
+  ['saltgrass-links', 'windy', '+2 to +6', (x) => x >= 2 && x <= 6],
+  ['cedar-hollow', 'windy', '+3 or less', (x) => x <= 3],
+  ['stag-moor', 'calm', '−2 to −8', (x) => x <= -2 && x >= -8],
+];
+
+const FAIRWAY_BAND: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65] };
+const OB_MAX: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5 };
+
+/** Every course, easiest first: the ladder the course targets read. */
+function ladder(): string[] {
+  return [...COURSES].sort((a, b) => a.difficulty - b.difficulty).map((c) => c.id);
+}
 
 function isDefaultWind(c: CellStats): boolean {
   return c.spec.wind === 'default' || c.wind === courseById(c.spec.course).defaultWind;
@@ -186,10 +215,10 @@ function find(cells: CellStats[], q: Pick): CellStats[] {
     && (q.wind === undefined || (q.wind === 'default' ? isDefaultWind(c) : c.wind === q.wind)));
 }
 
-/** The one cell per course for a query, or null unless all three courses ran. */
-function perCourse(cells: CellStats[], q: Pick): CellStats[] | null {
+/** The one cell per course for a query, or null unless every listed course ran. */
+function perCourse(cells: CellStats[], q: Pick, ids: string[] = ORIGINAL): CellStats[] | null {
   const out: CellStats[] = [];
-  for (const id of COURSE_IDS) {
+  for (const id of ids) {
     const f = find(cells, { ...q, course: id });
     if (f.length === 0) return null;
     out.push(f[0]);
@@ -210,17 +239,19 @@ function row(group: string, name: string, want: string, value: number | null, ok
 export function evaluateTargets(cells: CellStats[]): TargetRow[] {
   const out: TargetRow[] = [];
   const base = { golfer: 'bo', mechanic: 'threeClick' as const, wind: 'default' as const };
+  const signed = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}`;
 
-  const scoreRows: [DifficultyId, BotPersona['id'], number, number][] = [
-    ['rookie', 'novice', -2, 6], ['rookie', 'casual', -8, -1], ['amateur', 'novice', 6, 16], ['amateur', 'casual', -1, 7],
-    ['amateur', 'skilled', -9, -2], ['pro', 'skilled', -4, 4], ['pro', 'expert', -10, -3], ['tour', 'expert', -5, 3],
-  ];
-  for (const [d, p, lo, hi] of scoreRows) {
+  for (const [d, p, lo, hi] of SCORE_BANDS) {
     const cs = perCourse(cells, { ...base, difficulty: d, persona: p });
     const v = cs ? mean(cs.map((c) => c.toParMean)) : null;
     out.push(row('Score', `${cap(d)}, ${p}: mean to par, three courses`, `${fmtPar(lo)} to ${fmtPar(hi)}`, v, (x) => x >= lo && x <= hi, fmtPar));
   }
+  for (const [id, d, p, lo, hi] of COURSE_BANDS) {
+    const cs = find(cells, { ...base, course: id, difficulty: d, persona: p });
+    out.push(row('Course', `${short(id)}, ${cap(d)}, ${p}: mean to par`, `${fmtPar(lo)} to ${fmtPar(hi)}`, cs.length ? cs[0].toParMean : null, (x) => x >= lo && x <= hi, fmtPar));
+  }
 
+  // The per-hole, putting, driving, and OB rules read every course that ran.
   const ac = { ...base, difficulty: 'amateur' as const, persona: 'casual' as const };
   const acCells = find(cells, ac);
   {
@@ -248,21 +279,19 @@ export function evaluateTargets(cells: CellStats[]): TargetRow[] {
     out.push(row('Putting', 'Amateur casual: C2 (10–20 m)', '18% to 35%', has ? pct(sum((c) => c.c2Makes), sum((c) => c.c2Tries)) : null, (x) => x >= 18 && x <= 35, fmtPct));
   }
 
-  const fw: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65] };
-  const obMax: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5 };
-  for (const theme of ['forest', 'links', 'desert'] as ThemeId[]) {
+  for (const theme of THEMES) {
     const cs = acCells.filter((c) => c.theme === theme);
-    const [lo, hi] = fw[theme];
+    const [lo, hi] = FAIRWAY_BAND[theme];
     const v = cs.length ? pct(cs.reduce((a, c) => a + c.fairwayHits, 0), cs.reduce((a, c) => a + c.fairwayTries, 0)) : null;
     out.push(row('Driving', `Amateur casual: fairway hits, ${theme}`, `${lo}% to ${hi}%`, v, (x) => x >= lo && x <= hi, fmtPct));
   }
-  for (const theme of ['forest', 'links', 'desert'] as ThemeId[]) {
+  for (const theme of THEMES) {
     const cs = acCells.filter((c) => c.theme === theme);
     const v = cs.length ? mean(cs.map((c) => c.obPerRound)) : null;
-    out.push(row('OB', `Amateur casual: OB per 18, ${theme}`, `${obMax[theme].toFixed(1)} or less`, v, (x) => x <= obMax[theme], (x) => x.toFixed(2)));
+    out.push(row('OB', `Amateur casual: OB per 18, ${theme}`, `${OB_MAX[theme].toFixed(1)} or less`, v, (x) => x <= OB_MAX[theme], (x) => x.toFixed(2)));
   }
 
-  // Golfers: skilled on Amateur, every roster golfer over all three courses.
+  // Golfers: skilled on Amateur, every roster golfer over the three original courses.
   {
     const per = ROSTER.map((g) => ({ g, cs: perCourse(cells, { golfer: g.id, difficulty: 'amateur', persona: 'skilled', mechanic: 'threeClick', wind: 'default' }) }));
     if (per.every((p) => p.cs)) {
@@ -305,7 +334,7 @@ export function evaluateTargets(cells: CellStats[]): TargetRow[] {
     }
   }
 
-  // Mechanics: the same persona on both, Amateur, Bo.
+  // Mechanics: the same persona on both, Amateur, Bo, the three original courses.
   let anyMech = false;
   for (const persona of ['novice', 'casual', 'skilled', 'expert'] as const) {
     const a = perCourse(cells, { golfer: 'bo', difficulty: 'amateur', persona, mechanic: 'analog', wind: 'default' });
@@ -313,28 +342,35 @@ export function evaluateTargets(cells: CellStats[]): TargetRow[] {
     if (!a || !b) continue;
     anyMech = true;
     const d = mean(a.map((c) => c.toParMean)) - mean(b.map((c) => c.toParMean));
-    out.push(row('Mechanics', `Amateur ${persona}: analog minus 3-click`, 'within 2 strokes', d, (x) => Math.abs(x) <= 2, (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}`));
+    out.push(row('Mechanics', `Amateur ${persona}: analog minus 3-click`, 'within 2 strokes', d, (x) => Math.abs(x) <= 2, signed));
   }
   if (!anyMech) out.push({ group: 'Mechanics', name: 'Analog minus 3-click, same persona', want: 'within 2 strokes', measured: 'not run', status: 'n/a' });
 
-  // Wind: windy against the course's default, Amateur casual, Bo.
-  const windRows: [string, string, (x: number) => boolean][] = [['saltgrass-links', '+2 to +6', (x) => x >= 2 && x <= 6], ['cedar-hollow', '+3 or less', (x) => x <= 3]];
-  for (const [id, want, ok] of windRows) {
-    const w = find(cells, { ...ac, wind: 'windy', course: id });
+  // Wind: another preset against the course's own, Amateur casual, Bo.
+  for (const [id, preset, want, ok] of WIND_ROWS) {
+    const w = find(cells, { ...ac, wind: preset, course: id });
     const d = find(cells, { ...ac, course: id });
     const v = w.length && d.length ? w[0].toParMean - d[0].toParMean : null;
-    out.push(row('Wind', `Windy adds, ${short(id)}`, want, v, ok, (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}`));
+    out.push(row('Wind', `${cap(preset)} against default, ${short(id)}`, want, v, ok, signed));
   }
 
+  // Courses: Amateur casual, each in its own wind, easiest to hardest, with a stroke between each end and its neighbour.
   {
-    const cs = perCourse(cells, ac);
+    const ids = ladder();
+    const cs = perCourse(cells, ac, ids);
+    const name = `Amateur casual: ${ids.map(short).join(', ')}`;
     if (cs) {
-      const [s, c, m] = cs.map((x) => x.toParMean);
-      out.push({
-        group: 'Courses', name: 'Amateur casual: Saltgrass, then Cedar Hollow, then Copper Mesa', want: 'easiest to hardest',
-        measured: `${fmtPar(s)}, ${fmtPar(c)}, ${fmtPar(m)}`, status: s < c && c < m ? 'PASS' : 'FAIL',
-      });
-    } else out.push({ group: 'Courses', name: 'Amateur casual: Saltgrass, then Cedar Hollow, then Copper Mesa', want: 'easiest to hardest', measured: 'not run', status: 'n/a' });
+      const v = cs.map((x) => x.toParMean);
+      const ordered = v.every((x, i) => i === 0 || v[i - 1] < x);
+      out.push({ group: 'Courses', name, want: 'easiest to hardest', measured: v.map(fmtPar).join(', '), status: ordered ? 'PASS' : 'FAIL' });
+    } else out.push({ group: 'Courses', name, want: 'easiest to hardest', measured: 'not run', status: 'n/a' });
+    const gap = (a: string, b: string) => {
+      const x = find(cells, { ...ac, course: a });
+      const y = find(cells, { ...ac, course: b });
+      out.push(row('Courses', `Amateur casual: ${short(b)} minus ${short(a)}`, '+1.0 or more', x.length && y.length ? y[0].toParMean - x[0].toParMean : null, (d) => d >= 1, signed));
+    };
+    gap(ids[0], ids[1]);
+    gap(ids[ids.length - 2], ids[ids.length - 1]);
   }
   return out;
 }
@@ -344,7 +380,7 @@ function cap(s: string): string {
 }
 
 function short(id: string): string {
-  return id === 'saltgrass-links' ? 'Saltgrass' : id === 'cedar-hollow' ? 'Cedar Hollow' : id === 'copper-mesa' ? 'Copper Mesa' : id;
+  return courseById(id).name;
 }
 
 /** Every cell the targets need, for `--suite targets`. */
@@ -354,15 +390,16 @@ export function targetSuite(): CellSpec[] {
     const spec = { ...c, holes: FULL };
     if (!out.some((o) => cellKey(o) === cellKey(spec))) out.push(spec);
   };
-  const pairs: [DifficultyId, BotPersona['id']][] = [
-    ['rookie', 'novice'], ['rookie', 'casual'], ['amateur', 'novice'], ['amateur', 'casual'],
-    ['amateur', 'skilled'], ['pro', 'skilled'], ['pro', 'expert'], ['tour', 'expert'],
-  ];
-  for (const course of COURSE_IDS) {
-    for (const [difficulty, persona] of pairs) add({ course, difficulty, persona, golfer: 'bo', mechanic: 'threeClick', wind: 'default' });
+  const bo = { golfer: 'bo', mechanic: 'threeClick' as const };
+  for (const course of ORIGINAL) {
+    for (const [difficulty, persona] of SCORE_BANDS) add({ ...bo, course, difficulty, persona, wind: 'default' });
     for (const g of ROSTER) add({ course, difficulty: 'amateur', persona: 'skilled', golfer: g.id, mechanic: 'threeClick', wind: 'default' });
     for (const persona of ['casual', 'skilled'] as const) add({ course, difficulty: 'amateur', persona, golfer: 'bo', mechanic: 'analog', wind: 'default' });
-    if (course !== 'copper-mesa') add({ course, difficulty: 'amateur', persona: 'casual', golfer: 'bo', mechanic: 'threeClick', wind: 'windy' });
   }
+  // Only what the other targets read: each course band, Amateur casual everywhere (ladder, holes,
+  // putting, driving, OB), and each wind row's other preset.
+  for (const [course, difficulty, persona] of COURSE_BANDS) add({ ...bo, course, difficulty, persona, wind: 'default' });
+  for (const course of ladder()) add({ ...bo, course, difficulty: 'amateur', persona: 'casual', wind: 'default' });
+  for (const [course, wind] of WIND_ROWS) add({ ...bo, course, difficulty: 'amateur', persona: 'casual', wind });
   return out;
 }

@@ -94,13 +94,15 @@ export const throwTuning: ThrowTuning = {
   // Pass 2 sets the golfer's own spread a little above the first pass. It costs a casual player
   // about three times what it costs a first-timer, whose misses are mostly the press, so it lifts
   // the casual score off its floor without burying the novice. More of it costs forest fairways.
-  headingNoiseDeg: 1.4,
+  // Pass 3 adds a twentieth: the caddie now prices lines out of trouble and relief got kinder,
+  // which took the casual score back under its floor on one seed.
+  headingNoiseDeg: 1.47,
   hyzerTimingDeg: 1.0,
-  hyzerNoiseDeg: 1.4,
-  launchNoiseDeg: 0.7,
+  hyzerNoiseDeg: 1.47,
+  launchNoiseDeg: 0.735,
   noseTempoDeg: 2.0,
-  noseNoiseDeg: 0.7,
-  speedNoise: 0.0165,
+  noseNoiseDeg: 0.735,
+  speedNoise: 0.0173,
   tempoSpeedLoss: 0.06,
   // Design gives no magnitude for wobble; these are starting guesses for the physics owner.
   wobblePerTiming: 4,

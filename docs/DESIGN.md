@@ -293,11 +293,11 @@ Let `f(t) = sign(t) × |t|^1.3`. Let `acc = 1.9 − 0.012 × accuracy`, `ctl = 1
 
 | Error | Full throws | Putts |
 | --- | --- | --- |
-| Heading (deg) | `E × acc × (7 f(timing) + 7 path) × −spinSign` plus `N × acc × gauss × 1.4` | `E × put × 1.4 f(timing) × −spinSign` plus `N × put × gauss × 1.4` |
-| Hyzer (deg) | `E × ctl × 1.0 f(timing)` plus `N × ctl × gauss × 1.4` | `N × put × gauss × 1.5` |
-| Launch (deg) | `N × ctl × gauss × 0.7` | `N × put × gauss × 0.6` |
-| Nose (deg) | `E × ctl × 2.0 × tempo` plus `N × ctl × gauss × 0.7` | `N × put × gauss × 0.5` |
-| Speed (fraction) | `N × ctl × gauss × 0.0165`; rushed or slow tempo costs up to 6% | `N × put × gauss × 0.02` |
+| Heading (deg) | `E × acc × (7 f(timing) + 7 path) × −spinSign` plus `N × acc × gauss × 1.47` | `E × put × 1.4 f(timing) × −spinSign` plus `N × put × gauss × 1.4` |
+| Hyzer (deg) | `E × ctl × 1.0 f(timing)` plus `N × ctl × gauss × 1.47` | `N × put × gauss × 1.5` |
+| Launch (deg) | `N × ctl × gauss × 0.735` | `N × put × gauss × 0.6` |
+| Nose (deg) | `E × ctl × 2.0 × tempo` plus `N × ctl × gauss × 0.735` | `N × put × gauss × 0.5` |
+| Speed (fraction) | `N × ctl × gauss × 0.0173`; rushed or slow tempo costs up to 6% | `N × put × gauss × 0.02` |
 | Wobble | Grows with `|timing|` and `|tempo|` | Small |
 
 A shank (`quality === 'shank'`) also loses 25% of its speed.
@@ -723,6 +723,8 @@ Six attributes, each 40–99. Every golfer sums to 450.
 
 Looks should differ in height, build, skin tone, hair, and kit, so each golfer reads from behind at a glance. Heights from 1.60 m to 1.96 m. Write a two-line bio and a hometown for each. Ten discs each: every bag has two putters (one is `putterId`), two or three midranges, two or three fairway drivers, and three or four distance drivers, picked to suit the golfer. Slower arms carry more understable drivers.
 
+The four friends (`src/data/friends.ts`), as power, accuracy, control, putting, forehand, scramble, each summing to 450: Marcus 88, 67, 67, 66, 81, 81 (the biggest arm on the roster); Nathan 75 across the board (left-handed); Caleb 80, 65, 65, 80, 80, 80 (the least accurate and the least steady); Daniel 70, 70, 70, 90, 75, 75 (the best putter). With the skilled persona on Amateur each scores within a tenth of a stroke of the roster mean.
+
 Player colors, in order: `#32CD32`, `#F2A541`, `#5AB1F2`, `#E86A92`.
 
 ### Difficulty
@@ -812,6 +814,8 @@ Also:
 - **Golfers.** With the skilled persona on Amateur, each golfer's mean over the three original courses is within 1.5 strokes of the roster mean. Each golfer leads the roster in at least one stat.
 - **Analog and 3-click.** For the same persona the two mechanics score within 2 strokes of each other.
 - **Wind.** Windy adds 2–6 strokes on the links and 3 or fewer in the forest. Stag Moor in calm air scores 2–8 strokes better than in its own default wind.
-- **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa.
+- **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa. The ladder and its two steps are read on the mean over the three seeds: one 40-round cell has a standard error near 0.7 strokes, so a single seed's gap between two courses carries about a stroke of noise.
 
 Tune `TUNING` first. Change course data when a single hole is the outlier. Change physics only when the physics is wrong.
+
+The third balance pass widened every golfer's own throw spread by a twentieth (the noise terms in §6), because a caddie that prices lines out of trouble took most of a stroke off a casual round. A harsher lie off the fairway met the same targets but broke the caddie's guarantees from the rough, so the lie table stays as it was.

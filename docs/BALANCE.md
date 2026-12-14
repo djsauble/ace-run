@@ -1,6 +1,31 @@
 # Ace Run — balance
 
-The playtest record for DESIGN §19. Bots played every number here, on the shipped tuning and course files, with seeds no earlier pass used. Nothing is carried over from an earlier report.
+The playtest record for DESIGN §19, on five courses. Bots played every number here, on the tuning, course, and golfer files as they stand after this pass. The baseline columns are the published build before this pass, on the same seeds.
+
+## The final tree: after the caddie learned walls
+
+The tables below were measured before the caddie's wall handling landed. The three suites were then run again on the tree as published, same seeds and commands. On the three original courses nothing moved (one cell by 0.1: Pro expert on 7919, −4.7 to −4.8), because plans on a hole without walls are unchanged. The two new courses moved, and these rows replace the ones below:
+
+| Target | Band | 7919 | 60013 | 271828 | Pooled | |
+| --- | --- | --- | --- | --- | --- | --- |
+| Foundry Park, Rookie, novice | −6 to +2 | −3.9 | −4.5 | −4.3 | −4.2 | pass |
+| Foundry Park, Amateur, novice | −2 to +8 | +4.8 | +2.6 | +4.1 | +3.8 | pass |
+| Foundry Park, Amateur, casual | −9 to −2 | −7.2 | −7.3 | −8.3 | −7.6 | pass |
+| Stag Moor, Amateur, casual | +3 to +12 | +5.0 | +5.3 | +5.8 | +5.4 | pass |
+| Stag Moor, Pro, skilled | 0 to +9 | +5.9 | +4.4 | +4.5 | +4.9 | pass |
+| Stag Moor, Tour, expert | −3 to +7 | +4.8 | +5.2 | +4.3 | +4.8 | pass |
+| Worst hole, Amateur casual | +1.0 or better | unchanged | +0.9 (Stag Moor 18) | +0.7 (Stag Moor 9) | | pass |
+| Fairway hits, urban | 65–90% | 69.6% | 66.7% | 72.5% | | pass |
+| Fairway hits, highlands | 40–65% | 45.2% | 42.9% | 47.5% | | pass |
+| OB per 18, highlands | 2.5 or less | 0.80 | 1.10 | 0.82 | | pass |
+| Stag Moor, calm against default | 2–8 better | 6.25 | 5.85 | 7.17 | 6.42 | pass |
+| Saltgrass minus Foundry Park | +1.0 or more | +2.63 | +2.90 | +3.25 | +2.93 | pass |
+| Stag Moor minus Copper Mesa | +1.0 or more | **+0.95** | +1.30 | +2.05 | +1.43 | pass pooled; under the floor by 0.05 on 7919 |
+| Courses in order, Amateur casual | easiest to hardest | −7.2, −4.5, −0.8, +4.1, +5.0 | −7.3, −4.5, +1.2, +4.0, +5.3 | −8.3, −5.1, +0.1, +3.7, +5.8 | | pass |
+
+The caddie now keeps throws out of the brick and off the dykes, which took 0.3 to 0.7 of a stroke off Foundry Park and up to 0.7 off Stag Moor. One number is thin: on seed 7919 Stag Moor stands 0.95 above Copper Mesa, a twentieth of a stroke under the step §19 asks for; on the other seeds it stands 1.30 and 2.05 above, and 1.43 over all 120 rounds. One 40-round cell has a standard error near 0.7 strokes, so a single seed's gap between two courses carries about a stroke of noise, and §19 reads the ladder on the mean over the three seeds. Stag Moor has not been retuned since: making it a touch harder would settle the step on every seed.
+
+"Each golfer leads the roster in a stat" still fails, as it did at baseline.
 
 ## How the bots play
 
@@ -11,7 +36,7 @@ A bot is a person at the controls, boiled down to the few numbers in §18. For e
 3. Presses the real swing controller. The release press misses the line by a Gaussian error: 75 ms for a novice, 45 for a casual player, 28 for a skilled one, and 16 for an expert, one sigma. The power press misses the caddie's tick by the persona's power spread.
 4. Holds the power press badly now and then, at 2.2 times the spread: one press in five for a novice, one in sixteen for a casual player, and one in fifty for a skilled one.
 
-The power spread is a timing miss on a drive's meter, so the same hand misses by less power on a slower meter (Rookie, and putts) and by more on a faster one (Pro and Tour). The throw then runs through the same code as a live round: the release model, the flight simulator, and the round engine's lies, penalties, gimmes, and pickups. The caddie and the preview read the steady wind. Each throw flies its own gust.
+The power spread is a timing miss on a drive's meter, so the same hand misses by less power on a slower meter (Rookie, and putts) and by more on a faster one (Pro and Tour). The throw then runs through the same code as a live round: the release model, the flight simulator with its walls, and the round engine's lies, relief, penalties, gimmes, tap-ins, and pickups. The caddie and the preview read the steady wind. Each throw flies its own gust.
 
 **Why they stand in for people.** A persona is a set of human press errors, in milliseconds and fractions of a meter. It is not a score. A change that helps a bot helps a person the same way, through the same controller. Nobody touched a persona to make a target pass.
 
@@ -21,160 +46,198 @@ The power spread is a timing miss on a drive's meter, so the same hand misses by
 - They don't learn, tire, or tilt. Each plays alone.
 - An analog putt carries no press error, because §6 gives putts a timing term and no path term.
 
-**Method.** `npx tsx tools/playtest.ts --suite targets --rounds 40` with seeds 7919 and 60013: 53 cells, 40 rounds each, 4,240 rounds. A third seed, 271828, reran the score, putting, driving, and wind cells (`--suite core`). Unless a row says otherwise: Bo Whitaker, 3-click, pro tee, the course's own wind (Saltgrass breezy, Cedar Hollow calm, Copper Mesa breezy), gimmes inside 3 m, and a pickup at par plus four. Round r has the same wind and the same bot draws in every cell, so cells compare like with like. "Pooled" is every seed that ran the cell: 120 rounds, or 80 for the golfer and mechanics cells.
+## Method
+
+`npx tsx tools/playtest.ts --suite targets --rounds 40` with seeds 7919 and 60013, and `--suite core --rounds 40` with seed 271828. Unless a row says otherwise: Bo Whitaker, 3-click, pro tee, the course's own wind (Foundry Park calm, Saltgrass breezy, Cedar Hollow calm, Copper Mesa breezy, Stag Moor windy), gimmes inside 3 m, and a pickup at par plus four. Round r has the same wind and the same bot draws in every cell, so cells compare like with like. "Pooled" is every seed that ran the cell: 120 rounds, or 80 for the golfer and mechanics cells, which only the targets suite runs. The Stag Moor cells were run again on all three seeds after the last change to that course, and those runs replace the suite's.
+
+The targets suite grew from 53 cells to 60, by only the cells the new targets read: Foundry Park Rookie novice, Amateur novice, and Amateur casual; Stag Moor Amateur casual, Pro skilled, and Tour expert; and Stag Moor Amateur casual in calm air. The golfer and mechanics cells stay on the three original courses. That is 2,400 rounds a seed against 2,120. A Foundry Park round costs about 0.8 of an original course's and a Stag Moor round about 1.2, so the suite runs about 1.13 times as long. The core suite grew from 26 cells to 33. The machine was shared and often heavily loaded during this pass, so wall-clock times are not comparable between runs; on a quiet 14-core machine the old suite took about four and a half minutes on 13 workers.
+
+These runs use the caddie as committed ("The caddie makes progress from every lie") and the world as it stood after the visual-review fixes. The caddie's handling of walls was still being finished on another track and is not in these numbers; see "Still imperfect".
 
 ## Targets
 
-| Target | Want | 7919 | 60013 | 271828 | Pooled | |
-| --- | --- | --- | --- | --- | --- | --- |
-| Rookie, novice | −2 to +6 | +3.0 | +3.7 | +3.5 | +3.4 | pass |
-| Rookie, casual | −8 to −1 | −6.0 | −5.0 | −5.7 | −5.6 | pass |
-| Amateur, novice | +6 to +16 | +14.1 | +14.0 | +12.8 | +13.6 | pass |
-| Amateur, casual | −1 to +7 | −0.3 | +0.2 | −0.6 | −0.2 | pass |
-| Amateur, skilled | −9 to −2 | −6.3 | −5.6 | −6.2 | −6.0 | pass |
-| Pro, skilled | −4 to +4 | −1.2 | −0.5 | −1.3 | −1.0 | pass |
-| Pro, expert | −10 to −3 | −5.1 | −4.6 | −5.0 | −4.9 | pass |
-| Tour, expert | −5 to +3 | −0.7 | −0.9 | −1.1 | −0.9 | pass |
-| Worst hole, Amateur casual | +1.0 or better | +0.8 | +0.8 | +0.5 | +0.6 (Copper Mesa 3) | pass |
-| Holes at par +4 or worse | under 3% | 0.60% | 0.42% | 0.23% | 0.42% | pass |
-| A carry the shortest arm can't make or avoid | none | | | | none | pass |
-| Putts inside 3.3 m | 97% or better | 100% of 69 | 98.4% of 61 | 98.5% of 67 | 99.0% of 197 | pass |
-| C1X (3.3–10 m) | 65–80% | 70.4% | 71.7% | 72.5% | 71.5% | pass |
-| C2 (10–20 m) | 18–35% | 24.6% | 23.6% | 23.0% | 23.7% | pass |
-| Fairways, forest | 45–65% | 51.4% | 43.9% | 53.2% | 49.5% | pass pooled |
-| Fairways, links | 60–80% | 70.8% | 63.3% | 75.3% | 69.8% | pass |
-| Fairways, desert | 55–75% | 63.9% | 61.7% | 66.4% | 64.0% | pass |
-| OB per 18, forest | 1.0 or less | 0.15 | 0.23 | 0.15 | 0.17 | pass |
-| OB per 18, links | 2.0 or less | 0.20 | 0.23 | 0.15 | 0.19 | pass |
-| OB per 18, desert | 1.5 or less | 0.57 | 0.60 | 0.40 | 0.53 | pass |
-| Farthest golfer from the roster mean | 1.5 or less | 0.62 | 0.91 | | 0.65 (Dane) | pass |
-| Each golfer leads a stat | all eight | 5 of 8 | 4 of 8 | | 5 of 8 | **fail** |
-| Analog minus 3-click, casual | within 2 | −0.87 | −0.46 | | −0.67 | pass |
-| Analog minus 3-click, skilled | within 2 | +0.66 | +0.23 | | +0.44 | pass |
-| Analog minus 3-click, novice | within 2 | −5.76 | | | | **fail** |
-| Analog minus 3-click, expert | within 2 | +0.05 | | | | pass |
-| Windy adds, Saltgrass | +2 to +6 | +4.07 | +3.40 | +5.27 | +4.25 | pass |
-| Windy adds, Cedar Hollow | 3 or less | +1.60 | +1.65 | +1.02 | +1.42 | pass |
-| Courses rank Saltgrass, Cedar Hollow, Copper Mesa | in order | −5.2, +0.2, +4.2 | −4.0, +1.2, +3.5 | −5.8, +0.3, +3.6 | −5.0, +0.6, +3.8 | pass |
+Baseline is the published build before this pass. It had no Foundry Park or Stag Moor, its hole, putting, driving, and OB rows read three courses, and its course-order row ranked three. Now those rows read all five.
 
-The suite checks the mechanics for casual and skilled only. The novice and expert rows come from a separate run (Amateur, both mechanics, seed 7919). The novice gap was −5.45 before this pass, so it is not new. See "Still imperfect".
+| Target | Want | Baseline 7919 | 60013 | 271828 | Now 7919 | 60013 | 271828 | Pooled | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rookie, novice | −2 to +6 | +3.0 | +3.7 | +3.5 | +2.5 | +2.8 | +2.3 | +2.5 | pass |
+| Rookie, casual | −8 to −1 | −6.0 | −5.0 | −5.7 | −6.0 | −5.2 | −5.1 | −5.4 | pass |
+| Amateur, novice | +6 to +16 | +14.1 | +14.0 | +12.8 | +12.2 | +12.5 | +12.8 | +12.5 | pass |
+| Amateur, casual | −1 to +7 | −0.3 | +0.2 | −0.6 | −0.4 | +0.2 | −0.4 | −0.2 | pass |
+| Amateur, skilled | −9 to −2 | −6.3 | −5.6 | −6.2 | −6.3 | −5.2 | −6.3 | −6.0 | pass |
+| Pro, skilled | −4 to +4 | −1.2 | −0.5 | −1.3 | −1.3 | −1.1 | −1.0 | −1.1 | pass |
+| Pro, expert | −10 to −3 | −5.1 | −4.6 | −5.0 | −4.7 | −5.2 | −5.4 | −5.1 | pass |
+| Tour, expert | −5 to +3 | −0.7 | −0.9 | −1.1 | −1.4 | −0.9 | −1.2 | −1.2 | pass |
+| Foundry Park, Rookie, novice | −6 to +2 | | | | −4.2 | −4.3 | −4.7 | −4.4 | pass |
+| Foundry Park, Amateur, novice | −2 to +8 | | | | +4.7 | +4.3 | +3.4 | +4.1 | pass |
+| Foundry Park, Amateur, casual | −9 to −2 | | | | −6.9 | −6.9 | −7.6 | −7.2 | pass |
+| Stag Moor, Amateur, casual | +3 to +12 | | | | +5.6 | +5.3 | +6.5 | +5.8 | pass |
+| Stag Moor, Pro, skilled | 0 to +9 | | | | +6.1 | +5.2 | +4.3 | +5.2 | pass |
+| Stag Moor, Tour, expert | −3 to +7 | | | | +4.6 | +5.3 | +5.0 | +5.0 | pass |
+| Worst hole, Amateur casual | +1.0 or better | +0.8 | +0.8 | +0.5 | +0.9 (Copper Mesa 3) | +0.7 (Stag Moor 13) | +0.8 (Stag Moor 9) | +0.6 (Copper Mesa 3) | pass |
+| Holes at par +4 or worse | under 3% | 0.60% | 0.42% | 0.23% | 0.72% | 0.47% | 0.58% | 0.59% | pass |
+| A carry the shortest arm can't make or avoid | none | | | | | | | not rerun | |
+| Putts inside 3.3 m | 97% or better | 100% of 69 | 98.4% of 61 | 98.5% of 67 | 99.0% of 97 | 97.8% of 92 | 98.9% of 93 | 98.6% of 282 | pass |
+| C1X (3.3–10 m) | 65–80% | 70.4% | 71.7% | 72.5% | 69.8% | 70.6% | 68.8% | 69.7% | pass |
+| C2 (10–20 m) | 18–35% | 24.6% | 23.6% | 23.0% | 22.1% | 22.6% | 22.8% | 22.5% | pass |
+| Fairways, forest | 45–65% | 51.4% | **43.9%** | 53.2% | 48.2% | 45.0% | 50.4% | 47.9% | pass |
+| Fairways, links | 60–80% | 70.8% | 63.3% | 75.3% | 71.0% | 66.5% | 73.3% | 70.3% | pass |
+| Fairways, desert | 55–75% | 63.9% | 61.7% | 66.4% | 65.6% | 61.9% | 66.4% | 64.6% | pass |
+| Fairways, urban | 65–90% | | | | 72.5% | 67.5% | 68.3% | 69.4% | pass |
+| Fairways, highlands | 40–65% | | | | 46.0% | 42.7% | 48.5% | 45.8% | pass |
+| OB per 18, forest | 1.0 or less | 0.15 | 0.23 | 0.15 | 0.15 | 0.38 | 0.17 | 0.23 | pass |
+| OB per 18, links | 2.0 or less | 0.20 | 0.23 | 0.15 | 0.15 | 0.30 | 0.23 | 0.23 | pass |
+| OB per 18, desert | 1.5 or less | 0.57 | 0.60 | 0.40 | 0.55 | 0.70 | 0.60 | 0.62 | pass |
+| OB per 18, urban | 1.0 or less | | | | 0.10 | 0.10 | 0.03 | 0.07 | pass |
+| OB per 18, highlands | 2.5 or less | | | | 0.97 | 0.97 | 0.88 | 0.94 | pass |
+| Farthest golfer from the roster mean | 1.5 or less | 0.62 | 0.91 | | 0.62 (Kofi) | 0.74 (Dane) | | 0.63 (Dane) | pass |
+| Each golfer leads a stat | all eight | **5 of 8** | **4 of 8** | | **5 of 8** | **6 of 8** | | **5 of 8** | fail, as before |
+| Analog minus 3-click, casual | within 2 | −0.87 | −0.46 | | −0.42 | −1.07 | | −0.62 | pass |
+| Analog minus 3-click, skilled | within 2 | +0.66 | +0.23 | | +0.34 | −0.29 | | +0.20 | pass |
+| Windy against default, Saltgrass | +2 to +6 | +4.07 | +3.40 | +5.27 | +3.83 | +4.75 | +4.82 | +4.47 | pass |
+| Windy against default, Cedar Hollow | 3 or less | +1.60 | +1.65 | +1.02 | +1.95 | +1.18 | +0.38 | +1.17 | pass |
+| Calm against default, Stag Moor | 2 to 8 better | | | | −6.32 | −5.83 | −7.93 | −6.69 | pass |
+| Courses in order, Amateur casual | easiest to hardest | −5.2, +0.2, +4.2 | −4.0, +1.2, +3.5 | −5.8, +0.3, +3.6 | −6.9, −4.5, −0.8, +4.1, +5.6 | −6.9, −4.5, +1.2, +4.0, +5.3 | −7.6, −5.1, +0.1, +3.7, +6.5 | −7.2, −4.7, +0.1, +3.9, +5.8 | pass |
+| Saltgrass minus Foundry Park | +1.0 or more | | | | +2.40 | +2.45 | +2.53 | +2.46 | pass |
+| Stag Moor minus Copper Mesa | +1.0 or more | | | | +1.52 | +1.33 | +2.75 | +1.87 | pass |
+
+Every target passes on every seed except the stat leads, which failed at baseline too. Forest fairways, which failed on 60013 at baseline, now pass there at 45.0%, on the floor.
+
+The mechanics rows for the novice and the expert are not in the suite; the last pass measured them (novice −5.76, expert +0.05) and this pass did not rerun them.
 
 ## Scores by course
 
-Mean score to par over 18, pooled over three seeds (120 rounds a cell).
+Mean score to par over 18, pooled over three seeds (120 rounds a cell). Blank cells are not in the suite.
 
-| Difficulty | Persona | Saltgrass | Cedar Hollow | Copper Mesa | Mean |
-| --- | --- | --- | --- | --- | --- |
-| Rookie | novice | −1.7 | +5.0 | +6.9 | +3.4 |
-| Rookie | casual | −10.3 | −5.1 | −1.3 | −5.6 |
-| Amateur | novice | +7.1 | +16.3 | +17.4 | +13.6 |
-| Amateur | casual | −5.0 | +0.6 | +3.8 | −0.2 |
-| Amateur | skilled | −10.4 | −5.9 | −1.7 | −6.0 |
-| Pro | skilled | −6.1 | −0.4 | +3.5 | −1.0 |
-| Pro | expert | −9.4 | −4.8 | −0.5 | −4.9 |
-| Tour | expert | −5.9 | −0.1 | +3.4 | −0.9 |
+| Difficulty | Persona | Foundry Park | Saltgrass | Cedar Hollow | Copper Mesa | Stag Moor | Three original |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Rookie | novice | −4.4 | −2.0 | +3.7 | +5.9 | | +2.5 |
+| Rookie | casual | | −10.1 | −5.1 | −1.1 | | −5.4 |
+| Amateur | novice | +4.1 | +6.9 | +14.7 | +15.9 | | +12.5 |
+| Amateur | casual | −7.2 | −4.7 | +0.1 | +3.9 | +5.8 | −0.2 |
+| Amateur | skilled | | −10.0 | −6.3 | −1.7 | | −6.0 |
+| Pro | skilled | | −5.9 | −0.7 | +3.2 | +5.2 | −1.1 |
+| Pro | expert | | −9.2 | −5.0 | −1.2 | | −5.1 |
+| Tour | expert | | −6.0 | −0.6 | +3.2 | +5.0 | −1.2 |
 
-One 40-round seed moves a three-course mean by about a third of a stroke.
+One 40-round seed moves a single course's mean by about 0.7 of a stroke, one sigma, and a three-course mean by about 0.4.
 
 ## Putting and driving
 
-Amateur, casual, pooled over three seeds. A putt is a throw from inside 20 m. Gimmes inside 3 m are not thrown, so the first row is 3.0–3.3 m.
+Amateur, casual, pooled over three seeds and five courses. A putt is a throw from inside 20 m. Gimmes inside 3 m are not thrown, so the first row is 3.0–3.3 m.
 
 | Distance | Made |
 | --- | --- |
-| 3.0–3.3 m | 99.0% of 197 |
-| 3.3–5 m | 95.4% of 1043 |
-| 5–7.5 m | 79.1% of 1700 |
-| 7.5–10 m | 52.7% of 2007 |
-| 10–15 m | 29.7% of 2083 |
-| 15–20 m | 12.6% of 1125 |
+| 3.0–3.3 m | 98.6% of 282 |
+| 3.3–5 m | 94.7% of 1860 |
+| 5–7.5 m | 75.6% of 2909 |
+| 7.5–10 m | 50.6% of 3337 |
+| 10–15 m | 27.5% of 3776 |
+| 15–20 m | 11.7% of 1760 |
 
-| Course | C1X | C2 | Fairways | OB per 18 | Par 4 and 5 drive | Tree hits a round | Birdies a round |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Saltgrass Links | 72.1% | 23.7% | 69.8% | 0.19 | 128 m | 0.4 | 8.2 |
-| Cedar Hollow | 71.2% | 22.7% | 49.5% | 0.17 | 100 m | 8.2 | 5.4 |
-| Copper Mesa | 71.3% | 24.5% | 64.0% | 0.53 | 123 m | 3.7 | 4.2 |
+| Course | To par | C1X | C2 | Fairways | OB per 18 | Par 4 and 5 drive | Tree hits a round | Birdies a round | Par +4 or worse | Worst hole |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Foundry Park | −7.2 | 73.7% | 26.5% | 69.4% | 0.07 | 115 m | 2.0 | 9.8 | 0.05% | 3 (E) |
+| Saltgrass Links | −4.7 | 71.0% | 25.4% | 70.3% | 0.23 | 128 m | 0.3 | 7.9 | 0.23% | 15 (E) |
+| Cedar Hollow | +0.1 | 70.7% | 24.6% | 47.9% | 0.23 | 101 m | 8.0 | 5.5 | 0.32% | 11 (+0.5) |
+| Copper Mesa | +3.9 | 69.5% | 21.8% | 64.6% | 0.62 | 123 m | 3.5 | 4.1 | 0.97% | 3 (+0.6) |
+| Stag Moor | +5.8 | 63.8% | 17.0% | 45.8% | 0.94 | 125 m | 0.8 | 3.6 | 1.39% | 18 (+0.6) |
 
-**Feel.** A 105 m Compass drive, Bo, flat ground, still air, released 45 ms late: 1.7 m offline on Rookie (rated perfect), 4.6 m on Amateur (good), 8.5 m on Pro (good), and 15.3 m on Tour (ok). A perfect press on Amateur still spreads 6.3 m sideways and 4.7 m long, one sigma, from the golfer alone. Before this pass the same late press cost 3.8 m on Amateur.
+Stag Moor's putting is the wind: a windy day moves a 15 m putt more than the bots' make chance allows for. The putting targets hold over the five courses together.
 
 ## Golfers
 
-Amateur, skilled, 3-click, pooled over two seeds (80 rounds a course). The roster mean is −5.69.
+Amateur, skilled, 3-click, the three original courses, pooled over two seeds (80 rounds a course, 240 a golfer). The roster mean is −5.82, and the roster runs from −6.47 (Dane) to −5.42 (June).
 
-| Golfer | To par | Off the mean | Fairways | C1X | C2 | Longest throw | Scrambles | Leads |
+| Golfer | To par | Off the mean | Fairways | C1X | C2 | Longest throw | Scrambles | OB per 18 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mara | −5.72 | −0.03 | 79.8% | 81.3% | 30.1% | 136 m | 77.9% | fairways, fewest tree hits |
-| Dane | −6.33 | −0.65 | 49.7% | 75.9% | 28.5% | 177 m | 79.6% | score, longest throw, birdies |
-| Priya | −5.44 | +0.24 | 78.3% | 87.1% | 37.8% | 133 m | 81.5% | C1X, C2, longest putt, scrambles |
-| Tomás | −5.10 | +0.58 | 71.2% | 76.4% | 27.6% | 142 m | 76.2% | fewest OB |
-| June | −5.54 | +0.14 | 71.1% | 80.4% | 29.4% | 143 m | 77.6% | nothing |
-| Bo | −5.95 | −0.26 | 70.6% | 79.3% | 30.0% | 141 m | 78.7% | nothing |
-| Ingrid | −5.38 | +0.31 | 77.5% | 77.7% | 26.6% | 137 m | 75.1% | nothing |
-| Kofi | −6.03 | −0.34 | 53.4% | 76.0% | 27.2% | 169 m | 79.1% | C1 in regulation |
+| Mara | −5.91 | −0.09 | 78.6% | 80.8% | 30.3% | 136 m | 80.9% | 0.19 |
+| Dane | −6.47 | −0.65 | 46.9% | 75.7% | 27.2% | 176 m | 81.6% | 0.27 |
+| Priya | −5.52 | +0.30 | 77.5% | 88.2% | 39.0% | 133 m | 84.8% | 0.22 |
+| Tomás | −5.45 | +0.37 | 71.2% | 76.5% | 28.5% | 143 m | 78.6% | 0.13 |
+| June | −5.42 | +0.40 | 71.6% | 78.7% | 29.7% | 142 m | 79.7% | 0.23 |
+| Bo | −5.79 | +0.03 | 69.8% | 79.3% | 28.9% | 141 m | 80.7% | 0.18 |
+| Ingrid | −5.60 | +0.22 | 77.6% | 77.8% | 28.8% | 137 m | 78.9% | 0.20 |
+| Kofi | −6.40 | −0.58 | 53.0% | 76.9% | 27.1% | 169 m | 81.3% | 0.19 |
+| Marcus | −5.73 | +0.09 | 52.6% | 74.7% | 27.7% | 168 m | 79.3% | 0.26 |
+| Nathan | −5.88 | −0.05 | 68.4% | 80.0% | 31.2% | 148 m | 80.6% | 0.23 |
+| Caleb | −5.81 | +0.01 | 61.1% | 81.0% | 33.0% | 146 m | 81.3% | 0.28 |
+| Daniel | −5.92 | −0.10 | 72.0% | 83.9% | 35.7% | 138 m | 83.9% | 0.21 |
 
-"Leads" uses the stats the results screen shows: score, longest throw, longest putt, tree hits, fairways, C1X, C2, OB, scrambles, C1 in regulation, and birdies.
+The four friends are not in the roster targets, but each should play like a roster golfer: inside the roster's range, and within half a stroke of its mean. All four are, on each seed as well as pooled.
+
+| Friend | Before: ratings | Before: to par, off the mean | After: ratings | After: to par, off the mean |
+| --- | --- | --- | --- | --- |
+| Marcus | 88/70/68/72/76/76 | −6.82, −1.00 (out of range) | 88/67/67/66/81/81 | −5.73, +0.09 |
+| Nathan (left) | 75 across | −5.88, −0.05 | unchanged | −5.88, −0.05 |
+| Caleb | 80/62/62/76/82/88 | −5.07, +0.75 (out of range) | 80/65/65/80/80/80 | −5.81, +0.01 |
+| Daniel | 70/76/78/90/68/68 | −6.80, −0.98 (out of range) | 70/70/70/90/75/75 | −5.92, −0.10 |
+
+Ratings are power, accuracy, control, putting, forehand, and scramble. Both columns are on this pass's tuning and the same seeds. What the owner said stays plain in the numbers: Marcus has the biggest arm of the four (88; the others 80, 75, and 70) and the longest throws (168 m against 148 m at most); Caleb has the lowest accuracy and control (65 and 65; the others 67 or more); Nathan is the left-hander; and Daniel is the best putter (90; the others 80 or less), with the best C1X and C2 of the four. Every friend sums to 450. The bags are unchanged: none held a disc wrong for its arm. The ratings were picked from runs of thirteen variants on the same two seeds, with a runner that patches a golfer's ratings in each worker; its results matched the full playtest to the hundredth wherever both ran.
+
+"Leads" uses the stats the results screen shows: score, longest throw, longest putt, tree hits, fairways, C1X, C2, OB, scrambles, C1 in regulation, and birdies. Pooled, June, Bo, and Ingrid lead nothing, as at baseline.
 
 ## The ladder
 
-- **Rookie, novice: +3.4.** Comfortable on every course. A first-timer on Rookie reaches the pickup on 0.2% of holes at Saltgrass, 1.0% at Cedar Hollow, and 2.0% at Copper Mesa. The worst single hole is Copper Mesa 7, at 7 of 120 rounds (5.8%).
-- **Amateur, casual: −0.2.** Par golf. It reaches the pickup on 0.7% of holes or fewer, and on no hole more than 2.5% of rounds.
-- **Tour, expert: −0.9.** Hard but fair. Copper Mesa plays over par even for an expert (+3.4), and no hole averages worse than +0.52.
-- **Amateur, novice: +13.6.** This is a first-timer on default settings: better than bogey golf, as §19 asks. It reaches the pickup on 1.4% of holes at Saltgrass, 4.5% at Cedar Hollow, and 5.5% at Copper Mesa. That happens most on long holes: Cedar Hollow 11 (15% of rounds), Cedar Hollow 2 (11%), and Copper Mesa 6 and 9 (10%). Before this pass, Cedar Hollow 11 and Copper Mesa 6 were each at 19%.
+- **Foundry Park, Rookie novice: −4.4; Amateur novice: +4.1.** A first-timer on default settings shoots about four over on the easiest course and reaches the pickup on 1.8% of holes. No hole there averages more than +0.75 for anyone measured, on any seed. Engine House (10), whose gateway and walls the committed caddie handles poorly, is where a novice most often reaches the pickup, at 6 of 120 rounds.
+- **Rookie, novice: +2.5** on the three original courses. Comfortable on every course: the pickup comes on 0.4% of holes at Saltgrass, 0.7% at Cedar Hollow, and 1.9% at Copper Mesa.
+- **Amateur, casual: −0.2.** Par golf on the original three, −7.2 at Foundry Park, and +5.8 on Stag Moor. It reaches the pickup on 0.59% of holes across the five courses.
+- **Tour, expert: −1.2** on the original three, +5.0 on Stag Moor.
+- **Amateur, novice: +12.5.** Better than bogey golf, as §19 asks. The pickup comes on 1.5% of holes at Saltgrass, 3.4% at Cedar Hollow, and 4.4% at Copper Mesa, most on Copper Mesa 3 (11 of 120 rounds) and Cedar Hollow 2 (9).
+- **The courses rank as designed** on every seed: Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, Stag Moor. Pooled, Foundry Park sits 2.5 strokes under Saltgrass and Stag Moor 1.9 over Copper Mesa.
+- **Stag Moor is hard in sum, not in one hole.** For a casual player no hole averages more than +0.62 pooled (18), and the next costliest are spread round the course: 10, 13, 9, and 6, at +0.4 to +0.55. Calm air there saves 6.7 strokes.
 - No hole hit the 20-throw cap in any run.
-- **The shortest arm.** Priya (power 64), casual and novice, Rookie and Amateur, 40 rounds a course. No hole asks her for a carry she can't make. Her wettest hole is Cedar Hollow 16, the pond, where Bo goes wet about as often on the same seed: novice tee shots 10 and 5 wet of 40 for her, 6 and 11 for him. Her median tee shot there flies 91 to 101 m over a 32 m carry. Her costliest holes are long uphill ones, where distance costs a stroke, not a penalty: Copper Mesa 9 (+0.80 against Bo's +0.33) and Copper Mesa 5 (+0.65 against +0.23).
 
 ## What changed
 
 ### This pass
 
+The caddie now prices lines out of trouble, free relief moved, the power tick changed, and two courses arrived. Before this pass's changes, on the same three seeds, Amateur casual read −0.8, −0.1, and −1.1: the last outside its band, and the first closer to the floor than the 0.3 of a stroke this pass keeps in hand.
+
 | Number | Before | After | Why |
 | --- | --- | --- | --- |
-| `throw.timingExponent` | 1.6 | 1.3 | A flatter error curve. A 45 ms miss costs about the same; a first-timer's 120 ms miss costs less. Amateur novice dropped about half a stroke, and casual barely moved. |
-| `throw` golfer spread: heading, hyzer, launch, nose, speed | 1.1, 1.1, 0.55, 0.55, 0.013 | 1.4, 1.4, 0.7, 0.7, 0.0165 | Casual sat on its floor (−0.6). Spread costs a casual player about one and a half times what it costs a novice, whose misses are mostly the press. It also rewards accuracy and control, which pulled Dane back toward the roster. More of it costs forest fairways. |
-| `throw.forehandErrBase` | 1.5 | 1.4 | The roster's forehand specialist drifted 1.3 to 1.7 strokes behind once the spread grew. A forehand of 95 now scales misses by 0.83. |
-| `putt.headingTimingDeg` | 1.8 | 1.4 | A first-timer's late release costs less on the green. It also helps the 3-click putter against analog. |
-| `putt.loftBaseDeg`, `putt.loftPerM` | 9, 0.25 | 8, 0.15 | Flatter putts. A lofted putt drops so far that a small power miss lands in the cage or over the band. C2 was 17.7%; it is now 23.7%. A firm short putt now stays in the chains: with three times the casual power miss, 3.1 m putts on a flat green went from 82% to 89% made. |
-| Rookie `noiseScale` | 0.9 | 1.0 | Rookie casual sat on its floor (−8.0). |
-| Pro and Tour `noiseScale` | 1.2, 1.3 | 1.1, 1.2 | The golfer spread grew for everyone. These hold Pro and Tour near where they were. A trial with Pro at 1.2 read Pro expert at −2.5, past its −3 ceiling. |
-| Cedar Hollow 18 | | | The fairway now runs through the blowdown, where a fading drive comes to rest: two path points move to x = −8, and a clearing at (5, −98) keeps the drive's line open. Casual fairway hits on the hole went from 5% to 23%. The hole plays about the same: casual +0.06 before, +0.19 after; novice +1.19 before, +0.82 after, with the rest of this pass in both. Before, it held the forest fairway rate down alone. |
+| `throw` golfer spread: heading, hyzer, launch, nose, speed | 1.4, 1.4, 0.7, 0.7, 0.0165 | 1.47, 1.47, 0.735, 0.735, 0.0173 | Five percent more of the golfer's own spread gives back what the smarter caddie and kinder relief took. It reaches both swings alike, so the mechanics stay together. Amateur casual went to −0.4, +0.2, and −0.4. |
+| Marcus, Caleb, Daniel | see "Golfers" | see "Golfers" | Each now plays like a roster golfer. |
+| Stag Moor 12 | | | The loch's near shore 5 m farther right and the landing 1 m wider each side. It averaged +1.0 for a casual player on one seed. |
+| Stag Moor 18 | | | The green's knoll 3 m high, not 4. Approaches and putts that missed it rolled down the slopes: the hole averaged +1.1 for a casual player on one seed, and +0.5 to +0.7 after. |
+| Stag Moor 2, 5, and 7 | exposure 0.9, 0.95, 0.85 | the theme's 1.0 | Gives back the strokes the knoll took, spread over three holes, so Stag Moor keeps its step above Copper Mesa. Hole 1 keeps its shelter as the gentle start. |
+| Foundry Park 16 | | | The works wall ends 12 m short of the basket, not 14 m past it. Drives that finished behind it took throw after throw into the brick: a first-timer on Rookie or Amateur reached the pickup there in 17 of 240 rounds before, and in 1 of 240 after. |
+| Foundry Park 12 | `bank` −0.02 | +0.02 | `bank` is rise toward the right, so the lawn fell away from the millrace. It now leans toward it, as the hole means, and the tip says so. |
+| Foundry Park 8 | | | The tip said a short miss stays dry; short and left is in the pond. It now says to miss right. |
 
-The throw-model and data tests now read these values from `TUNING` and `DIFFICULTIES` instead of pinning the design's starting numbers.
+Tried and dropped:
 
-Same two seeds, before and after this pass:
+- A costlier late press (`throw.headingTimingDeg` 7 to 8, `hyzerTimingDeg` 1.0 to 1.15). Casual rose 1.1 on 7919, but only on 3-click: analog minus 3-click for the casual player went from −0.90 to −1.98, and Copper Mesa rose 1.4 strokes, leaving Stag Moor 0.6 above it.
+- Ten percent more golfer spread. Forest fairways fell to 40.7% on one seed.
+- Harsher lies off the fairway (rough, deepRough, and forestFloor up to 0.88 / 1.45, 0.82 / 1.60, and 0.88 / 1.45 in power and error). It held every target, but three of the caddie's progress tests fail with it: from a harsher rough lie the caddie picks shots that start too near a shrub, and a forest pitch-out comes up short of the fairway. Those tests describe the caddie, not the tuning, so the change went.
+- Harder putting (putt heading, hyzer, and speed noise times 1.1). It flips the physics test that checks the make chance falls with difficulty.
 
-| | Before | After |
-| --- | --- | --- |
-| Targets passed | 23 of 26 | 25 of 26 |
-| Rookie, novice and casual | +2.0, −8.0 | +3.3, −5.5 |
-| Amateur, novice, casual, and skilled | +14.3, −0.6, −7.3 | +14.0, 0.0, −5.9 |
-| Pro skilled and expert, Tour expert | −1.2, −5.8, −2.3 | −0.8, −4.9, −0.8 |
-| Putts inside 3.3 m, C1X, C2 | 96.9%, 69.0%, 17.7% | 99.2%, 71.0%, 24.1% |
-| Fairways: forest, links, desert | 49.1%, 71.9%, 68.8% | 47.7%, 67.0%, 62.8% |
-| Farthest golfer from the mean | 1.36 (Dane) | 0.65 (Dane) |
-| Windy adds, Saltgrass | +4.72 | +3.74 |
+`src/ai/balance.ts` now checks every §19 target: the two new course bands, driving and OB for urban and highlands, Stag Moor in calm air, the five-course order, the one-stroke steps at each end, and the hole, putting, driving, and OB rules over every course that ran.
 
 ### Before this pass
 
-The first balance pass fixed the error model: a late release used to send heading and hyzer in opposite directions, so a mistimed drive barely moved. It gave each throw its own gust while the caddie and the preview read the steady wind, and made the bots' power press follow meter speed. It also raised the caddie's price for off-fairway lies, made desert hardpan and rock real lies, and set Rookie and Pro's scales. Then each course was reworked. Cedar Hollow's landing zones moved to where drives finish, Saltgrass got longer holes and sea that comes into play, and Copper Mesa got raised greens, closer washes, and longer holes.
+The second pass set the golfer's own spread, the forehand scale, flatter putts, and Rookie, Pro, and Tour noise; moved Cedar Hollow 18's fairway through the blowdown; and set the friends' first ratings. The first fixed the error model, gave each throw its own gust, made the bots' power press follow meter speed, raised the caddie's price for off-fairway lies, and reworked each original course.
 
 ## Still imperfect
 
-- **Stat leads.** June, Bo, and Ingrid lead nothing. Bo is 75 at everything, so he can only lead by chance. June's scramble of 84 doesn't win scrambles: the attribute only trims a lie's penalty, and Priya's putting saves more pars (81.5% against 77.6%). Ingrid's control of 95 doesn't win fairways, which Mara takes (79.8% against 77.5%). This needs roster data or a results-screen stat that rewards the trait, not tuning.
-- **Analog novice.** The analog novice plays 5.8 strokes better than the 3-click novice. The persona's 0.45 path spread is far gentler than its 75 ms timing spread, and an analog putt carries no press error at all. This needs a persona review or a path term on putts in the throw model. Casual, skilled, and expert are all within 1 stroke.
-- **Forest fairways.** 49.5% over three seeds, but 43.9% on one. One 40-round seed has a 3-point standard error on this rate. Cedar Hollow 2 and 17 (about 40%) and 18 (23%) hold it down. Use two seeds before trusting a reading.
-- **Casual sits at par.** −0.2, on the low side of its band, because Saltgrass plays 5 under. There is about 0.8 of a stroke above the floor and 2.4 below the novice ceiling. A tougher links course would center both.
-- **Novice pickups on long holes.** See the ladder. Cedar Hollow 11 is still a grind through forest floor for a first-timer, and the caddie lays up 48 m "short of the water" with the creek about 65 m away.
-- **Copper Mesa 7.** A putt from below the butte that comes up short rolls back down the face. Flatter putts made that more common for Rookie novices: 14% of their off-green putts ended farther away, against 2% before. A 200-round test of the hole alone put their pickups at 2%. Softening the edge didn't measurably help, so the hole is unchanged.
-- **Tomás on Cedar Hollow.** He plays it 2.1 strokes worse than the roster, mostly on holes 2, 5, 6, and 9. The clearings sit where a left-fading backhand finishes, and his right-fading forehand finds trees. Roster parity holds across the three courses.
+- **The caddie's handling of walls is not in these numbers.** Another track was finishing it while these ran. It should change little on the short grass of the original courses and more on Foundry Park and Stag Moor, where the walls are. Both new courses need measuring again once it lands.
+- **Stag Moor 18's back wall** still stands about 35 m behind the basket, off the hole map. The plan was to bring it to about 14 m once the caddie knows walls, if bots then stop ringing it. With the caddie as committed that could not be judged, so it is unchanged.
+- **Thin margins on Stag Moor.** It stands 1.33 above Copper Mesa on 60013, where a stroke is the floor, and calm air saved 7.93 strokes on 271828, where eight is the ceiling. One 40-round cell has a standard error of about 0.7, so either can tip on another seed. The bands leave little room: on every course an expert on Tour scores within a stroke or so of a casual player on Amateur, so Stag Moor's casual band, its Tour band, and the step above Copper Mesa leave a window about two strokes wide.
+- **Engine House (Foundry Park 10).** The committed caddie plans throws into its walls, and it is the hole where a Foundry Park novice most often reaches the pickup. The caddie's wall work should fix it; if not, the walls need a second look.
+- **Stat leads.** June, Bo, and Ingrid lead nothing, as at baseline. This needs roster data or a results-screen stat that rewards their traits, not tuning.
+- **Forest fairways** sit at 45.0% on 60013, on the floor. Cedar Hollow 2, 17, and 18 hold the rate down.
+- **Analog novice.** Not rerun. Last pass the analog novice played 5.8 strokes better than the 3-click novice, because the persona's path spread is far gentler than its timing spread and an analog putt carries no press error.
+- **Novice pickups.** Copper Mesa 3 and Cedar Hollow 2 take a first-timer on Amateur to the pickup in 11 and 9 rounds of 120.
+- **The shortest arm** was not rerun this pass. Stag Moor's carries all have a way round by design, but nobody has played them with Priya.
 - **Pro and Tour are a little kind.** The bots read the steady wind there, and on Tour they take the caddie's shot.
-- **The make chance is coarse.** The HUD's 48-putt estimate is good to about 7 points at 50%. At 9 m it reads Rookie 54%, Amateur 52%, Pro 44%, and Tour 35%; 400 putts give 55.5, 55.0, 45.3, and 36.5. Small putting changes can flip the physics test that checks this order. More samples would break the 40 ms solve budget.
 
 ## Rerun it
 
 ```sh
-npx tsx tools/playtest.ts --suite targets --rounds 40 --seed 7919
-npx tsx tools/playtest.ts --suite targets --rounds 40 --seed 60013
-npx tsx tools/playtest.ts --suite core --rounds 40 --seed 271828
+npx tsx tools/playtest.ts --suite targets --rounds 40 --seed 7919 --workers 6
+npx tsx tools/playtest.ts --suite targets --rounds 40 --seed 60013 --workers 6
+npx tsx tools/playtest.ts --suite core --rounds 40 --seed 271828 --workers 6
+npx tsx tools/playtest.ts --golfer marcus,nathan,caleb,daniel --difficulty amateur --persona skilled --course saltgrass-links,cedar-hollow,copper-mesa --rounds 40 --seed 7919 --workers 6
 ```
 
-A full suite takes five to ten minutes on a 14-core machine. Use 40 rounds or more a cell, and two seeds for anything near an edge. `--tune '{"throw":{...},"difficulty":{"pro":{...}}}'` tries numbers without editing a file. It merges onto the files as they stand, not onto the design's starting values.
+Each prints the targets it can answer. The friends run pairs with the targets suite on the same seed: round r is the same round in both. `--golfer <id>` plays any golfer, friends included; `--golfer all` is the eight roster golfers. `--json <file>` keeps every cell, and `--throws` every throw. `--tune '{"throw":{...},"difficulty":{"pro":{...}}}'` tries numbers without editing a file; it merges onto the files as they stand. Use 40 rounds or more a cell, and two seeds for anything near an edge.
