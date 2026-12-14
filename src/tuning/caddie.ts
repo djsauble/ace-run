@@ -68,17 +68,61 @@ export interface CaddieTuning {
   shortLayupFrac: number;
   /** Off the fairway, open spots are sought all around the lie at these distances (m). */
   fanDistancesM: number[];
+  /**
+   * Off the short grass every straight line out of the lie is priced (lines.ts): this many lines in
+   * a fan, each with throws ending at these distances (m).
+   */
+  fanLines: number;
+  lineStopsM: number[];
+  /** A line less likely than this to pass untouched is a gap to thread: said so, and flown low. */
+  gapClear: number;
+  /** A priced line flies 1 m over the lie, rising at lineRiseDeg to lineCapM over it (m). */
+  lineRiseDeg: number;
+  lineCapM: number;
+  /** Rising ground ends a line only where a lofted throw (lobRiseDeg, to lobCapM over the lie) would meet it too. */
+  lobRiseDeg: number;
+  lobCapM: number;
+  /** Disc radius, so a gap is measured from the rim (m). */
+  rimM: number;
+  /**
+   * A throw's first startM meters are open when they pass every shrub, trunk, rock, and low crown
+   * with startRoomM to spare past the rim, plus startSpread per meter out (m).
+   */
+  startM: number;
+  startRoomM: number;
+  startSpread: number;
+  /**
+   * Off the short grass a throw never starts through trouble when an open line also makes
+   * progress. When none does, a start that is not open is priced: this chance that a real throw
+   * clips there and gets nowhere. Measured off the short grass: about half of casual and novice
+   * throws whose start is not open clip in the first 8 m, against 2 to 4% of open ones.
+   */
+  startClipChance: number;
   /** Angles tried on the best shapes (deg). */
   hyzerVariantsDeg: number[];
-  /** Launch change for a low line under the crowns (deg). */
+  /** Launch change for a low line under the crowns, and for a high one over a bank or a shrub (deg). */
   lowLaunchDeg: number;
+  highLaunchDeg: number;
   /** Strokes added for the golfer's other style, so it wins only when clearly better. */
   otherStylePenalty: number;
   /** Strokes added for a tomahawk or thumber, the escape shots. */
   overhandPenalty: number;
-  /** When the best shot covers less than this share of the way to its target, try overhands, with this many extra probes. */
+  /**
+   * When the best shot covers less than this share of the way to its target, or leaves no fewer
+   * expected strokes than the lie (less stallMargin), try a high launch and overhands, with this
+   * many extra probes.
+   */
   escapeShare: number;
+  stallMargin: number;
+  /** Off the short grass, also try them when the best shot saves fewer strokes than this. */
+  escapeCut: number;
   escapeProbes: number;
+  /**
+   * When the full preview of the chosen shot makes no progress after all, this many more probes
+   * for a spot with a clear look and for escapes, and this many more full previews.
+   */
+  rescueProbes: number;
+  rescueFull: number;
   /** Strokes per degree of hyzer or anhyzer: a flat throw is easier to repeat. */
   anglePenaltyPerDeg: number;
   /** Extra sideways spread per radian between the aim and where it rests: big curves are touchy. */
@@ -151,14 +195,31 @@ export const caddieTuning: CaddieTuning = {
   layupStepM: 8,
   layupTargets: 2,
   fanDistancesM: [12, 25, 40, 60],
+  fanLines: 36,
+  lineStopsM: [12, 20, 30, 42, 56, 72, 90, 110, 135, 165, 200, 240],
+  gapClear: 0.85,
+  lineRiseDeg: 10,
+  lineCapM: 4,
+  lobRiseDeg: 20,
+  lobCapM: 6,
+  rimM: 0.11,
+  startM: 8,
+  startRoomM: 0.2,
+  startSpread: 0.03,
+  startClipChance: 0.45,
   shortLayupFrac: 0.75,
   hyzerVariantsDeg: [18, -15],
   lowLaunchDeg: -4,
+  highLaunchDeg: 10,
   otherStylePenalty: 0.12,
   anglePenaltyPerDeg: 0.002,
   overhandPenalty: 0.15,
   escapeShare: 0.35,
-  escapeProbes: 8,
+  stallMargin: 0.02,
+  escapeCut: 0.25,
+  escapeProbes: 12,
+  rescueProbes: 10,
+  rescueFull: 2,
   riskCurveFrac: 0.25,
   lowPowerPenalty: 0.35,
   lowPowerFloor: 0.6,

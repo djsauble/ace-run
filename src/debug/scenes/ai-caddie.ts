@@ -5,8 +5,8 @@
  *   /?scene=ai-caddie&course=cedar-hollow&hole=9&golfer=bo[&difficulty=amateur][&persona=casual][&n=60][&seed=1][&wind=default][&lie=x,z]
  *
  * Lime: the caddie's perfect line for each throw, ending at the planned rest. White dashes: the
- * throw as flown. Dots: casual drives from the tee, by outcome (a wall counts before a tree). With
- * `lie`, the caddie's plan from that spot too, in sky blue, with its note at the top of the panel.
+ * throw as flown. Dots: casual drives from the tee, by outcome. With `lie`, the caddie's plan from
+ * that spot too, in sky blue, with its note at the top of the panel.
  */
 import { executePlan, PERFECT_PERSONA, planShot, simulateRoundWith, type ThrowTrace } from '../../ai';
 import { PLAYER_COLORS } from '../../core/constants';
@@ -29,7 +29,6 @@ const OUTCOME = {
   fairway: '#FAF9F6',
   rough: '#F2A541',
   tree: '#E86A92',
-  wall: '#9B8CF2',
   ob: '#B8432F',
 } as const;
 
@@ -83,10 +82,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     const r = simulateThrow(world, tee.wind, disc, release, { seed: hashSeed(seed, 'scatterSim', i) });
     const p = r.rest.position;
     const tree = r.events.some((e) => e.type === 'trunk' || e.type === 'foliage');
-    const wall = r.events.some((e) => e.type === 'wall');
     const ob = r.rest.inWater || world.obAt(p.x, p.z) === 1;
     const s = r.rest.surface;
-    drives.push({ rest: p, kind: ob ? 'ob' : wall ? 'wall' : tree ? 'tree' : s === 'fairway' || s === 'green' ? 'fairway' : 'rough' });
+    drives.push({ rest: p, kind: ob ? 'ob' : tree ? 'tree' : s === 'fairway' || s === 'green' ? 'fairway' : 'rough' });
   }
 
   // The caddie from a spot the URL names, in the tee's wind.
@@ -222,7 +220,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     list.append(li);
   });
   panel.append(list);
-  const counts = { fairway: 0, rough: 0, tree: 0, wall: 0, ob: 0 };
+  const counts = { fairway: 0, rough: 0, tree: 0, ob: 0 };
   let dist = 0;
   for (const d of drives) {
     counts[d.kind]++;
@@ -231,7 +229,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const sum = document.createElement('div');
   sum.innerHTML = `<div style="font-size:17px;margin-bottom:4px">${n} ${persona.label.toLowerCase()} drives: ${escape(plan.note)}</div>`
     + `<div>${legend(OUTCOME.fairway, `fairway or green ${counts.fairway}`)} ${legend(OUTCOME.rough, `rough ${counts.rough}`)} `
-    + `${legend(OUTCOME.tree, `touched a tree ${counts.tree}`)} ${legend(OUTCOME.wall, `met a wall ${counts.wall}`)} ${legend(OUTCOME.ob, `out or wet ${counts.ob}`)}</div>`
+    + `${legend(OUTCOME.tree, `touched a tree ${counts.tree}`)} ${legend(OUTCOME.ob, `out or wet ${counts.ob}`)}</div>`
     + `<div style="opacity:.75;margin-top:4px">mean ${(dist / n).toFixed(0)} m · round ${roundMs.toFixed(0)} ms</div>`;
   panel.append(sum);
   root.append(panel);

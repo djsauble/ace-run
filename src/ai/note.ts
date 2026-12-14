@@ -5,7 +5,7 @@
 import type { DiscDef, ShotSetup } from '../core/types';
 
 export type TargetKind = 'basket' | 'layup' | 'punch';
-export type LayupReason = 'reach' | 'water' | 'ob' | 'corner' | 'trees' | 'mando' | null;
+export type LayupReason = 'reach' | 'water' | 'ob' | 'corner' | 'trees' | 'gap' | 'over' | 'mando' | null;
 
 export interface ShotNoteInput {
   disc: DiscDef;
@@ -68,6 +68,8 @@ export function shotNote(n: ShotNoteInput): string {
       case 'ob': parts.push('Lay up. Out of bounds is in range.'); break;
       case 'corner': parts.push('Lay up to the corner.'); break;
       case 'trees': parts.push(n.kind === 'punch' ? 'Punch out to the fairway.' : 'Leave a clear look.'); break;
+      case 'gap': parts.push(n.kind === 'punch' ? 'Keep it low. Get out of trouble.' : 'Keep it low through the gap.'); break;
+      case 'over': parts.push(n.kind === 'punch' ? 'Get it up and out of trouble.' : 'Up and over the trouble.'); break;
       case 'mando': parts.push('Respect the mando.'); break;
       default: parts.push(pct >= 95 ? 'Full power. Find the fairway.' : `${pct} percent. Find the fairway.`);
     }

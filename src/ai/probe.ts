@@ -8,13 +8,14 @@
  */
 import { clamp, dirToHeading, dist2D } from '../core/math';
 import type {
-  CaddieContext, DiscDef, FlightPrediction, MandoGate, ShotSetup, SurfaceType, TreeInstance, Vec2, Vec3,
+  CaddieContext, DiscDef, FlightPrediction, MandoGate, RockInstance, ShotSetup, SurfaceType, TreeInstance, Vec2, Vec3,
 } from '../core/types';
 import { predictFlightDetailed, PERFECT } from '../physics/predict';
 import { simulateThrow } from '../physics/sim';
 import { attributeScale, computeRelease, perfectSwing } from '../physics/throwModel';
 import { TUNING } from '../tuning';
 import { branchiness, canopyRadiusAt, expectedStrokes, type FieldInfo } from './field';
+import { obstacleAt, obstacleRelief, RELIEF_TOUCH_M } from '../game/relief';
 
 export interface Probe {
   setup: ShotSetup;
@@ -38,6 +39,10 @@ export interface Probe {
   /** The same for shrubs, which stop a disc dead. */
   shrub: number;
   shrubAt: Vec3 | null;
+  /** The flight's first meters keep clear of every shrub, trunk, rock, and low crown; null until asked (opens). */
+  startOpen: boolean | null;
+  /** The flight's first meters touch a shrub, trunk, or rock, rim to bark; null until asked (startsThrough). */
+  startThrough: boolean | null;
   mando: MandoGate | null;
   /** Where a penalty throw would play from. */
   relief: Vec3 | null;
@@ -142,6 +147,8 @@ function finish(
     canopyAt: null,
     shrub: 0,
     shrubAt: null,
+    startOpen: null,
+    startThrough: null,
     mando,
     relief,
     dist: dist2D(lie.x, lie.z, rest.x, rest.z),
@@ -155,6 +162,61 @@ function finish(
   probe.shrub = cx.shrubChance;
   probe.shrubAt = cx.shrubAt;
   return probe;
+}
+
+const startTrees: TreeInstance[] = [];
+const startRocks: RockInstance[] = [];
+
+/** Whether a probe's first meters are open, worked out once and only when the search asks. */
+export function opens(info: FieldInfo, lie: Vec3, p: Probe): boolean {
+  if (p.startOpen === null) p.startOpen = startOpen(info, lie, p.points, p.count);
+  return p.startOpen;
+}
+
+/** Whether a probe's first meters go through a shrub, trunk, or rock rather than only close past it. */
+export function startsThrough(info: FieldInfo, lie: Vec3, p: Probe): boolean {
+  if (p.startThrough === null) p.startThrough = !startOpen(info, lie, p.points, p.count, true);
+  return p.startThrough;
+}
+
+/**
+ * Whether the first startM meters of an air path pass every shrub, trunk, rock, and crown with room
+ * to spare, or with `tight`, every shrub, trunk, and rock with no room past the rim.
+ */
+export function startOpen(info: FieldInfo, lie: Vec3, pts: Float32Array, n: number, tight = false): boolean {
+  const w = info.world;
+  const c = TUNING.caddie;
+  for (let i = 0; i < n; i++) {
+    const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2];
+    const s = Math.hypot(x - lie.x, z - lie.z);
+    if (s > c.startM) break;
+    const room = tight ? c.rimM : c.startRoomM + c.startSpread * s + c.rimM;
+    if (w.trees.length) {
+      w.treesNear(x, z, info.maxCanopy + room, startTrees);
+      for (let k = 0; k < startTrees.length; k++) {
+        const t = startTrees[k];
+        const d = Math.hypot(x - t.x, z - t.z);
+        if (y > t.y + t.height + 0.1) continue;
+        // A shrub is a crown from the ground up: over its shoulder the disc is clear.
+        // A tree's crown is a branch-strike chance, priced on its own, not a wall to go through.
+        const crown = tight && t.archetype !== 'shrub' ? 0 : canopyRadiusAt(t, y);
+        if ((crown > 0 && d < crown + room) || (t.archetype !== 'shrub' && d < t.trunkRadius + room)) {
+          startTrees.length = 0;
+          return false;
+        }
+      }
+      startTrees.length = 0;
+    }
+    w.rocksNear(x, z, room + 0.5, startRocks);
+    for (let k = 0; k < startRocks.length; k++) {
+      const r = startRocks[k];
+      const a = r.radius + room;
+      const b = r.radius * r.squash + room;
+      if (((x - r.x) ** 2 + (z - r.z) ** 2) / (a * a) + ((y - r.y) ** 2) / (b * b) < 1) { startRocks.length = 0; return false; }
+    }
+    startRocks.length = 0;
+  }
+  return true;
 }
 
 export interface CanopyExposure {
@@ -298,7 +360,7 @@ export function scoreProbe(ctx: CaddieContext, info: FieldInfo, p: Probe, extras
   else if (p.inBasket) center = 0;
   else if (p.restOb === 1) center = t.obPenalty + expectedStrokes(info, p.relief!.x, p.relief!.z);
   else {
-    center = expectedStrokes(info, p.rest.x, p.rest.z) + (t.lieCost[p.restSurface] ?? 0);
+    center = restCost(ctx, info, p);
     if (p.restOb === 2) center += t.hazardPenalty;
   }
   // Trouble on the way costs whatever the miss distribution looks like, so it is not weighted.
@@ -381,6 +443,21 @@ export function scoreProbe(ctx: CaddieContext, info: FieldInfo, p: Probe, extras
   return cost;
 }
 
+/**
+ * Strokes from a planned rest. One in a shrub or against a trunk or rock plays from wherever free
+ * relief puts it, which may be right back where the throw began.
+ */
+function restCost(ctx: CaddieContext, info: FieldInfo, p: Probe): number {
+  const t = TUNING.caddie;
+  const w = ctx.world;
+  const r = p.rest;
+  if (obstacleAt(w, r.x, r.z, RELIEF_TOUCH_M)) {
+    const to = obstacleRelief(w, r, ctx.lie.position)?.to;
+    if (to) return expectedStrokes(info, to.x, to.z) + (t.lieCost[w.surfaceAt(to.x, to.z)] ?? 0);
+  }
+  return expectedStrokes(info, r.x, r.z) + (t.lieCost[p.restSurface] ?? 0);
+}
+
 const near = new Map<number, { gap: number; s: number; x: number; z: number; side: number }>();
 
 /**
@@ -412,7 +489,7 @@ function treeRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, center: number,
       // Distance from the trunk axis to this segment of the line.
       let u = seg > 1e-6 ? ((tr.x - ax) * (bx - ax) + (tr.z - az) * (bz - az)) / (seg * seg) : 0;
       u = u < 0 ? 0 : u > 1 ? 1 : u;
-      const d = Math.hypot(ax + (bx - ax) * u - tr.x, az + (bz - az) * u - tr.z) - tr.trunkRadius - 0.11;
+      const d = Math.hypot(ax + (bx - ax) * u - tr.x, az + (bz - az) * u - tr.z) - tr.trunkRadius - t.rimM;
       const prev = near.get(tr.id);
       if (!prev || d < prev.gap) {
         // Which side of the line: the sign of the cross product of the travel and the trunk offset.
