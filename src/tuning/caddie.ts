@@ -98,6 +98,79 @@ export interface CaddieTuning {
    * throws whose start is not open clip in the first 8 m, against 2 to 4% of open ones.
    */
   startClipChance: number;
+  /**
+   * Walls (DESIGN §8). A look over or past a wall needs wallLookClearM over its top or under a
+   * lintel, and a trunk's room beside an end. A priced line over a wall flies wallStartM over the
+   * lie, rising at wallRiseDeg, no higher than wallApexFrac of the throw, and comes down to its stop
+   * at wallDescentDeg. A poor throw misses high or low by wallSpreadV times its sideways spread:
+   * measured for casual and skilled bots, 0.2 to 0.3 of the caddie's sideways spread.
+   */
+  wallLookClearM: number;
+  wallStartM: number;
+  wallRiseDeg: number;
+  wallApexFrac: number;
+  wallDescentDeg: number;
+  wallSpreadV: number;
+  /**
+   * A wall the usual line does not clear may still go under a lofted one (the high launch): it
+   * flies a meter over the lie rising at wallLoftRiseDeg, peaks at wallLoftApexFrac of the throw
+   * (no higher than wallLoftCapM), and drops to its stop at wallLoftDescentDeg. Measured for a
+   * 30° approach: 2.4 m up 3 m out, 3.8 m at 6 m, a peak a quarter of the throw, and a fall steeper
+   * than 45°: the shape of a throw launched wallLaunchDeg over the usual. Its height misses by
+   * wallLoftSpread times the usual line's.
+   */
+  wallLoftRiseDeg: number;
+  /** Launch change for that lofted throw over a wall (deg). */
+  wallLaunchDeg: number;
+  wallLoftApexFrac: number;
+  wallLoftCapM: number;
+  wallLoftDescentDeg: number;
+  wallLoftSpread: number;
+  /**
+   * Walls are priced with the caddie's spread times this, sideways and in length. Measured against
+   * casual throws in gusty wind on both walled courses: at 1 the priced strike chance ran 1.7 times
+   * the real one.
+   */
+  wallSpread: number;
+  /** Sideways spread per meter of throw that gusts add for walls, per m/s of steady crosswind. */
+  wallGustSpread: number;
+  /** A line to the basket a real throw meets a wall on more often than this is not clear. */
+  wallBlockChance: number;
+  /** A wall this many long-spreads past a planned rest is in reach of a throw that runs long. */
+  wallRunoutSd: number;
+  /** Extra room past a wall, beside, over, or under it, for a throw's first startM meters to be open (m). */
+  wallStartRoomM: number;
+  /** A wall runs on where a trunk stops: one this far off a flight (m) can still be met by a wide miss. */
+  wallRiskReachM: number;
+  /** Strokes a wall strike costs past where it leaves the disc: a lie at the foot of a wall is a poor one. */
+  wallHitLoss: number;
+  /**
+   * Strokes lost to resting within wallFootM (m) in front of a run of wall too close to throw over
+   * it: measured from noisy hole-outs at the foot of a dyke against a few meters back.
+   */
+  wallFootLoss: number;
+  wallFootM: number;
+  /** A plan whose perfect throw meets a wall gives way to one that misses every wall and costs no more than this over it. */
+  wallSwapCost: number;
+  /** Wall-free air probes previewed at most when every finalist meets a wall. */
+  wallSwapTries: number;
+  /** A plan whose long throws meet a wall past the rest this often is tried shorter too. */
+  wallShortChance: number;
+  /**
+   * A plan whose throws meet a wall beside its line this much more often on one side than the
+   * other is tried with its line moved these distances away from it where it passes (m).
+   */
+  wallShiftChance: number;
+  wallShiftM: number[];
+  /** Openings in a wall toward the basket tried as targets, each played at least this far past the wall (m). */
+  openingTargets: number;
+  openingPastM: number;
+  /** Off the short grass, rising ground this close in front of the lie (m) blocks the basket as a crown does. */
+  frontM: number;
+  /** A plan whose throws meet some wall this often is also tried on a higher launch. */
+  wallLoftChance: number;
+  /** A missed putt passes this far wide of the pole (m), on to whatever wall stands behind. */
+  puttMissM: number;
   /** Angles tried on the best shapes (deg). */
   hyzerVariantsDeg: number[];
   /** Launch change for a low line under the crowns, and for a high one over a bank or a shrub (deg). */
@@ -123,6 +196,14 @@ export interface CaddieTuning {
    */
   rescueProbes: number;
   rescueFull: number;
+  /** New targets the rescue flies at most: a clear look, and the cheapest priced lines. */
+  rescueLines: number;
+  /**
+   * An air probe resting this close (m) to one whose full preview was stopped well short, and
+   * leaving within this heading of it (rad), is not previewed.
+   */
+  wrongRestM: number;
+  wrongHeadingRad: number;
   /** Strokes per degree of hyzer or anhyzer: a flat throw is easier to repeat. */
   anglePenaltyPerDeg: number;
   /** Extra sideways spread per radian between the aim and where it rests: big curves are touchy. */
@@ -207,6 +288,37 @@ export const caddieTuning: CaddieTuning = {
   startRoomM: 0.2,
   startSpread: 0.03,
   startClipChance: 0.45,
+  wallLookClearM: 0.5,
+  wallStartM: 1.5,
+  wallRiseDeg: 6,
+  wallApexFrac: 0.065,
+  wallDescentDeg: 15,
+  wallSpreadV: 0.3,
+  wallLoftRiseDeg: 20,
+  wallLaunchDeg: 20,
+  wallLoftApexFrac: 0.22,
+  wallLoftCapM: 16,
+  wallLoftDescentDeg: 45,
+  wallLoftSpread: 1.5,
+  wallSpread: 0.8,
+  wallGustSpread: 0.01,
+  wallBlockChance: 0.2,
+  wallRunoutSd: 2.5,
+  wallStartRoomM: 0.4,
+  wallRiskReachM: 16,
+  wallHitLoss: 0.35,
+  wallFootLoss: 0.45,
+  wallFootM: 3,
+  wallSwapCost: 0.7,
+  wallSwapTries: 3,
+  wallShortChance: 0.08,
+  wallShiftChance: 0.05,
+  wallShiftM: [1, 2.5],
+  openingTargets: 2,
+  openingPastM: 4,
+  frontM: 5,
+  wallLoftChance: 0.08,
+  puttMissM: 0.5,
   shortLayupFrac: 0.75,
   hyzerVariantsDeg: [18, -15],
   lowLaunchDeg: -4,
@@ -220,6 +332,9 @@ export const caddieTuning: CaddieTuning = {
   escapeProbes: 12,
   rescueProbes: 10,
   rescueFull: 2,
+  rescueLines: 3,
+  wrongRestM: 2,
+  wrongHeadingRad: 0.2,
   riskCurveFrac: 0.25,
   lowPowerPenalty: 0.35,
   lowPowerFloor: 0.6,

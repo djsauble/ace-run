@@ -9,25 +9,32 @@
  * few steering probes per disc, then angle, style, and aim-offset variants of the best shape, a
  * higher launch or an overhand when that goes nowhere, and last a full preview of the finalists.
  * When the preview of the chosen shot makes no progress after all, it flies what it left out and
- * previews that too. A throw off the short grass never starts through a shrub, trunk, or rock when
- * an open line makes progress. A fixed probe budget keeps it fast and deterministic.
+ * previews that too. A throw off the short grass never starts through a shrub, trunk, rock, or wall
+ * when an open line makes progress. A perfect throw that meets a wall is never the plan while one
+ * that misses every wall gets somewhere; walls a real throw may meet are priced in the probes (over,
+ * beside, and round the landing), and a plan near one is also tried higher, shorter, and moved
+ * away from it. A strike, or a rest, at the foot of a wall too close to throw over it is priced
+ * as the wasted throw it is. A fixed probe budget keeps it fast and deterministic.
  */
 import { CIRCLE2_M } from '../core/constants';
 import { angleDiff, clamp, dirToHeading, dist2D } from '../core/math';
 import type {
-  CaddieContext, CaddieSuggestion, DiscDef, GolferDef, HoleWorld, LieInfo, ShotSetup, ShotType, ThrowStyle, Vec3,
+  CaddieContext, CaddieSuggestion, DiscDef, GolferDef, HoleWorld, LieInfo, ShotSetup, ShotType, ThrowStyle, Vec3, WallKind,
 } from '../core/types';
-import { PERFECT, predictFlight } from '../physics/predict';
+import { PERFECT, predictFlight, predictFlightDetailed } from '../physics/predict';
 import { solvePuttDetailed } from '../physics/putt';
 import { simulateThrow } from '../physics/sim';
 import { computeRelease, defaultSetup, perfectSwing, spinSignFor } from '../physics/throwModel';
 import { STILL_AIR } from '../physics/wind';
 import { TUNING } from '../tuning';
-import { expectedStrokes, fieldInfo, type FieldInfo, firstIndexAfter, lineBlock } from './field';
+import { expectedStrokes, fieldInfo, type FieldInfo, firstIndexAfter, lineBlock, wallLook } from './field';
 import { flatWorld } from './flat';
 import { type LayupReason, puttNote, shotNote, type TargetKind } from './note';
-import { type LineStop, lineModel, spotCost, walkLine } from './lines';
-import { airProbe, canopyExposure, fullProbe, opens, type Probe, scoreProbe, startsThrough } from './probe';
+import { type LineStop, lineModel, spotCost, walkLine, wallChance } from './lines';
+import { airProbe, canopyExposure, fullProbe, opens, type Probe, puttWallCost, riskSigma, scoreProbe, startsThrough } from './probe';
+import { hasWalls } from './walls';
+import { wallPlay } from './wallPlay';
+import { wallOpenings } from './openings';
 
 /** A suggestion plus what the caddie was thinking, for tools, tests, and the debug scene. */
 export interface CaddiePlan extends CaddieSuggestion {
@@ -66,6 +73,8 @@ interface Search {
   open?: LineStop | null;
   /** Spots with a clear look, best first, for when the chosen shot turns out to go nowhere. */
   gated?: () => { p: Vec3; s: number; along: number }[];
+  /** Off the short grass with only the basket in mind: the priced lines, for the same rescue. */
+  priced?: () => Target[];
 }
 
 /** Tools may set `log` to watch the search. */
@@ -82,7 +91,8 @@ export function planShot(ctx: CaddieContext): CaddiePlan {
   let putt: CaddiePlan | null = null;
   if (!lie.onTee && lie.distanceToBasket <= CIRCLE2_M) {
     putt = planPutt(ctx, info);
-    if (putt.cost < Infinity) return putt;
+    // A putt a wall may stop is weighed against the full search.
+    if (putt.cost < Infinity && !puttByWall) return putt;
   }
   const s: Search = { ctx, info, probes: 0, full: 0, rough: !(lie.onTee || lie.surface === 'fairway' || lie.surface === 'tee' || lie.surface === 'green') };
   const plan = search(s);
@@ -98,19 +108,45 @@ function putterOf(ctx: CaddieContext): DiscDef {
   return [...ctx.bag].sort((a, b) => a.speed - b.speed)[0];
 }
 
+/** Set by planPutt: walls beside or under the putt's line cost it something. */
+let puttByWall = false;
+
 function planPutt(ctx: CaddieContext, info: FieldInfo): CaddiePlan {
   const disc = putterOf(ctx);
   const det = solvePuttDetailed(ctx.world, ctx.wind, ctx.golfer, disc, ctx.lie, ctx.difficulty);
   const sol = det.solution;
-  const pred = predictFlight(ctx.world, ctx.wind, ctx.golfer, disc, sol.setup, sol.power, ctx.lie);
+  const flown = predictFlightDetailed(ctx.world, ctx.wind, ctx.golfer, disc, sol.setup, sol.power, ctx.lie);
+  const pred = flown.prediction;
   const B = ctx.world.basket;
   const lp = ctx.lie.position;
   // A putt the solver cannot reach, or one that meets a trunk or a bush, goes to the full search.
   const cx = canopyExposure(info, pred.points, pred.count);
-  const clean = det.reachable && !pred.blocked && Math.max(cx.chance, cx.shrubChance) < 0.5;
+  // So does one that meets a wall, or with a wall in the way stops well short of the chains.
+  const walled = hasWalls(ctx.world);
+  const intoWall = walled && ((dist2D(pred.rest.x, pred.rest.z, B.x, B.z) > Math.max(3, 0.5 * ctx.lie.distanceToBasket)
+      && wallLook(info, lp.x, lp.y, lp.z, B.x, B.y, B.z) > 0)
+    || flown.result.events.some((e) => e.type === 'wall'));
+  const clean = det.reachable && !pred.blocked && !intoWall && Math.max(cx.chance, cx.shrubChance) < 0.5;
   // After a miss: usually a short comebacker, a little longer from farther out.
   const miss = 1 + (0.1 * ctx.lie.distanceToBasket) / CIRCLE2_M;
-  const cost = clean ? (1 - sol.makeChance) * miss : Infinity;
+  let cost = clean ? (1 - sol.makeChance) * miss : Infinity;
+  // A putt that passes close by a wall can be stopped by it.
+  puttByWall = false;
+  if (clean && walled) {
+    const D = Math.max(1, ctx.lie.distanceToBasket);
+    const sig = riskSigma(ctx, sol.setup, sol.power, D);
+    let priced = puttWallCost(info, pred.points, pred.count, (sig.lat - 0.3) / D, cost);
+    // A miss flies on past the basket: one just wide of the chains either side, into a wall behind?
+    const dh = Math.atan2(TUNING.caddie.puttMissM, D);
+    let struck = 0;
+    for (const side of [-1, 1]) {
+      const { result } = predictFlightDetailed(ctx.world, ctx.wind, ctx.golfer, disc, { ...sol.setup, heading: sol.setup.heading + side * dh }, sol.power, ctx.lie);
+      if (result.events.some((e) => e.type === 'wall')) struck++;
+    }
+    priced += (1 - sol.makeChance) * (struck / 2) * TUNING.caddie.wallHitLoss;
+    puttByWall = priced > cost + TUNING.caddie.stallMargin;
+    cost = priced;
+  }
   // Wind across and along the line at mid height.
   const h = dirToHeading(B.x - lp.x, B.z - lp.z);
   const w = ctx.wind.sample((lp.x + B.x) / 2, (lp.y + B.y) / 2 + 1.5, (lp.z + B.z) / 2, 0, { x: 0, y: 0, z: 0 });
@@ -222,8 +258,14 @@ function chooseTargets(s: Search, reach: number): Target[] {
   if (basketReach) out.push({ point: { ...B }, kind: 'basket', reason: null });
   caddieDebug.log?.(`targets lie ${lp.x.toFixed(1)},${lp.z.toFixed(1)} surface ${lie.surface} D ${Db.toFixed(1)} reach ${reach.toFixed(1)} basketReach ${basketReach} basketBlock ${basketBlock.toFixed(2)} trouble ${trouble}`);
 
-  const want = basketReach ? (basketBlock >= t.canopyClear ? t.layupTargets : trouble ? 1 : 0) : t.layupTargets;
-  if (want === 0) return out;
+  const onShort = lie.surface === 'fairway' || lie.surface === 'tee' || lie.surface === 'green';
+  let want = basketReach ? (basketBlock >= t.canopyClear ? t.layupTargets : trouble ? 1 : 0) : t.layupTargets;
+  // A wall the golfer's spread would meet on the way, or off the short grass a bank or cliff in
+  // front of the lie, blocks the basket as a crown does: look for other lines too.
+  if (want === 0 && hasWalls(w) && wallChance(lineModel(ctx, info), dirToHeading(B.x - lp.x, B.z - lp.z), Db) > t.wallBlockChance) want = t.layupTargets;
+  // A wall in the way of the basket: the openings in it, each played through to the spot on its
+  // line nearest the basket.
+  if (want > 0 && basketReach && hasWalls(w)) openingTargets(ctx, out, reachTo, Db);
 
   // Layups: the path ahead, as far as a clear line reaches.
   const pi = w.pathInfo(lp.x, lp.z);
@@ -264,8 +306,16 @@ function chooseTargets(s: Search, reach: number): Target[] {
     cands.sort((a, b) => a.s - b.s || b.along - a.along);
     return cands;
   };
+  // Only the basket: off the short grass the rescue still gets the spots with a clear look, and
+  // the priced lines when a bank or a cliff face stands in front of the lie.
+  if (want === 0) {
+    if (!onShort) {
+      s.gated = gated;
+      s.priced = () => (groundInWay(ctx, B) ? pricedTargets(s, [], reach, t.layupTargets, basketReach, basketBlock, trouble, gated) : []);
+    }
+    return out;
+  }
   s.gated = gated;
-  const onShort = lie.surface === 'fairway' || lie.surface === 'tee' || lie.surface === 'green';
   // Off the short grass every line is priced, not gated: a gap past a trunk is a risk with a cost.
   if (!onShort) return pricedTargets(s, out, reach, want, basketReach, basketBlock, trouble, gated);
   gated();
@@ -473,6 +523,51 @@ function wetBetween(w: HoleWorld, p: Vec3, q: Vec3): boolean {
   return false;
 }
 
+/**
+ * Targets through the openings in the walls toward the basket: on the line through the middle of
+ * each, as near the basket as that line comes, a few meters past the wall at least.
+ */
+function openingTargets(ctx: CaddieContext, out: Target[], reachTo: (p: Vec3) => number, Db: number): void {
+  const w = ctx.world;
+  const t = TUNING.caddie;
+  const lp = ctx.lie.position;
+  const B = w.basket;
+  const list = wallOpenings(w, lp, B, Db);
+  let added = 0;
+  for (const o of list) {
+    if (added >= t.openingTargets) break;
+    const ux = Math.sin(o.heading), uz = -Math.cos(o.heading);
+    const along = (B.x - lp.x) * ux + (B.z - lp.z) * uz;
+    const d = Math.max(o.at + t.openingPastM, along);
+    const x = lp.x + ux * d, z = lp.z + uz * d;
+    const p = { x, y: w.heightAt(x, z), z };
+    if (d > reachTo(p) || w.obAt(x, z) !== 0 || out.some((q) => dist2D(q.point.x, q.point.z, x, z) < 3)) continue;
+    out.push({ point: p, kind: 'layup', reason: null });
+    added++;
+    caddieDebug.log?.(`target opening ${x.toFixed(1)},${z.toFixed(1)} d ${d.toFixed(1)} wall ${o.at.toFixed(1)} width ${o.width.toFixed(1)}`);
+  }
+}
+
+/**
+ * Rising ground in front of the lie, in the way of a typical arc to a meter over `q`: a bank or a
+ * cliff face that a throw at `q` would run into in its first frontM meters.
+ */
+function groundInWay(ctx: CaddieContext, q: Vec3): boolean {
+  const w = ctx.world;
+  const lp = ctx.lie.position;
+  const len = dist2D(lp.x, lp.z, q.x, q.z);
+  if (len < 3) return false;
+  const apex = clamp(0.06 * len, 1, 9);
+  const front = Math.min(len, TUNING.caddie.frontM);
+  for (let d = 1.5; d < front; d += 1.5) {
+    const u = d / len;
+    const x = lp.x + (q.x - lp.x) * u;
+    const z = lp.z + (q.z - lp.z) * u;
+    if (w.heightAt(x, z) > lp.y + 1 + (q.y - lp.y) * u + 4 * apex * u * (1 - u) - 0.15) return true;
+  }
+  return false;
+}
+
 /** Water or OB near the basket or across the line to it. */
 function troubleNearBasket(ctx: CaddieContext): 'water' | 'ob' | null {
   const w = ctx.world;
@@ -656,6 +751,9 @@ function refine(s: Search, start: Start, target: Target, maxProbes: number, extr
 
 /* ───────────────────────────── The search ───────────────────────────── */
 
+/** `air` is where the air probe a finalist came from said it would rest. */
+type Entry = { probe: Probe; start: Start; target: Target; air?: Vec3 };
+
 function search(s: Search): CaddiePlan | null {
   const { ctx } = s;
   const t = TUNING.caddie;
@@ -670,11 +768,15 @@ function search(s: Search): CaddiePlan | null {
 
   // Coarse: a short list of discs at each target, hyzer 0, preferred style.
   const perTarget = targets.length === 1 ? t.shortlist : Math.max(2, t.shortlist - 1);
-  const bests: { probe: Probe; start: Start; target: Target }[] = [];
+  const bests: Entry[] = [];
   for (const target of targets) {
     // Out of trouble there are more lines to try: one disc each after the first.
     const discs = s.rough && target !== targets[0] ? 1 : perTarget;
+    // Over a wall only a lofted throw clears: launch it high from the start.
+    const tp0 = target.point;
+    const loft = s.info.walled && wallLook(s.info, lp.x, lp.y, lp.z, tp0.x, tp0.y, tp0.z) === 1;
     for (const start of shortlist(ctx, pref, target.point, discs)) {
+      if (loft) start.shape.launchDeg = t.wallLaunchDeg;
       const pr = refine(s, start, target, t.refineProbes);
       if (!pr) continue;
       bests.push({ probe: pr, start: { ...start, heading: pr.setup.heading, power: pr.power }, target });
@@ -697,6 +799,10 @@ function search(s: Search): CaddiePlan | null {
   // Branches overhead: try the same shape on a lower line.
   if (top.probe.canopy > 0.15 || (top.target.low && top.probe.canopy > 0.03)) {
     variants.unshift({ ...top.start, shape: { ...top.start.shape, launchDeg: t.lowLaunchDeg }, power: Math.min(1, top.start.power * 1.08) });
+  }
+  // A wall it may meet: try it higher, with room over the wall.
+  if (hasWalls(ctx.world) && top.probe.parts.wallAny > t.wallLoftChance) {
+    variants.unshift({ ...top.start, shape: { ...top.start.shape, launchDeg: t.wallLaunchDeg }, power: Math.min(1, top.start.power * 1.05) });
   }
   const otherList = shortlist(ctx, other, top.target.point, 1);
   if (otherList.length) variants.push(otherList[0]);
@@ -725,8 +831,46 @@ function search(s: Search): CaddiePlan | null {
     }
     bests.sort((a, b) => a.probe.cost - b.probe.cost);
   }
+  const walled = s.info.walled;
+  // A wall a little past the rest, which a throw that runs long meets: the same shot, shorter.
+  if (walled && bests[0].probe.parts.wallLong > t.wallShortChance && s.probes < t.maxProbes) {
+    const lead = bests[0];
+    const tp = lead.probe.rest;
+    const D = dist2D(lp.x, lp.z, tp.x, tp.z);
+    const u = 1 - Math.min(0.4 * D, lead.probe.parts.sigmaLong) / Math.max(1, D);
+    const sx = lp.x + (tp.x - lp.x) * u;
+    const sz = lp.z + (tp.z - lp.z) * u;
+    if (ctx.world.obAt(sx, sz) === 0) {
+      const short: Target = { ...lead.target, point: { x: sx, y: ctx.world.heightAt(sx, sz), z: sz } };
+      const start: Start = { ...lead.start, wantMax: false, power: lead.start.power * Math.sqrt(u) };
+      const pr = refine(s, start, short, 2);
+      if (pr) bests.push({ probe: pr, start: { ...start, heading: pr.setup.heading, power: pr.power }, target: lead.target });
+      bests.sort((a, b) => a.probe.cost - b.probe.cost);
+    }
+  }
 
-  type Entry = { probe: Probe; start: Start; target: Target };
+  // A wall close beside the line on one side, a jamb or an end: the same shot, its line moved a
+  // little away from it where it passes.
+  if (walled && Math.abs(bests[0].probe.parts.wallSide) > t.wallShiftChance && s.probes < t.maxProbes) {
+    const lead = bests[0];
+    const q = lead.probe.parts;
+    const tp = lead.probe.rest;
+    const D = Math.max(5, dist2D(lp.x, lp.z, tp.x, tp.z));
+    const h = dirToHeading(tp.x - lp.x, tp.z - lp.z);
+    for (const m of t.wallShiftM) {
+      if (s.probes >= t.maxProbes) break;
+      // Moved m meters where it passes the wall, so the rest moves in proportion.
+      const shift = -Math.sign(q.wallSide) * Math.min(0.6 * q.sigmaLat, (m * D) / Math.max(5, q.wallSideAt));
+      const sx = tp.x + Math.cos(h) * shift;
+      const sz = tp.z + Math.sin(h) * shift;
+      if (ctx.world.obAt(sx, sz) !== 0) break;
+      const moved: Target = { ...lead.target, point: { x: sx, y: ctx.world.heightAt(sx, sz), z: sz } };
+      const start: Start = { ...lead.start, heading: lead.start.heading + Math.atan2(shift, D) };
+      const pr = refine(s, start, moved, 2);
+      if (pr) bests.push({ probe: pr, start: { ...start, heading: pr.setup.heading, power: pr.power }, target: lead.target });
+    }
+    bests.sort((a, b) => a.probe.cost - b.probe.cost);
+  }
   const want = (tg: Target) => dist2D(lp.x, lp.z, tg.point.x, tg.point.z);
   const going = (p: Probe, tg: Target) => p.inBasket || p.dist >= t.escapeShare * want(tg);
   // Progress: the shot gets somewhere and leaves fewer strokes than the lie, at its planned rest
@@ -736,13 +880,13 @@ function search(s: Search): CaddiePlan | null {
   // Going nowhere (in a shrub, behind a trunk, under a bank), no better off than now, or out of
   // trouble only a little better off: try a higher launch over the trouble, then an overhand.
   const escaped = new Set<Target>();
-  const escape = (list: Target[], budget: number) => {
+  const escape = (list: Target[], budget: number, launch = t.highLaunchDeg) => {
     for (const target of list) escaped.add(target);
     for (const target of list) {
       if (s.probes >= t.maxProbes + budget) break;
       const st = shortlist(ctx, pref, target.point, 1)[0];
       if (!st) continue;
-      const high: Start = { ...st, shape: { ...st.shape, launchDeg: t.highLaunchDeg }, power: Math.min(1, st.power * 1.08) };
+      const high: Start = { ...st, shape: { ...st.shape, launchDeg: launch }, power: Math.min(1, st.power * 1.08) };
       const pr = refine(s, high, target, 2, budget);
       if (pr) bests.push({ probe: pr, start: { ...high, heading: pr.setup.heading, power: pr.power }, target });
     }
@@ -758,8 +902,9 @@ function search(s: Search): CaddiePlan | null {
   };
   {
     const b0 = bests[0];
-    if (b0.probe.shrub > 0.3 || !progress(b0.probe, b0.target) || (s.rough && here - b0.probe.cost < t.escapeCut)) {
-      escape(targets.slice(0, 2), t.escapeProbes);
+    // A wall in the way: a higher launch may carry it.
+    if (b0.probe.shrub > 0.3 || !progress(b0.probe, b0.target) || (s.rough && here - b0.probe.cost < t.escapeCut) || (walled && b0.probe.wall)) {
+      escape(targets.slice(0, 2), t.escapeProbes, walled && b0.probe.wall ? t.wallLaunchDeg : t.highLaunchDeg);
       bests.sort((a, b) => a.probe.cost - b.probe.cost);
     }
   }
@@ -780,7 +925,11 @@ function search(s: Search): CaddiePlan | null {
   }
   const anyOpen = bests.some((b) => open(b.probe));
   let hard = s.rough && bests.some((b) => open(b.probe) && progress(b.probe, b.target));
+  // A perfect throw that meets a wall is never the plan while one that misses every wall gets somewhere.
+  const wallFree = (list: Entry[]) => walled && list.some((b) => !b.probe.wall && progress(b.probe, b.target));
+  let clearOfWalls = wallFree(bests);
   const rank = (p: Probe): number => {
+    if (clearOfWalls && p.wall) return Infinity;
     if (!s.rough || !anyOpen || open(p)) return p.cost;
     if (hard && startsThrough(s.info, lp, p)) return Infinity;
     return p.cost + t.startClipChance * Math.max(0, here - p.cost + t.treeHitLoss);
@@ -808,9 +957,16 @@ function search(s: Search): CaddiePlan | null {
       const setup = { ...fp.setup };
       setup.heading += clamp(angleDiff(dirToHeading(aim.x - lp.x, aim.z - lp.z), dirToHeading(fp.rest.x - lp.x, fp.rest.z - lp.z)), -0.3, 0.3);
       let power = fp.power;
-      if (!(b.start.wantMax && power >= 1)) {
+      // A disc that lands and rolls on into a wall: land it short enough that the roll stops at the aim.
+      const lw = fp.wall;
+      const rolled = lw && dist2D(lp.x, lp.z, lw.x, lw.z) > dist2D(lp.x, lp.z, fp.landing.x, fp.landing.z) + 1;
+      if (rolled || !(b.start.wantMax && power >= 1)) {
         const th = TUNING.throw;
-        const frac = (th.swingFloor + th.swingSpan * power) * Math.pow(b.probe.dist / Math.max(1, fp.dist), 1 / t.speedExponent);
+        const landD = Math.max(1, dist2D(lp.x, lp.z, fp.landing.x, fp.landing.z));
+        const ratio = rolled
+          ? Math.max(0.3, b.probe.dist - dist2D(fp.landing.x, fp.landing.z, lw.x, lw.z) - t.rimM) / landD
+          : b.probe.dist / Math.max(1, fp.dist);
+        const frac = (th.swingFloor + th.swingSpan * power) * Math.pow(ratio, 1 / t.speedExponent);
         power = clamp((frac - th.swingFloor) / th.swingSpan, 0.05, 1);
       }
       const fp2 = fullProbe(ctx, s.info, b.probe.disc, setup, power);
@@ -818,7 +974,7 @@ function search(s: Search): CaddiePlan | null {
       scoreProbe(ctx, s.info, fp2, extrasFor(ctx, b.start.shape, power));
       if (byRank(fp2, fp) < 0) fp = fp2;
     }
-    finals.push({ probe: fp, target: b.target, start: b.start });
+    finals.push({ probe: fp, target: b.target, start: b.start, air: b.probe.rest });
   };
   for (const b of bests) {
     if (finals.length >= 2 || s.full >= t.maxFullProbes) break;
@@ -829,14 +985,27 @@ function search(s: Search): CaddiePlan | null {
   // A full preview can start differently from its air probe, so rank the finalists again.
   finals.sort((a, b) => byRank(a.probe, b.probe));
 
-  // The air probes were wrong: the shot they liked goes nowhere. Fly what was left out (a spot
-  // with a clear look, an escape over the trouble) and preview the best of the rest.
-  if (!progress(finals[0].probe, finals[0].target)) {
+  // The air probes were wrong: the shot they liked goes nowhere, or its full preview meets a wall.
+  // Fly what was left out (a spot with a clear look, an escape over the trouble) and preview the
+  // best of the rest.
+  if (!progress(finals[0].probe, finals[0].target) || (walled && finals[0].probe.wall)) {
     const budget = t.escapeProbes + t.rescueProbes;
     const fresh: Target[] = [];
-    const g = s.gated?.().find((c) => c.s < here && !targets.some((o) => dist2D(o.point.x, o.point.z, c.p.x, c.p.z) < 10));
-    if (g) {
-      const tg = lookTarget(s, g.p, g.along);
+    const isNew = (p: Vec3) => !targets.some((o) => dist2D(o.point.x, o.point.z, p.x, p.z) < 10);
+    const g = s.gated?.().find((c) => c.s < here && isNew(c.p));
+    const look: Target[] = g ? [lookTarget(s, g.p, g.along)] : [];
+    // Off the short grass with only the basket in mind, the priced lines have not been walked yet.
+    for (const pt of s.priced?.() ?? []) {
+      if (look.length >= t.rescueLines) break;
+      if (isNew(pt.point) && !look.some((l) => dist2D(l.point.x, l.point.z, pt.point.x, pt.point.z) < 10)) look.push(pt);
+    }
+    if (s.rough && s.open === undefined) {
+      const ot = openTarget(s, reach);
+      if (ot && isNew(ot.point) && !look.some((l) => dist2D(l.point.x, l.point.z, ot.point.x, ot.point.z) < 10)) look.push(ot);
+    }
+    // Lines the first pass never had: all of them when it looked only at the basket.
+    const added = new Set<Target>(s.priced || !g ? look : look.slice(1));
+    for (const tg of look) {
       targets.push(tg);
       fresh.push(tg);
       const st = shortlist(ctx, pref, tg.point, 1)[0];
@@ -846,16 +1015,43 @@ function search(s: Search): CaddiePlan | null {
     escape([...fresh, ...targets.filter((tg) => !escaped.has(tg))].slice(0, 2), budget);
     hard = false;
     // Short is fine here, as long as the air probe says it leaves fewer strokes.
-    const rest = bests.filter((b) => !seen.has(keyOf(b.probe)) && b.probe.cost < here - t.stallMargin);
+    // Out of trouble, an air probe that leaves the same way and rests where one already previewed
+    // was stopped well short is wrong the same way: a bank in front of the lie stopped both.
+    const wrong = s.rough ? finals.filter((f) => !progress(f.probe, f.target) && f.probe.dist < 0.5 * dist2D(lp.x, lp.z, f.air!.x, f.air!.z)) : [];
+    const sameWay = (b: Entry, f: Entry) => dist2D(f.air!.x, f.air!.z, b.probe.rest.x, b.probe.rest.z) < t.wrongRestM
+      && Math.abs(angleDiff(b.probe.setup.heading, f.probe.setup.heading)) < t.wrongHeadingRad;
+    const rest = bests.filter((b) => !seen.has(keyOf(b.probe)) && b.probe.cost < here - t.stallMargin && !wrong.some((f) => sameWay(b, f)));
+    clearOfWalls = wallFree(rest);
     rest.sort((a, b) => byRank(a.probe, b.probe));
-    const cap = t.maxFullProbes + t.rescueFull;
+    // Previews of the added lines must not crowd out the shots already in hand: they come extra.
+    let cap = t.maxFullProbes + t.rescueFull;
     for (const b of rest) {
       if (s.full >= cap) break;
       if (seen.has(keyOf(b.probe))) continue;
-      finalize(b, cap);
+      const before = s.full;
+      finalize(b, added.has(b.target) ? cap + t.rescueFull : cap);
+      if (added.has(b.target)) cap += s.full - before;
     }
     hard = s.rough && finals.some((f) => open(f.probe) && progress(f.probe, f.target));
+    clearOfWalls = wallFree(finals);
     finals.sort((a, b) => byRank(a.probe, b.probe));
+  }
+  // Still into a wall: any finalist that misses every wall, or failing that the best air probe
+  // that does, previewed, unless it costs far more than the strike.
+  if (walled && finals[0].probe.wall) {
+    let alt = finals.find((f) => !f.probe.wall);
+    if (!alt) {
+      const free = bests.filter((e) => !e.probe.wall && !e.probe.blocked && !seen.has(keyOf(e.probe))).sort((a, c) => a.probe.cost - c.probe.cost);
+      for (const b of free.slice(0, t.wallSwapTries)) {
+        if (seen.has(keyOf(b.probe))) continue;
+        finalize(b, 0);
+        if (!finals[finals.length - 1].probe.wall) { alt = finals[finals.length - 1]; break; }
+      }
+    }
+    if (alt && alt.probe.cost < finals[0].probe.cost + t.wallSwapCost) {
+      finals.splice(finals.indexOf(alt), 1);
+      finals.unshift(alt);
+    }
   }
   const win = finals[0];
   const pr = win.probe;
@@ -868,7 +1064,7 @@ function search(s: Search): CaddiePlan | null {
     setup: pr.setup,
     power: pr.power,
     prediction: pr.prediction!,
-    note: noteFor(ctx, pr, win.target),
+    note: noteFor(ctx, s.info, pr, win.target),
     kind: win.target.kind,
     target: win.target.point,
     cost: pr.cost,
@@ -886,7 +1082,7 @@ function probeLine(p: Probe): string {
   return `${p.disc.id} ${p.setup.style} ${p.setup.shot} hz ${p.setup.hyzerDeg.toFixed(0)} ln ${p.setup.launchDeg.toFixed(0)} p ${p.power.toFixed(2)} rest ${p.rest.x.toFixed(1)},${p.rest.z.toFixed(1)} dist ${p.dist.toFixed(1)} cost ${p.cost.toFixed(3)} center ${q.center.toFixed(3)} ring ${q.ring.toFixed(3)} flight ${q.flight.toFixed(3)} trees ${q.trees.toFixed(3)} extras ${q.extras.toFixed(3)} canopy ${p.canopy.toFixed(2)} shrub ${p.shrub.toFixed(2)} blocked ${p.blocked ? 1 : 0} surf ${p.restSurface}`;
 }
 
-function noteFor(ctx: CaddieContext, pr: Probe, target: Target): string {
+function noteFor(ctx: CaddieContext, info: FieldInfo, pr: Probe, target: Target): string {
   const lp = ctx.lie.position;
   const tp = target.point;
   const h = pr.setup.heading;
@@ -907,10 +1103,20 @@ function noteFor(ctx: CaddieContext, pr: Probe, target: Target): string {
   let reason: LayupReason = target.reason === 'gap' && over ? 'over' : target.reason;
   // Water or OB past the target may be far past a throw that rests well short of it.
   if ((reason === 'water' || reason === 'ob') && target.kind !== 'basket' && dist2D(pr.rest.x, pr.rest.z, tp.x, tp.z) > 20 && !troubleAhead(ctx, pr.rest)) reason = 'reach';
+  // A wall the throw goes over, through, or round is the play to name; one ahead of a layup is its reason.
+  let wallKind: WallKind | undefined;
+  if (hasWalls(ctx.world) && reason !== 'water' && reason !== 'ob' && reason !== 'mando') {
+    const wp = wallPlay(info, ctx.lie.position, pr, target.kind !== 'basket');
+    const generic = reason === 'reach' || reason === 'corner' || reason === null || (reason === 'trees' && target.kind === 'layup');
+    if (wp && (wp.play !== 'wall' || generic)) {
+      reason = wp.play;
+      wallKind = wp.kind;
+    }
+  }
   return shotNote({
     disc: pr.disc, setup: pr.setup, power: pr.power, kind: target.kind, reason,
     aimRight, restRight, fadeSide, danger, dangerLong, dangerWater: pr.parts.waterShare > 0,
-    restLeft: dist2D(pr.rest.x, pr.rest.z, ctx.world.basket.x, ctx.world.basket.z),
+    restLeft: dist2D(pr.rest.x, pr.rest.z, ctx.world.basket.x, ctx.world.basket.z), wallKind,
   });
 }
 

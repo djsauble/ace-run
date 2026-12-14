@@ -8,14 +8,15 @@
  */
 import { clamp, dirToHeading, dist2D } from '../core/math';
 import type {
-  CaddieContext, DiscDef, FlightPrediction, MandoGate, RockInstance, ShotSetup, SurfaceType, TreeInstance, Vec2, Vec3,
+  CaddieContext, DiscDef, FlightPrediction, MandoGate, RockInstance, ShotSetup, SurfaceType, TreeInstance, Vec2, Vec3, WallBox,
 } from '../core/types';
 import { predictFlightDetailed, PERFECT } from '../physics/predict';
 import { simulateThrow } from '../physics/sim';
 import { attributeScale, computeRelease, perfectSwing } from '../physics/throwModel';
 import { TUNING } from '../tuning';
-import { branchiness, canopyRadiusAt, expectedStrokes, type FieldInfo } from './field';
+import { branchiness, canopyRadiusAt, expectedStrokes, type FieldInfo, wallFootLoss, wallStamp } from './field';
 import { obstacleAt, obstacleRelief, RELIEF_TOUCH_M } from '../game/relief';
+import { type Clip, clipBox, hasWalls, type Pass, passBox } from './walls';
 
 export interface Probe {
   setup: ShotSetup;
@@ -31,8 +32,10 @@ export interface Probe {
   /** 0 in bounds, 1 OB or water, 2 hazard. */
   restOb: 0 | 1 | 2;
   inBasket: boolean;
-  /** First trunk or rock the perfect flight meets, or null. */
+  /** First trunk, rock, or wall the perfect flight meets, or null. */
   blocked: Vec3 | null;
+  /** First wall the perfect throw meets, in the air or after landing, or null. */
+  wall: Vec3 | null;
   /** Chance a real throw strikes a branch somewhere along this flight, and where it first enters a crown. */
   canopy: number;
   canopyAt: Vec3 | null;
@@ -72,6 +75,14 @@ export interface CostParts {
   sideBias: number;
   /** One-sigma sideways spread used for the ring (m). */
   sigmaLat: number;
+  /** One-sigma distance spread (m), and the chance a throw that runs long meets a wall past the rest. */
+  sigmaLong: number;
+  wallLong: number;
+  /** Wall strike chance beside the flight, right minus left, and how far out the likelier side's is (m). */
+  wallSide: number;
+  wallSideAt: number;
+  /** Chance a real throw meets some wall the perfect one misses: beside, over, under, or past the rest. */
+  wallAny: number;
 }
 
 const tmpTrees: TreeInstance[] = [];
@@ -93,33 +104,60 @@ export function airProbe(ctx: CaddieContext, info: FieldInfo, disc: DiscDef, set
   const caught = r.rest.inBasket;
   const w = ctx.world;
   let rest: Vec3 = caught ? { ...r.rest.position } : landing;
+  const wallEv = hasWalls(w) ? r.events.find((e) => e.type === 'wall') : undefined;
+  let wall: Vec3 | null = wallEv ? { ...wallEv.position } : null;
   if (!wet && !caught) {
-    // Slide on along the landing direction.
+    // Slide on along the landing direction, no farther than the first wall in the way.
     const k = Math.max(0, n - 3);
     let vx = landing.x - s[k * 7];
     let vz = landing.z - s[k * 7 + 2];
     const vl = Math.hypot(vx, vz) || 1;
     vx /= vl;
     vz /= vl;
-    const slide = TUNING.caddie.slideM[w.surfaceAt(landing.x, landing.z)] ?? 1;
+    let slide = TUNING.caddie.slideM[w.surfaceAt(landing.x, landing.z)] ?? 1;
+    if (!wall && hasWalls(w)) {
+      const at = firstWall(w, landing.x, landing.z, vx, vz, slide);
+      if (at < slide) {
+        slide = Math.max(0, at - TUNING.caddie.rimM);
+        wall = { x: landing.x + vx * at, y: landing.y, z: landing.z + vz * at };
+      }
+    }
     const rx = landing.x + vx * slide;
     const rz = landing.z + vz * slide;
     rest = { x: rx, y: w.heightAt(rx, rz), z: rz };
   }
-  const blockedEv = r.events.find((e) => e.type === 'trunk' || e.type === 'rock');
-  return finish(ctx, info, disc, setup, power, false, points, n, landing, rest, wet, caught, blockedEv ? { ...blockedEv.position } : null, null);
+  const blockedEv = r.events.find((e) => e.type === 'trunk' || e.type === 'rock' || e.type === 'wall');
+  return finish(ctx, info, disc, setup, power, false, points, n, landing, rest, wet, caught, blockedEv ? { ...blockedEv.position } : null, null, wall);
+}
+
+const slideWalls: WallBox[] = [];
+const slideClip: Clip = { s0: 0, s1: 0 };
+
+/** Distance to the first wall standing on the ground along a ground line, or Infinity. */
+function firstWall(w: CaddieContext['world'], x: number, z: number, ux: number, uz: number, len: number): number {
+  let best = Infinity;
+  w.wallsNear(x + (ux * len) / 2, z + (uz * len) / 2, len / 2 + 0.5, slideWalls);
+  for (let i = 0; i < slideWalls.length; i++) {
+    const b = slideWalls[i];
+    // A lintel 2 m up lets a sliding disc pass.
+    if (b.bottom > 0.3) continue;
+    if (clipBox(b, x, z, ux, uz, len, TUNING.caddie.rimM, slideClip) && slideClip.s0 < best) best = slideClip.s0;
+  }
+  slideWalls.length = 0;
+  return best;
 }
 
 export function fullProbe(ctx: CaddieContext, info: FieldInfo, disc: DiscDef, setup: ShotSetup, power: number): Probe {
   const { prediction: p, result } = predictFlightDetailed(ctx.world, ctx.wind, ctx.golfer, disc, setup, power, ctx.lie);
   const wet = result.rest.inWater || result.events.some((e) => e.type === 'water');
-  return finish(ctx, info, disc, setup, power, true, p.points, p.count, p.landing, { ...p.rest }, wet, p.restInBasket, p.blocked, p);
+  const wallEv = hasWalls(ctx.world) ? result.events.find((e) => e.type === 'wall') : undefined;
+  return finish(ctx, info, disc, setup, power, true, p.points, p.count, p.landing, { ...p.rest }, wet, p.restInBasket, p.blocked, p, wallEv ? { ...wallEv.position } : null);
 }
 
 function finish(
   ctx: CaddieContext, info: FieldInfo, disc: DiscDef, setup: ShotSetup, power: number, full: boolean,
   points: Float32Array, count: number, landing: Vec3, rest: Vec3, wet: boolean, inBasket: boolean,
-  blocked: Vec3 | null, prediction: FlightPrediction | null,
+  blocked: Vec3 | null, prediction: FlightPrediction | null, wall: Vec3 | null = null,
 ): Probe {
   const w = ctx.world;
   const ob = w.obAt(rest.x, rest.z);
@@ -143,6 +181,7 @@ function finish(
     restOb,
     inBasket,
     blocked,
+    wall,
     canopy: 0,
     canopyAt: null,
     shrub: 0,
@@ -154,7 +193,7 @@ function finish(
     dist: dist2D(lie.x, lie.z, rest.x, rest.z),
     prediction,
     cost: 0,
-    parts: { center: 0, ring: 0, trees: 0, flight: 0, obShare: 0, obSide: 0, obLong: 0, waterShare: 0, extras: 0, sideBias: 0, sigmaLat: 0 },
+    parts: { center: 0, ring: 0, trees: 0, flight: 0, obShare: 0, obSide: 0, obLong: 0, waterShare: 0, extras: 0, sideBias: 0, sigmaLat: 0, sigmaLong: 0, wallLong: 0, wallSide: 0, wallSideAt: 0, wallAny: 0 },
   };
   const cx = canopyExposure(info, points, count);
   probe.canopy = cx.chance;
@@ -166,6 +205,7 @@ function finish(
 
 const startTrees: TreeInstance[] = [];
 const startRocks: RockInstance[] = [];
+const startWalls: WallBox[] = [];
 
 /** Whether a probe's first meters are open, worked out once and only when the search asks. */
 export function opens(info: FieldInfo, lie: Vec3, p: Probe): boolean {
@@ -180,12 +220,14 @@ export function startsThrough(info: FieldInfo, lie: Vec3, p: Probe): boolean {
 }
 
 /**
- * Whether the first startM meters of an air path pass every shrub, trunk, rock, and crown with room
- * to spare, or with `tight`, every shrub, trunk, and rock with no room past the rim.
+ * Whether the first startM meters of an air path pass every shrub, trunk, rock, wall, and crown
+ * with room to spare, or with `tight`, every shrub, trunk, rock, and wall with no room past the rim.
+ * A wall counts by its bottom and top: the path may pass over a low one or under a lintel.
  */
 export function startOpen(info: FieldInfo, lie: Vec3, pts: Float32Array, n: number, tight = false): boolean {
   const w = info.world;
   const c = TUNING.caddie;
+  const walled = hasWalls(w);
   for (let i = 0; i < n; i++) {
     const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2];
     const s = Math.hypot(x - lie.x, z - lie.z);
@@ -215,6 +257,37 @@ export function startOpen(info: FieldInfo, lie: Vec3, pts: Float32Array, n: numb
       if (((x - r.x) ** 2 + (z - r.z) ** 2) / (a * a) + ((y - r.y) ** 2) / (b * b) < 1) { startRocks.length = 0; return false; }
     }
     startRocks.length = 0;
+  }
+  return !walled || startClearOfWalls(info, lie, pts, n, tight);
+}
+
+const startClip: Clip = { s0: 0, s1: 0 };
+
+/** The wall part of startOpen, swept segment by segment so a thin railing between samples still counts. */
+function startClearOfWalls(info: FieldInfo, lie: Vec3, pts: Float32Array, n: number, tight: boolean): boolean {
+  const w = info.world;
+  const c = TUNING.caddie;
+  for (let i = 1; i < n; i++) {
+    const x0 = pts[(i - 1) * 3], y0 = pts[(i - 1) * 3 + 1], z0 = pts[(i - 1) * 3 + 2];
+    const x1 = pts[i * 3], y1 = pts[i * 3 + 1], z1 = pts[i * 3 + 2];
+    const s = Math.hypot(x0 - lie.x, z0 - lie.z);
+    if (s > c.startM) break;
+    // A wall is hard and square: a start needs more room past it than past a trunk.
+    const room = tight ? c.rimM : c.startRoomM + c.wallStartRoomM + c.startSpread * s + c.rimM;
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len < 1e-6) continue;
+    const ux = (x1 - x0) / len, uz = (z1 - z0) / len;
+    w.wallsNear((x0 + x1) / 2, (z0 + z1) / 2, len / 2 + room, startWalls);
+    for (let k = 0; k < startWalls.length; k++) {
+      const b = startWalls[k];
+      if (!clipBox(b, x0, z0, ux, uz, len, room, startClip)) continue;
+      const ya = y0 + ((y1 - y0) * startClip.s0) / len;
+      const yb = y0 + ((y1 - y0) * startClip.s1) / len;
+      if (Math.min(ya, yb) > b.y + b.top + room || (b.bottom > 0 && Math.max(ya, yb) < b.y + b.bottom - room)) continue;
+      startWalls.length = 0;
+      return false;
+    }
+    startWalls.length = 0;
   }
   return true;
 }
@@ -431,13 +504,17 @@ export function scoreProbe(ctx: CaddieContext, info: FieldInfo, p: Probe, extras
     }
   });
   ring /= Math.max(1e-9, ringW);
-  const trees = treeRisk(ctx, info, p, center, sig.headingRad, sig.shapeFrac);
+  runout = 0;
+  sideBias = 0;
+  sideAt = 0;
+  anyWall = 0;
+  const trees = treeRisk(ctx, info, p, center, sig.headingRad, sig.shapeFrac, sig.long, ring);
   const cost = t.riskCenterWeight * center + (1 - t.riskCenterWeight) * ring + flight + trees + extras;
   p.parts = {
     center, ring, trees, flight,
     obShare: obW / Math.max(1e-9, ringW), obSide: obW ? side / obW : 0, obLong: obW ? long / obW : 0,
     waterShare: wetW / Math.max(1e-9, ringW), extras,
-    sideBias: sideW > 0 ? (right - left) / sideW : 0, sigmaLat: sig.lat,
+    sideBias: sideW > 0 ? (right - left) / sideW : 0, sigmaLat: sig.lat, sigmaLong: sig.long, wallLong: runout, wallSide: sideBias, wallSideAt: sideAt, wallAny: anyWall,
   };
   p.cost = cost;
   return cost;
@@ -455,7 +532,7 @@ function restCost(ctx: CaddieContext, info: FieldInfo, p: Probe): number {
     const to = obstacleRelief(w, r, ctx.lie.position)?.to;
     if (to) return expectedStrokes(info, to.x, to.z) + (t.lieCost[w.surfaceAt(to.x, to.z)] ?? 0);
   }
-  return expectedStrokes(info, r.x, r.z) + (t.lieCost[p.restSurface] ?? 0);
+  return expectedStrokes(info, r.x, r.z) + (t.lieCost[p.restSurface] ?? 0) + wallFootLoss(info, r.x, r.z);
 }
 
 const near = new Map<number, { gap: number; s: number; x: number; z: number; side: number }>();
@@ -465,9 +542,10 @@ const near = new Map<number, { gap: number; s: number; x: number; z: number; sid
  * slightly different heading, so a trunk g meters off the line at s meters out is clipped with
  * chance Φ(−g / σ(s)), and a clipped throw rests about there.
  */
-function treeRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, center: number, hd: number, shape: number): number {
+function treeRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, center: number, hd: number, shape: number, long: number, ring: number): number {
   const w = ctx.world;
-  if (w.trees.length === 0 || p.count < 2) return 0;
+  const walled = hasWalls(w);
+  if ((w.trees.length === 0 && !walled) || p.count < 2) return 0;
   const t = TUNING.caddie;
   const pts = p.points;
   const n = p.count;
@@ -511,13 +589,345 @@ function treeRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, center: number,
     if (e.side >= 0 && z < zR) { zR = z; eR = e; }
   }
   let loss = 0;
-  for (const [z, e] of [[zL, eL], [zR, eR]] as const) {
+  let pL = -1, pR = -1;
+  // A wall beside the line is mostly met by a throw already well off it: its strike costs against
+  // the misses' own cost, the ring, not against the planned rest.
+  const missed = Math.max(center, ring);
+  if (walled) {
+    // A wall beside the line joins the trunks on its side when it is the likelier strike; walls
+    // under or over the line, and one past the rest, are priced on their own.
+    loss += wallRisk(ctx, info, p, center, t.wallSpread * Math.hypot(sinH + shape, gustSpread(ctx, p)), t.wallSpread * long);
+    if (wallSide.pL > normalTail(zL)) { pL = wallSide.pL; eL = wallSide.left; }
+    if (wallSide.pR > normalTail(zR)) { pR = wallSide.pR; eR = wallSide.right; }
+    sideBias = wallSide.pR - wallSide.pL;
+    anyWall = 1 - (1 - wallSide.pL) * (1 - wallSide.pR) * (1 - wallOver.p) * (1 - runout);
+    const at = sideBias > 0 ? wallSide.right : wallSide.left;
+    sideAt = dist2D(ctx.lie.position.x, ctx.lie.position.z, at.x, at.z);
+  }
+  for (const [z, e, po] of [[zL, eL, pL], [zR, eR, pR]] as const) {
     if (!e) continue;
-    const pHit = normalTail(z);
+    const pHit = po >= 0 ? po : normalTail(z);
     if (pHit < 0.003) continue;
-    loss += pHit * Math.max(0, expectedStrokes(info, e.x, e.z) + t.treeHitLoss - center);
+    loss += pHit * Math.max(0, po >= 0
+      ? expectedStrokes(info, e.x, e.z) + wallFootLoss(info, e.x, e.z) + t.wallHitLoss - missed
+      : expectedStrokes(info, e.x, e.z) + t.treeHitLoss - center);
   }
   return loss;
+}
+
+const riskWalls: WallBox[] = [];
+const riskClip: Clip = { s0: 0, s1: 0 };
+const riskPass: Pass = { gap: 0, a: 0, side: 0 };
+/** The likeliest wall strike on each side of the flight, and where, for treeRisk's sides. */
+const wallSide = { pL: 0, pR: 0, left: { x: 0, z: 0 }, right: { x: 0, z: 0 } };
+// Boxes beside the flight, nearest approach each, kept until the whole flight is read: a wall it
+// crosses is not beside it. Pooled, with a slot per box id.
+interface Beside {
+  id: number; wall: number; left: boolean;
+  /** Room to the near edge and to the far edge, across the flight (m). */
+  gap: number; far: number;
+  /** Sideways spread there, and the chance a throw is low (or high) enough to meet it at all. */
+  sig: number; vf: number;
+  x: number; z: number;
+}
+const besidePool: Beside[] = [];
+let slotOf = new Int32Array(0);
+let slotStamp = new Uint32Array(0);
+let slotN = 0;
+// One run of wall on one side: a sideways miss meets it between its nearest and farthest edge, in
+// spreads, as seen from each box's own distance out.
+interface Run { wall: number; left: boolean; lo: number; hi: number; vf: number; x: number; z: number }
+const runPool: Run[] = [];
+
+const windAt: Vec3 = { x: 0, y: 0, z: 0 };
+
+/**
+ * Sideways spread per meter that gusts add, from the steady crosswind halfway out: a wall is met by
+ * a good throw the wind moved as surely as by a poor one. Measured for perfect and casual throws in
+ * gusty wind.
+ */
+function gustSpread(ctx: CaddieContext, p: Probe): number {
+  const lp = ctx.lie.position;
+  const d = Math.max(1, p.dist);
+  const fx = (p.rest.x - lp.x) / d, fz = (p.rest.z - lp.z) / d;
+  ctx.wind.sample((lp.x + p.rest.x) / 2, lp.y + 4, (lp.z + p.rest.z) / 2, 0, windAt);
+  return TUNING.caddie.wallGustSpread * Math.abs(windAt.x * fz - windAt.z * fx);
+}
+
+/** Set by wallRisk and treeRisk for the cost parts: runout chance, side bias and where. */
+let runout = 0;
+let sideBias = 0;
+let sideAt = 0;
+let anyWall = 0;
+
+/** The stamp pathWalls left on the boxes the path runs over. */
+let lastCrossed = 0;
+
+/**
+ * The chance a throw that comes up short meets a box this path flew over: one that falls `e` short
+ * of a landing `land` m out flies about the planned path scaled by 1 + e / land, so over a box s m
+ * out it is as high as the planned path is s / (1 + e / land) m out. It meets the box when that is
+ * past the last point where the path is above the box's top.
+ */
+function shortOver(pts: Float32Array, n: number, b: WallBox, land: number, long: number): number {
+  const top = b.y + b.top;
+  let cum = 0, s = 0, near = Infinity, last = -1;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) cum += Math.hypot(pts[i * 3] - pts[(i - 1) * 3], pts[i * 3 + 2] - pts[(i - 1) * 3 + 2]);
+    const d = Math.hypot(pts[i * 3] - b.x, pts[i * 3 + 2] - b.z);
+    if (d < near) { near = d; s = cum; }
+    if (pts[i * 3 + 1] >= top) last = cum;
+  }
+  if (last <= s) return 1;
+  return normalTail((land * (1 - s / last)) / Math.max(0.1, long));
+}
+
+/** The point half a meter out from a box's footprint toward (px, pz), into `out`. */
+function footOf(b: WallBox, px: number, pz: number, out: { x: number; z: number }): void {
+  const sx = Math.sin(b.heading), sz = -Math.cos(b.heading);
+  const dx = px - b.x, dz = pz - b.z;
+  const a = clamp(dx * sx + dz * sz, -b.halfLength, b.halfLength);
+  const c = clamp(-dx * sz + dz * sx, -b.halfThickness, b.halfThickness);
+  const fx = b.x + sx * a - sz * c, fz = b.z + sz * a + sx * c;
+  const d = Math.hypot(px - fx, pz - fz);
+  const k = d > 1e-6 ? Math.min(0.5, d) / d : 0;
+  out.x = fx + (px - fx) * k;
+  out.z = fz + (pz - fz) * k;
+}
+
+/** The likeliest strike over or under a wall along a path, and where; filled by pathWalls. */
+const wallOver = { p: 0, x: 0, z: 0 };
+
+/**
+ * Walls a real throw along this air path can meet that the perfect one misses. A real throw leaves
+ * a little off its heading and flies a little higher or lower, by wallSpreadV of the sideways
+ * spread. A wall the path passes over (or under, for a lintel) is met on a vertical miss; one it
+ * passes beside below its top on a sideways one; one beside it and a little below, on both at
+ * once. The likeliest strike each side goes to wallSide, over or under to wallOver. `k` is the
+ * sideways spread per meter.
+ */
+function pathWalls(info: FieldInfo, pts: Float32Array, n: number, k: number): void {
+  const w = info.world;
+  const t = TUNING.caddie;
+  wallSide.pL = 0;
+  wallSide.pR = 0;
+  wallOver.p = 0;
+  const crossed = wallStamp(info);
+  lastCrossed = crossed;
+  let nb = 0;
+  if (slotOf.length < w.walls.length) {
+    slotOf = new Int32Array(w.walls.length);
+    slotStamp = new Uint32Array(w.walls.length);
+  }
+  if (++slotN === 0xffffffff) { slotStamp.fill(0); slotN = 1; }
+  let total = 0;
+  for (let i = 1; i < n; i++) total += Math.hypot(pts[i * 3] - pts[(i - 1) * 3], pts[i * 3 + 2] - pts[(i - 1) * 3 + 2]);
+  let s = 0;
+  let qx = Infinity, qz = Infinity;
+  for (let i = 1; i < n; i++) {
+    const ax = pts[(i - 1) * 3], ay = pts[(i - 1) * 3 + 1], az = pts[(i - 1) * 3 + 2];
+    const bx = pts[i * 3], by = pts[i * 3 + 1], bz = pts[i * 3 + 2];
+    const seg = Math.hypot(bx - ax, bz - az);
+    if (seg < 1e-6) continue;
+    if (Math.hypot(bx - qx, bz - qz) > 2.5) {
+      w.wallsNear(bx, bz, t.wallRiskReachM + 2.5 + seg, riskWalls);
+      qx = bx;
+      qz = bz;
+    }
+    const ux = (bx - ax) / seg, uz = (bz - az) / seg;
+    for (let j = 0; j < riskWalls.length; j++) {
+      const b = riskWalls[j];
+      const lo = b.y + b.bottom;
+      const hi = b.y + b.top;
+      if (clipBox(b, ax, az, ux, uz, seg, t.rimM, riskClip)) {
+        info.wallStamp[b.id] = crossed;
+        const ya = ay + ((by - ay) * riskClip.s0) / seg;
+        const yb = ay + ((by - ay) * riskClip.s1) / seg;
+        const sv = t.wallSpreadV * ((s + riskClip.s0) * k + 0.15);
+        // Between bottom and top the simulator has met it already.
+        let q = 0;
+        if (b.bottom > 0 && Math.max(ya, yb) < lo) q = normalTail((lo - Math.max(ya, yb)) / sv);
+        else if (Math.min(ya, yb) > hi) q = normalTail((Math.min(ya, yb) - hi) / sv);
+        // Priced at the foot of the near face.
+        const back = riskClip.s0 - 0.5;
+        if (q > wallOver.p) { wallOver.p = q; wallOver.x = ax + ux * back; wallOver.z = az + uz * back; }
+        continue;
+      }
+      passBox(b, ax, az, ux, uz, seg, riskPass);
+      // Nearest about an end of the flight, more ahead of the landing (or behind the lie) than to
+      // one side: not beside the flight. The landing's own risk is priced round the landing.
+      if (total - (s + riskPass.a) < riskPass.gap || s + riskPass.a < riskPass.gap) continue;
+      const gap = riskPass.gap - t.rimM;
+      if (gap <= 0 || gap > t.wallRiskReachM) continue;
+      let e: Beside;
+      if (slotStamp[b.id] === slotN) {
+        e = besidePool[slotOf[b.id]];
+        if (gap >= e.gap) continue;
+      } else {
+        e = besidePool[nb];
+        if (!e) {
+          e = { id: 0, wall: 0, left: false, gap: 0, far: 0, sig: 0, vf: 0, x: 0, z: 0 };
+          besidePool.push(e);
+        }
+        slotStamp[b.id] = slotN;
+        slotOf[b.id] = nb++;
+      }
+      const at = s + riskPass.a;
+      const y = ay + ((by - ay) * riskPass.a) / seg;
+      const sig = at * k + 0.15;
+      // Over its top or under its bottom, a strike takes a miss both ways.
+      let vf = 1;
+      if (y > hi) vf = normalTail((y - hi) / (t.wallSpreadV * sig));
+      else if (b.bottom > 0 && y < lo) vf = normalTail((lo - y) / (t.wallSpreadV * sig));
+      // The box's width across the flight.
+      const sh = Math.sin(b.heading), ch = Math.cos(b.heading);
+      const across = 2 * (b.halfLength * Math.abs(-sh * uz - ch * ux) + b.halfThickness * Math.abs(-ch * uz + sh * ux));
+      // treeRisk's sides: the sign of travel × offset.
+      e.id = b.id; e.wall = b.wall; e.left = riskPass.side > 0;
+      e.gap = gap; e.far = gap + across; e.sig = sig; e.vf = vf;
+      // A strike drops the disc at the wall's foot, on the flight's side of it.
+      footOf(b, ax + ux * riskPass.a, az + uz * riskPass.a, e);
+    }
+    s += seg;
+  }
+  riskWalls.length = 0;
+  // A run of wall is met by any sideways miss between its nearest and farthest edge: a long wall
+  // by every wide one, a lone post or standing stone only by one that ends on it.
+  let nr = 0;
+  for (let i = 0; i < nb; i++) {
+    const e = besidePool[i];
+    if (info.wallStamp[e.id] === crossed) continue;
+    let r: Run | null = null;
+    for (let j = 0; j < nr; j++) if (runPool[j].wall === e.wall && runPool[j].left === e.left) { r = runPool[j]; break; }
+    if (!r) {
+      r = runPool[nr];
+      if (!r) {
+        r = { wall: 0, left: false, lo: 0, hi: 0, vf: 0, x: 0, z: 0 };
+        runPool.push(r);
+      }
+      nr++;
+      r.wall = e.wall; r.left = e.left; r.lo = Infinity; r.hi = 0;
+    }
+    const lo = e.gap / e.sig;
+    if (lo < r.lo) { r.lo = lo; r.vf = e.vf; r.x = e.x; r.z = e.z; }
+    r.hi = Math.max(r.hi, e.far / e.sig);
+  }
+  let keepL = 1, keepR = 1, bestL = 0, bestR = 0;
+  for (let j = 0; j < nr; j++) {
+    const r = runPool[j];
+    const q = r.vf * (normalTail(r.lo) - normalTail(r.hi));
+    if (q < 0.003) continue;
+    if (r.left) {
+      keepL *= 1 - q;
+      if (q > bestL) { bestL = q; wallSide.left.x = r.x; wallSide.left.z = r.z; }
+    } else {
+      keepR *= 1 - q;
+      if (q > bestR) { bestR = q; wallSide.right.x = r.x; wallSide.right.z = r.z; }
+    }
+  }
+  wallSide.pL = 1 - keepL;
+  wallSide.pR = 1 - keepR;
+}
+
+/**
+ * Expected strokes lost to walls a real throw can meet that the perfect one misses: over, under,
+ * or beside its flight (pathWalls; the sides are left in wallSide for treeRisk), and a wall a
+ * little past the rest, which a throw that runs long meets. `base` is what the throw costs when it
+ * meets none of them.
+ */
+function wallRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, base: number, k: number, long: number): number {
+  const w = ctx.world;
+  const t = TUNING.caddie;
+  const pts = p.points;
+  const n = p.count;
+  pathWalls(info, pts, n, k);
+  const pv = wallOver.p, vx = wallOver.x, vz = wallOver.z;
+  let loss = 0;
+  // A throw that meets the wall it was to go over drops at its foot.
+  if (pv >= 0.003) loss += pv * Math.max(0, expectedStrokes(info, vx, vz) + wallFootLoss(info, vx, vz) + t.wallHitLoss - base);
+  // Round the landing: a throw that comes down a little long or short, or to one side, into a wall
+  // standing on the ground there, or slides on into one. Each box is met by the landings that fall
+  // across its width and, along the line, from a slide short of it to a little past it, where a
+  // disc coming down is still below its top.
+  if (!p.inBasket && !p.wall) {
+    let dx = p.rest.x - p.landing.x;
+    let dz = p.rest.z - p.landing.z;
+    let slide = Math.hypot(dx, dz);
+    let dl = slide;
+    if (dl < 0.5) {
+      // Stopped where it landed: the way it was going is the way from the lie.
+      const lie = ctx.lie.position;
+      dx = p.landing.x - lie.x;
+      dz = p.landing.z - lie.z;
+      dl = Math.hypot(dx, dz);
+      slide = 0;
+    }
+    if (dl > 1e-6) {
+      const fx = dx / dl, fz = dz / dl;
+      // A real throw slides at least as far as the ground lets one.
+      slide = Math.max(slide, t.slideM[w.surfaceAt(p.landing.x, p.landing.z)] ?? 1);
+      const lat = k * p.dist + 0.15;
+      const land = Math.max(1, dist2D(ctx.lie.position.x, ctx.lie.position.z, p.landing.x, p.landing.z));
+      const tan = Math.tan((t.wallDescentDeg * Math.PI) / 180);
+      const reach = Math.max(3 * lat, slide + t.wallRunoutSd * long, 3 * long);
+      let pr = 0, best = 0, bx = 0, bz = 0;
+      w.wallsNear(p.landing.x, p.landing.z, reach, slideWalls);
+      for (let i = 0; i < slideWalls.length; i++) {
+        const b = slideWalls[i];
+        if (b.bottom > 0.3) continue;
+        // The box's extent along the line and across it, from the planned landing.
+        const sh = Math.sin(b.heading), ch = Math.cos(b.heading);
+        const ox = b.x - p.landing.x, oz = b.z - p.landing.z;
+        const ca = ox * fx + oz * fz;
+        const cl = -ox * fz + oz * fx;
+        const ea = b.halfLength * Math.abs(sh * fx - ch * fz) + b.halfThickness * Math.abs(ch * fx + sh * fz) + t.rimM;
+        const el = b.halfLength * Math.abs(-sh * fz - ch * fx) + b.halfThickness * Math.abs(-ch * fz + sh * fx) + t.rimM;
+        const c = ca - ea;
+        if (c < 0 && c + 2 * ea > 0 && Math.abs(cl) < el) continue;
+        if (ca + ea < 0) {
+          // Behind the landing: passed in the air, which pathWalls prices, unless it was flown over.
+          if (info.wallStamp[b.id] !== lastCrossed) continue;
+          const q = shortOver(pts, n, b, land, long);
+          if (q < 1e-4) continue;
+          pr += q;
+          if (q > best) { best = q; bx = b.x - fx * (ea + 1); bz = b.z - fz * (ea + 1); }
+          continue;
+        }
+        const across = normalTail((cl - el) / lat) - normalTail((cl + el) / lat);
+        if (across < 1e-3) continue;
+        const along = normalTail((c - slide) / long) - normalTail((c + b.top / tan) / long);
+        const q = across * along;
+        if (q < 1e-4) continue;
+        pr += q;
+        if (q > best) {
+          best = q;
+          // Priced a meter short of the face, on the side the disc comes to rest.
+          const at = c - 1;
+          bx = p.landing.x + fx * at - fz * cl;
+          bz = p.landing.z + fz * at + fx * cl;
+        }
+      }
+      slideWalls.length = 0;
+      runout = Math.min(1, pr);
+      if (runout >= 0.003) loss += runout * Math.max(0, expectedStrokes(info, bx, bz) + wallFootLoss(info, bx, bz) + t.wallHitLoss - base);
+    }
+  }
+  return loss;
+}
+
+/**
+ * Expected strokes after a putt along this path when walls beside or under it can stop it: a
+ * strike leaves the disc about where it met the wall. `cost` is the putt's own, `k` its spread per meter.
+ */
+export function puttWallCost(info: FieldInfo, pts: Float32Array, n: number, k: number, cost: number): number {
+  const t = TUNING.caddie;
+  pathWalls(info, pts, n, k);
+  let out = cost;
+  for (const [q, x, z] of [[wallSide.pL, wallSide.left.x, wallSide.left.z], [wallSide.pR, wallSide.right.x, wallSide.right.z], [wallOver.p, wallOver.x, wallOver.z]]) {
+    if (q < 0.003) continue;
+    out += q * Math.max(0, expectedStrokes(info, x, z) + t.wallHitLoss - cost);
+  }
+  return out;
 }
 
 /** P(Z > x) for a standard normal. */

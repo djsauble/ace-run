@@ -2,10 +2,16 @@
  * The caddie's one-liner, in the house voice: short phrases, plain words, no exclamation marks.
  * "Tempest, flat, right side. It fades home."
  */
-import type { DiscDef, ShotSetup } from '../core/types';
+import type { DiscDef, ShotSetup, WallKind } from '../core/types';
 
 export type TargetKind = 'basket' | 'layup' | 'punch';
-export type LayupReason = 'reach' | 'water' | 'ob' | 'corner' | 'trees' | 'gap' | 'over' | 'mando' | null;
+/**
+ * Why the throw goes where it goes. The wall plays name what the flight does about a wall: over
+ * it, through a gate or a window, round its end, or short of one left for the next throw.
+ */
+export type LayupReason =
+  | 'reach' | 'water' | 'ob' | 'corner' | 'trees' | 'gap' | 'over' | 'mando'
+  | 'overWall' | 'gate' | 'window' | 'wallEnd' | 'wall' | null;
 
 export interface ShotNoteInput {
   disc: DiscDef;
@@ -26,6 +32,21 @@ export interface ShotNoteInput {
   /** Trouble short (−1) or long (1), when it is not to one side. */
   dangerLong: -1 | 0 | 1;
   dangerWater: boolean;
+  /** The kind of wall a wall play is about, for the word: a railing is not a wall. */
+  wallKind?: WallKind;
+}
+
+/** The line for a wall play, or null. */
+function wallLine(reason: LayupReason, kind: WallKind | undefined): string | null {
+  const thing = kind === 'railing' ? 'railing' : 'wall';
+  switch (reason) {
+    case 'overWall': return `Over the ${thing}.`;
+    case 'gate': return 'Through the gate.';
+    case 'window': return 'Through the window.';
+    case 'wallEnd': return `Round the end of the ${thing}.`;
+    case 'wall': return `Lay up short of the ${thing}.`;
+    default: return null;
+  }
 }
 
 function angleWord(hyzerDeg: number): string {
@@ -56,7 +77,9 @@ export function shotNote(n: ShotNoteInput): string {
   const first = `${n.disc.name}${shotWord(n.setup)},${angle} ${aimWord(n.aimRight, n.kind)}.`;
   const parts = [first];
   const pct = Math.round(n.power * 20) * 5;
-  if (n.kind === 'basket') {
+  const wall = wallLine(n.reason, n.wallKind);
+  if (wall) parts.push(wall);
+  else if (n.kind === 'basket') {
     const fadeAmount = n.restRight * n.fadeSide;
     if (n.restLeft > 12) parts.push('Get it near the circle.');
     else if (fadeAmount > 3) parts.push('It fades home.');

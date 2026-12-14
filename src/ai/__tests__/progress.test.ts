@@ -145,6 +145,8 @@ describe('caddie progress', () => {
       ['cedar-hollow', 2, 'kofi', 'windy', 5151, -23.4, -168.6],
       ['cedar-hollow', 11, 'tomas', 'windy', 5153, 64.38, -282.53],
       ['cedar-hollow', 13, 'kofi', 'windy', 5151, 16.44, -92.36],
+      // A bank right in front of a rough lie with the basket in reach and no crown in the way.
+      ['copper-mesa', 7, 'priya', 'windy', 4242, 33.3, -84.9],
     ];
     for (const [courseId, hole, golferId, wind, seed, x, z] of cases) {
       const c = courseById(courseId);
