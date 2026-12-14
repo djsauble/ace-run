@@ -5,11 +5,12 @@
  */
 import { Vector3 } from 'three';
 import { angleDiff, dirToHeading, headingToDir } from '../../core/math';
-import type { FlightEventType, HoleWorld, ThrowResult, TreeInstance } from '../../core/types';
-import { approach } from './blend';
+import type { FlightEventType, HoleWorld, ThrowResult, TreeInstance, WallBox } from '../../core/types';
+import { approach, smootherstep } from './blend';
 import { clutterGap, gatherClutter, segmentBlocked, type Blob } from './clutter';
 import { CAM } from './config';
 import { insideTree, surfaceY } from './constrain';
+import { SIGHT_DISC, SIGHT_REAL, wallHides, wallsGap, type WallSight } from './walls';
 
 export interface FlightPlan {
   readonly result: ThrowResult;
@@ -33,9 +34,9 @@ export interface FlightPlan {
   readonly releaseGround: number;
   /** Seconds to the first touch of ground, water, or basket. */
   readonly tLand: number;
-  /** When the swing to the landing view starts: before the landing, or at once after a trunk or rock hit. */
+  /** When the swing to the landing view starts: before the landing, or at once after a trunk, rock, or wall hit. */
   readonly tSwing: number;
-  /** First trunk or rock hit, or Infinity. The chase stops there. */
+  /** First trunk, rock, or wall hit, or Infinity. The chase stops there. */
   readonly tHit: number;
   readonly landing: Vector3;
   /** Base position of the side-on landing camera. */
@@ -45,11 +46,20 @@ export interface FlightPlan {
   readonly rest: Vector3;
   /** Which side of the line the chase rides: +1 right, -1 left, 0 for the aim side. Picked once for the throw, for the side with clearer air. */
   readonly chaseSide: number;
+  /**
+   * Per sample, 0..1: how far the swing to the landing view rises over the walls about, so a wall
+   * never stands between it and the disc for long; eased in before and out after. Null when no wall
+   * comes between.
+   */
+  readonly overWall: Float32Array | null;
 }
 
 const LANDING_EVENTS: ReadonlySet<FlightEventType> = new Set<FlightEventType>([
   'ground', 'skip', 'roll', 'water', 'chains', 'cage', 'pole', 'band', 'holed',
 ]);
+
+/** Hits that knock a disc back: the chase stops at the first. */
+const HIT_EVENTS: ReadonlySet<FlightEventType> = new Set<FlightEventType>(['trunk', 'rock', 'wall']);
 
 const cache = new WeakMap<ThrowResult, { world: HoleWorld | null; plan: FlightPlan }>();
 
@@ -148,9 +158,9 @@ function buildPlan(result: ThrowResult, world: HoleWorld | null): FlightPlan {
   if (result.firstGround >= 0) tLand = Math.min(tLand, result.firstGround * dt);
   if (!Number.isFinite(tLand)) tLand = totalTime;
   tLand = Math.min(tLand, totalTime);
-  // A disc knocked back by a trunk would drag a chase camera round with it; go to the landing view.
+  // A disc knocked back by a trunk or a wall would drag a chase camera round with it; go to the landing view.
   let tHit = Infinity;
-  for (const e of result.events) if ((e.type === 'trunk' || e.type === 'rock') && e.t < tHit) tHit = e.t;
+  for (const e of result.events) if (HIT_EVENTS.has(e.type) && e.t < tHit) tHit = e.t;
   const tSwing = Math.max(F.hold + 0.2, Math.min(tLand - F.landLead, tHit));
 
   const li = Math.min(n - 1, Math.round(tLand * hz));
@@ -163,34 +173,114 @@ function buildPlan(result: ThrowResult, world: HoleWorld | null): FlightPlan {
   const sh = headingToDir(heading[si]);
   const fromX = anchor[si * 3] - sh.x * F.behind;
   const fromZ = anchor[si * 3 + 2] - sh.z * F.behind;
-  let landCam = chooseLandingCamera(world, landing, rest, heading[li], fromX, fromZ);
+  // Where the disc flies while the camera swings to the landing view, for walls to be judged against.
+  const path = world && world.walls.length ? swingPath(px, py, pz, si, li) : null;
+  let landCam = chooseLandingCamera(world, landing, rest, heading[li], fromX, fromZ, path);
   // Knocked down by a trunk near where it lands: stay behind, back off a little, and watch it drop.
-  // Swinging round to a side view would whip past the disc.
+  // Swinging round to a side view would whip past the disc. Not when it drops behind a wall it
+  // clipped: the side view is chosen to see past walls.
   if (Number.isFinite(tHit) && Math.hypot(landing.x - fromX, landing.z - fromZ) < F.hitHoldRange) {
     const bx = fromX - sh.x * F.hitBackOff;
     const bz = fromZ - sh.z * F.hitBackOff;
     const g = world ? surfaceY(world, bx, bz) : landing.y;
-    landCam = new Vector3(bx, Math.max(g + F.landUp + 1, Math.min(anchor[si * 3 + 1] + F.above, g + 6)), bz);
+    const hold = new Vector3(bx, Math.max(g + F.landUp + 1, Math.min(anchor[si * 3 + 1] + F.above, g + 6)), bz);
+    if (!world || !world.walls.length || !wallBetween(world, hold, landing, rest)) landCam = hold;
   }
   const landBlend = Math.max(F.landBlend, Math.hypot(landCam.x - fromX, landCam.z - fromZ) / F.landSwingSpeed);
+  const overWall = world && world.walls.length ? overWalls(world, n, hz, px, py, pz, anchor, heading, tSwing, tHit, landBlend, landCam) : null;
 
   const chaseSide = world ? pickChaseSide(world, anchor, heading, n, hz, tSwing) : 0;
 
   return {
     chaseSide,
+    overWall,
     result, hz, count: n, totalTime, anchor, heading, vdir, speed, look, track,
     release, releaseHeading: h0, releaseGround, tLand, tSwing, tHit, landing, landCam, landBlend, rest,
   };
 }
 
+/**
+ * Where a wall would stand between the swing to the landing view and the disc: the swing as a
+ * straight blend from behind the chase anchor to the landing camera, tested against the disc every
+ * few samples, then eased both ways in time so the rise starts before the wall comes between.
+ */
+function overWalls(
+  world: HoleWorld, n: number, hz: number, px: (i: number) => number, py: (i: number) => number, pz: (i: number) => number,
+  anchor: Float32Array, heading: Float32Array, tSwing: number, tHit: number, landBlend: number, landCam: Vector3,
+): Float32Array | null {
+  const F = CAM.flight;
+  const out = new Float32Array(n);
+  const step = Math.max(1, Math.round(hz / 30));
+  const ih = Number.isFinite(tHit) ? Math.min(n - 1, Math.round(tHit * hz)) : n - 1;
+  let any = false;
+  for (let i = Math.max(0, Math.floor(tSwing * hz)); i < n; i += step) {
+    const w = smootherstep((i / hz - tSwing) / landBlend);
+    if (w <= 0 || w >= 1) continue;
+    const k = Math.min(i, ih);
+    const d = headingToDir(heading[k]);
+    lift.set(anchor[k * 3] - d.x * F.behind, anchor[k * 3 + 1] + F.above, anchor[k * 3 + 2] - d.z * F.behind).lerp(landCam, w);
+    disc.set(px(i), py(i), pz(i));
+    if (!wallBetweenPoints(world, lift, disc)) continue;
+    any = true;
+    for (let j = i; j < Math.min(n, i + step); j++) out[j] = 1;
+  }
+  if (!any) return null;
+  const a = approach(1 / hz, CAM.walls.overTau);
+  let v = 0;
+  for (let i = 0; i < n; i++) out[i] = v = Math.max(out[i], v + (out[i] - v) * a);
+  v = 0;
+  for (let i = n - 1; i >= 0; i--) out[i] = v = Math.max(out[i], v + (out[i] - v) * a);
+  return out;
+}
+
 const trees: TreeInstance[] = [];
 const blobs: Blob[] = [];
+const walls: WallBox[] = [];
+const lift = new Vector3();
+const disc = new Vector3();
 
-/** True when a camera here sits in or right against a crown, a trunk, a shrub, or a rock. */
+/** True when a camera here sits in or right against a crown, a trunk, a shrub, a rock, or a wall. */
 function crowded(world: HoleWorld, x: number, y: number, z: number): boolean {
   if (insideTree(world, x, y, z, undefined, false)) return true;
+  if (nearWall(world, x, y, z)) return true;
   gatherClutter(world, x, z, CAM.clutter.lensMargin + 0.5, blobs);
   return clutterGap(blobs, x, y, z) < CAM.clutter.lensMargin;
+}
+
+/** True when a wall stands between the camera and the landing or the rest. */
+function wallBetween(world: HoleWorld, cam: Vector3, landing: Vector3, rest: Vector3): boolean {
+  return wallBetweenPoints(world, cam, lift.set(landing.x, landing.y + 0.3, landing.z))
+    || wallBetweenPoints(world, cam, lift.set(rest.x, rest.y + 0.3, rest.z));
+}
+
+function wallBetweenPoints(world: HoleWorld, cam: Vector3, q: Vector3, sight: WallSight = SIGHT_REAL): boolean {
+  const dx = q.x - cam.x, dz = q.z - cam.z;
+  world.wallsNear(cam.x + dx / 2, cam.z + dz / 2, Math.hypot(dx, dz) / 2 + 0.5, walls);
+  return walls.length > 0 && wallHides(walls, cam, q.x, q.y, q.z, sight);
+}
+
+const follow = new Vector3();
+
+/**
+ * True when a wall or a post hides the disc itself, lying at its rest, from where the landing camera
+ * at `p` ends up once it has followed the slide there.
+ */
+function restHidden(world: HoleWorld, p: Vector3, landing: Vector3, rest: Vector3): boolean {
+  const F = CAM.flight;
+  const x = p.x + (rest.x - landing.x) * F.landFollow, z = p.z + (rest.z - landing.z) * F.landFollow;
+  follow.set(x, Math.max(p.y, surfaceY(world, x, z) + F.landUp), z);
+  return wallBetweenPoints(world, follow, disc.set(rest.x, rest.y + REST_Y, rest.z), SIGHT_DISC);
+}
+
+/** Height over the rest point of a disc lying on the ground that the landing camera keeps in sight (m). */
+const REST_Y = 0.05;
+
+/** True when a lens here would sit in or right against a wall. */
+function nearWall(world: HoleWorld, x: number, y: number, z: number): boolean {
+  if (world.walls.length === 0) return false;
+  const m = CAM.walls.lensMargin;
+  world.wallsNear(x, z, m, walls);
+  return walls.length > 0 && wallsGap(walls, x, y, z) < m;
 }
 
 /** Count, for each side, how often a chase camera there would sit in a crown, shrub, or rock; prefer the clearer one. */
@@ -211,8 +301,25 @@ function pickChaseSide(world: HoleWorld, anchor: Float32Array, heading: Float32A
   return left < right ? -1 : right < left ? 1 : 0;
 }
 
-/** Side-on spot near the landing with a clear view of the landing and the rest. Right side wins ties. */
-function chooseLandingCamera(world: HoleWorld | null, landing: Vector3, rest: Vector3, h: number, fromX: number, fromZ: number): Vector3 {
+const SWING_SAMPLES = 6;
+
+/** Disc positions through the swing to the landing view, from sample i0 to i1. */
+function swingPath(px: (i: number) => number, py: (i: number) => number, pz: (i: number) => number, i0: number, i1: number): Vector3[] {
+  const out: Vector3[] = [];
+  for (let k = 1; k <= SWING_SAMPLES; k++) {
+    const i = Math.round(i0 + ((i1 - i0) * k) / SWING_SAMPLES);
+    out.push(new Vector3(px(i), py(i), pz(i)));
+  }
+  return out;
+}
+
+/**
+ * Side-on spot near the landing with a clear view of the landing and the rest, and of the disc on
+ * its way there when walls stand about (`path`). Right side wins ties.
+ */
+function chooseLandingCamera(
+  world: HoleWorld | null, landing: Vector3, rest: Vector3, h: number, fromX: number, fromZ: number, path: Vector3[] | null,
+): Vector3 {
   const F = CAM.flight;
   const dir = headingToDir(h);
   const rx = -dir.z;
@@ -224,37 +331,55 @@ function chooseLandingCamera(world: HoleWorld | null, landing: Vector3, rest: Ve
   const bz = (landing.z + rest.z) / 2;
   const slide = Math.hypot(rest.x - landing.x, rest.z - landing.z);
   const extra = Math.min(12, slide * 0.4);
+  const tryAt = (x: number, z: number, up: number, base: number) => {
+    const g = world ? surfaceY(world, x, z) : landing.y;
+    const y = Math.max(g + F.landUp, landing.y + 0.8) + up;
+    const p = new Vector3(x, y, z);
+    let score = base;
+    // A short swing from the chase reads better than a long one around the landing.
+    const swing = Math.abs(angleDiff(Math.atan2(z - landing.z, x - landing.x), Math.atan2(fromZ - landing.z, fromX - landing.x)));
+    score += (swing / Math.PI) * 4;
+    if (world) {
+      if (insideTree(world, x, y, z, undefined, false)) score += 10;
+      // A shrub, rock, or wall at the lens fills the frame as surely as a crown does.
+      gatherClutter(world, x, z, CAM.clutter.lensMargin + 0.5, blobs);
+      if (clutterGap(blobs, x, y, z) < CAM.clutter.lensMargin) score += 10;
+      if (nearWall(world, x, y, z)) score += 10;
+      score += 5 * blockedLines(world, p, landing.x, landing.y + 0.3, landing.z);
+      score += 3 * blockedLines(world, p, rest.x, rest.y + 0.3, rest.z);
+      // A spot over a wall from the disc's way down loses it behind the wall as the camera swings there.
+      if (path) for (const q of path) if (wallBetweenPoints(world, p, q)) score += 4 / SWING_SAMPLES;
+      if (world.walls.length && restHidden(world, p, landing, rest)) score += 3;
+      if (Math.hypot(rest.x - x, rest.z - z) > 30) score += 2;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  };
   for (const side of [1, -1]) {
     for (const d0 of F.landDists) {
       const d = d0 + extra;
-      const x = bx + rx * side * d + dir.x * F.landAhead;
-      const z = bz + rz * side * d + dir.z * F.landAhead;
-      const g = world ? surfaceY(world, x, z) : landing.y;
-      const y = Math.max(g + F.landUp, landing.y + 0.8);
-      const p = new Vector3(x, y, z);
-      let score = (d - F.landDists[0]) * 0.05 + (side < 0 ? 0.01 : 0);
-      // A short swing from the chase reads better than a long one around the landing.
-      const swing = Math.abs(angleDiff(Math.atan2(z - landing.z, x - landing.x), Math.atan2(fromZ - landing.z, fromX - landing.x)));
-      score += (swing / Math.PI) * 4;
-      if (world) {
-        if (insideTree(world, x, y, z, undefined, false)) score += 10;
-        // A shrub or rock at the lens fills the frame as surely as a crown does.
-        gatherClutter(world, x, z, CAM.clutter.lensMargin + 0.5, blobs);
-        if (clutterGap(blobs, x, y, z) < CAM.clutter.lensMargin) score += 10;
-        score += 5 * blockedLines(world, p, landing.x, landing.y + 0.3, landing.z);
-        score += 3 * blockedLines(world, p, rest.x, rest.y + 0.3, rest.z);
-        if (Math.hypot(rest.x - x, rest.z - z) > 30) score += 2;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        best = p;
+      tryAt(bx + rx * side * d + dir.x * F.landAhead, bz + rz * side * d + dir.z * F.landAhead, 0, (d - F.landDists[0]) * 0.05 + (side < 0 ? 0.01 : 0));
+    }
+  }
+  // Every side-on spot has a wall in the way, as for a disc inside a walled yard: look in from
+  // nearer and higher up.
+  if (world && world.walls.length && (wallBetween(world, best!, landing, rest) || restHidden(world, best!, landing, rest))) {
+    for (const side of [1, -1, 0]) {
+      for (const d of F.wallDists) {
+        for (const up of F.wallUps) {
+          const x = side ? bx + rx * side * d : bx - dir.x * d;
+          const z = side ? bz + rz * side * d : bz - dir.z * d;
+          tryAt(x, z, up, up * F.wallUpCost);
+        }
       }
     }
   }
   return best!;
 }
 
-/** Number of trunk, shrub, rock, and terrain blockers on the line from the camera to a point, capped at 2. */
+/** Number of trunk, shrub, rock, wall, and terrain blockers on the line from the camera to a point, capped at 2. */
 function blockedLines(world: HoleWorld, cam: Vector3, x: number, y: number, z: number): number {
   let hits = 0;
   const dx = x - cam.x;
@@ -286,6 +411,10 @@ function blockedLines(world: HoleWorld, cam: Vector3, x: number, y: number, z: n
   // Shrubs and rocks low across the line hide a disc on the grass.
   gatherClutter(world, cam.x + dx / 2, cam.z + dz / 2, len / 2 + 0.5, blobs);
   if (blobs.length && segmentBlocked(blobs, cam, x, y, z)) hits++;
+  if (world.walls.length) {
+    world.wallsNear(cam.x + dx / 2, cam.z + dz / 2, len / 2 + 0.5, walls);
+    if (walls.length && wallHides(walls, cam, x, y, z, SIGHT_REAL)) hits++;
+  }
   return Math.min(2, hits);
 }
 

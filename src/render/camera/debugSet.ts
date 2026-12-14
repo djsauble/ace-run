@@ -1,16 +1,16 @@
 /**
  * Stand-in scenery for the camera and effects debug scenes while terrain and props are built
  * elsewhere: a plain ground from world.grid, a coarse skirt, posts with simple canopies for trees,
- * a basket, a capsule golfer, and a disc. Also throws (real physics when it runs, else a parabola)
- * and previews built from them.
+ * plain boxes for walls, a basket, a capsule golfer, and a disc. Also throws (real physics when it
+ * runs, else a parabola) and previews built from them.
  */
 import {
-  BufferAttribute, CapsuleGeometry, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, Matrix4, Mesh,
+  BoxGeometry, BufferAttribute, CapsuleGeometry, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, Matrix4, Mesh,
   MeshStandardMaterial, PlaneGeometry, Quaternion, SphereGeometry, TorusGeometry, Vector3, BufferGeometry,
 } from 'three';
 import { SURFACE_TYPES } from '../../core/constants';
 import { dirToHeading } from '../../core/math';
-import type { FlightPrediction, HoleWorld, ReleaseState, SurfaceType, ThrowResult, Vec3, WindField } from '../../core/types';
+import type { FlightPrediction, HoleWorld, ReleaseState, SurfaceType, ThrowResult, Vec3, WallKind, WindField } from '../../core/types';
 import { discById } from '../../data/discs';
 import { releaseFromAngles, simulateThrow } from '../../physics/sim';
 
@@ -33,6 +33,7 @@ export function buildWorldSet(world: HoleWorld): Group {
   set.add(groundMesh(world), skirtMesh(world), treeMeshes(world), basketMesh(world));
   for (const w of world.water) set.add(waterMesh(world, w.polygon, w.level));
   if (world.rocks.length) set.add(rockMeshes(world));
+  if (world.walls.length) set.add(wallMeshes(world));
   const tee = world.tees.pro;
   const pad = new Mesh(new PlaneGeometry(tee.width, tee.length), new MeshStandardMaterial({ color: '#a7a49b', roughness: 0.9 }));
   pad.rotation.set(-Math.PI / 2, 0, -tee.heading);
@@ -144,6 +145,31 @@ function rockMeshes(world: HoleWorld): InstancedMesh {
     im.setMatrixAt(i, m);
   });
   im.castShadow = true;
+  return im;
+}
+
+const WALL_COLOR: Record<WallKind, string> = { brick: '#8e4a36', stone: '#8a877f', railing: '#1d1f22', post: '#2a2c30' };
+
+/** One box per wall box, as physics sees it, colored by kind. */
+function wallMeshes(world: HoleWorld): InstancedMesh {
+  const geo = new BoxGeometry(1, 1, 1);
+  geo.translate(0, 0.5, 0);
+  const im = new InstancedMesh(geo, new MeshStandardMaterial({ roughness: 0.9 }), world.walls.length);
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  const c = new Color();
+  world.walls.forEach((b, i) => {
+    // A box standing on the ground is drawn down a little into it, as it is solid there.
+    const lo = b.bottom > 0 ? b.bottom : -0.4;
+    q.setFromAxisAngle(up, -b.heading);
+    m.compose(new Vector3(b.x, b.y + lo, b.z), q, new Vector3(2 * b.halfThickness, b.top - lo, 2 * b.halfLength));
+    im.setMatrixAt(i, m);
+    im.setColorAt(i, c.set(WALL_COLOR[b.kind]));
+  });
+  im.castShadow = true;
+  im.receiveShadow = true;
+  im.computeBoundingSphere();
   return im;
 }
 
@@ -284,7 +310,7 @@ function parabola(world: HoleWorld, spec: ThrowSpec): ThrowResult {
 /** A preview built from an ideal throw, the way predictFlight describes it. */
 export function predictionFrom(world: HoleWorld, result: ThrowResult): FlightPrediction {
   const s = result.samples;
-  const blockedEv = result.events.find((e) => e.type === 'trunk' || e.type === 'rock');
+  const blockedEv = result.events.find((e) => e.type === 'trunk' || e.type === 'rock' || e.type === 'wall');
   const end = result.firstGround >= 0 ? result.firstGround : result.count - 1;
   const blockedAt = blockedEv ? Math.min(end, Math.round(blockedEv.t * result.sampleHz)) : end;
   const count = Math.max(2, blockedAt + 1);

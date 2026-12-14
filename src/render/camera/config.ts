@@ -1,3 +1,13 @@
+/**
+ * When a wall hides a disc from every move a flight or a hold has, as for one at rest hard behind a
+ * wall: round the far side or high over it.
+ */
+const WIDE = {
+  yaw: [0, -20, 20, -40, 40, -60, 60, -80, 80, -100, 100, -120, 120, -140, 140, -160, 160, 180],
+  elev: [0, 10, 20, 35, 50, 65],
+  scale: [1, 0.75, 0.55, 0.4],
+} as const;
+
 /** Camera framing numbers (DESIGN §13). Lengths in meters, angles in degrees, times in seconds. */
 export const CAM = {
   aim: {
@@ -25,6 +35,13 @@ export const CAM = {
     /** Top of a tall golfer's head above the lie, and how far below frame center it must stay. */
     headY: 1.95,
     headMarginDeg: 4,
+    /**
+     * On a slope the golfer's feet sit no lower in the frame than on level ground, and this much
+     * more (deg); and the ground where the view aims stays within farKeep of the half height above
+     * the middle.
+     */
+    bodySlackDeg: 0.5,
+    farKeep: 0.65,
     /** Smoothing for a landing that jumps when the shot changes. */
     lookDistTau: 0.3,
     lookOffsetTau: 0.06,
@@ -37,9 +54,22 @@ export const CAM = {
     /** Lower and closer than the aim, but far enough back that the putter shows head to feet. */
     back: 4.9,
     up: 1.5,
+    /** Least and most offset to the side; a short putt needs more to keep the basket off the golfer. */
     side: 0.75,
+    sideMax: 2.6,
+    /**
+     * The golfer's half width with a putter out (m), the cage's (m), and the clear gap between them
+     * on screen (deg).
+     */
+    bodyHalf: 0.55,
+    cageHalf: 0.32,
+    gapDeg: 3.5,
     fov: 42,
-    /** The view aims at the chains: this far above the basket's ground point. */
+    /** Where the feet sit below the middle of the frame, as a fraction of its half height: above the shot panel. */
+    feetBelow: 0.3,
+    /** The chains stay within this fraction of the half height of the middle. */
+    chainsKeep: 0.7,
+    /** Chains height above the basket's ground point. */
     chainsY: 0.95,
     minDist: 3,
     maxDist: 24,
@@ -106,6 +136,13 @@ export const CAM = {
     landUp: 1.5,
     landAhead: -4,
     landDists: [11, 8, 14],
+    /**
+     * When walls hide the landing from every side-on spot: nearer spots (m), higher up (m), at this
+     * cost per meter up.
+     */
+    wallDists: [3, 5, 7],
+    wallUps: [3, 6, 9],
+    wallUpCost: 0.15,
     /** Fraction of the disc's travel after landing the side camera follows. */
     landFollow: 0.6,
     headingTau: 0.45,
@@ -189,6 +226,108 @@ export const CAM = {
     hold: { yaw: [0, -10, 10, -20, 20, -30, 30, -40, 40], elev: [0, 6, 12, 18], scale: [1, 0.85, 0.7] },
     /** An orbit already turns; turning it more would fight it, so it only lifts or comes in. */
     orbit: { yaw: [0], elev: [0, 6, 12, 18, 24], scale: [1, 0.85, 0.7, 0.55] },
+  },
+  /**
+   * Walls, railings, and posts (walls.ts). Only holes with walls read these. Costs are in the
+   * clutter's units: a wall that hides what a shot must show outweighs any move and any framing.
+   */
+  walls: {
+    /** The lens never comes nearer a box than this (m): 0.3 and a little for shake. */
+    hardMargin: 0.35,
+    /** A move that brings the lens nearer a box than this pays lensWeight for it (m). */
+    lensMargin: 0.8,
+    /** A railing is see-through, but not within this of the lens (m). */
+    railReach: 1.5,
+    /** At the lie the camera looks over a wall this high or lower, and goes round a higher one (m). */
+    lookOver: 1.6,
+    /** Half a golfer's width: a sight line to them passing this near the side of a wall is cut by it (m). */
+    bodyPad: 0.2,
+    /** A disc's half width and a little: a sight line to it passing this near a post is cut by it (m). */
+    discPad: 0.15,
+    /** A shot with any point hidden pays this, and this again per fraction hidden. */
+    hiddenWeight: 30,
+    /** Walls this far past the camera's reach round its pivot are left out of the search (m). */
+    reach: 8,
+    /** The aim's first stretch of line that must show (m), its height over the lie, and the points along it. */
+    line: { length: 6, height: 1, steps: 4 },
+    /**
+     * The aim line on past that, to this far out (m), in so many points: a wall may hide it, but a
+     * view that keeps it, down the middle as the aim shot is made, pays this much less per fraction hidden.
+     */
+    far: { length: 24, steps: 3, weight: 2 },
+    /**
+     * A held view pays coverWeight per fraction of the middle third of its frame a wall fills within
+     * coverReach of the lens (m), past the first coverFree.
+     */
+    coverReach: 3.5,
+    coverFree: 0.1,
+    coverWeight: 2,
+    /** Steps from neighbor to neighbor a search with walls near may climb. */
+    climb: 6,
+    /** A new move this much round and up from the one applied now (deg), whose ease a wall would cut off, is cut to. */
+    cutTurn: 40,
+    /** As cutTurn, from a view a wall already cuts off. */
+    cutTurnHidden: 12,
+    /**
+     * At the lie, a cut moving the lens further than this (m) never follows another within cutGapS
+     * (s), unless the view has been cut off for waitHiddenS (s).
+     */
+    cutWideM: 3,
+    /** A sweep keeps the view it has over the best while that costs no more than this over the best's cost. */
+    holdWorse: 5,
+    cutGapS: 0.5,
+    waitHiddenS: 0.12,
+    /** At the lie, the aim held still this long (s) has stopped: its view may cut to the one a search from still picks. */
+    settleS: 0.3,
+    /** A blend between shots whose path a wall would cut off for longer than this is cut instead (s); tried every blendStepS. */
+    blendHiddenS: 0.12,
+    blendStepS: 1 / 30,
+    /** Moves a search with walls near scores in one frame; it carries on over the next (each takes a microsecond or so). */
+    budget: 400,
+    /** With walls near, a moving shot looks for a better move this often (s), and eases into a move and out of it (s). */
+    recheckS: 0.05,
+    inTau: 0.1,
+    outTau: 0.7,
+    /**
+     * A shot with no subject, such as the flyover, keeps this much air over a wall (m), rising to it
+     * by this much per meter, from walls within this reach (m): enough for the ramp to reach the
+     * ground from the tallest wall a hole has, so it never starts with a step.
+     */
+    flyClear: 1.5,
+    flySlope: 0.6,
+    flyReach: 60,
+    /**
+     * A flight also wants the disc this far ahead (s) clear of walls, paying this much when a wall
+     * hides it there: enough to move early, not enough to leave a clear view now.
+     */
+    lookAhead: 0.25,
+    lookAheadWeight: 3,
+    /** The swing to the landing view eases up over a wall it would see the disc through this quickly (s). */
+    overTau: 0.12,
+    /**
+     * Round a wall at the lie the look turns back toward the line, keeping the golfer within
+     * golferEdge of the frame's half width and the line within lineEdge. A view that still loses
+     * the line pays lineWeight per fraction of its near points out of frame, softWeight for the far.
+     */
+    reaim: { golferEdge: 0.88, lineEdge: 0.7, lineWeight: 12, softWeight: 1 },
+    /** The lens keeps this far from the golfer's run-up, below this much over the lie (m). */
+    body: { clear: 1.2, up: 2.4 },
+    /**
+     * Wider moves than the clutter's, tried only when walls stand near: a high wall needs the camera
+     * round it or in front of it, and from the side, back far enough to frame the golfer and the line.
+     */
+    aim: {
+      yaw: [0, -5, 5, -10, 10, -20, 20, -30, 30, -45, 45, -60, 60, -75, 75, -90, 90, -105, 105, -120, 120, -150, 150],
+      elev: [0, 4, 8, 12, 16, 20, 26, 32, 40, 48],
+      scale: [2.2, 1.6, 1, 0.85, 0.7, 0.55, 0.4],
+      // Square to the line where a lift will do: over a low wall before round it.
+      yawCost: 0.25,
+      full: true,
+    },
+    target: { yaw: [0, -10, 10, -20, 20, -30, 30, -45, 45, -60, 60], elev: [0, 6, 12, 20, 30], scale: [1, 0.85, 0.7, 0.55] },
+    flight: { yaw: [0, -8, 8, -16, 16, -24, 24, -32, 32, -45, 45], elev: [0, 6, 12, 18, 26, 34, 44], scale: [1, 0.85, 0.7, 0.55, 0.4], wide: WIDE },
+    hold: { yaw: [0, -10, 10, -20, 20, -30, 30, -40, 40, -60, 60, -80, 80], elev: [0, 6, 12, 18, 26], scale: [1, 0.85, 0.7, 0.55], wide: WIDE },
+    orbit: { yaw: [0], elev: [0, 6, 12, 18, 24, 32, 40], scale: [1, 0.85, 0.7, 0.55, 0.4] },
   },
   /** Moving in past a trunk that hides the subject: time constants in and back out (s). */
   sight: { inTau: 0.2, outTau: 0.8 },

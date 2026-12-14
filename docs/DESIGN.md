@@ -373,8 +373,11 @@ What shows depends on `difficulty.preview`: `full` draws the arc with wind, the 
 - A wall blocks a line as a trunk does. The caddie plays over a low wall, through an opening, or around an end, and never asks for a roller or a skip into one.
 - Prefer the golfer's `preferredStyle`. Use the other when the shape needs it.
 - Inside circle 2, return `solvePutt`.
-- It must finish in under 150 ms for a full throw.
-- `note` is one short line in the game's voice: "Tempest, flat, right edge. It fades home."
+- **Expected strokes.** The caddie chooses by expected strokes to hole out. A shot makes progress when its full preview leaves fewer expected strokes than the lie, both overall and at its planned rest, and covers a fair share of the way to its target. Every plan from every lie must beat standing still: no sideways punch-out that leads to another.
+- **Out of trouble.** Off the short grass, targets come from straight lines out of the lie, each priced in expected strokes with the chance and cost of a trunk, shrub, rock, crown, or bank on the way. When the best shot saves little, the caddie also tries a high launch and the overhands. When the full preview of the chosen shot makes no progress, it flies a spot with a clear look and the escapes it skipped, and previews up to two more candidates.
+- **A clear start.** Off the short grass a throw never starts through a shrub, trunk, or rock in its first 8 m when an open line makes progress. A start that only passes close is priced at its measured chance of clipping, a little under half. On the short grass the start is left to the probes' own risk. A line that would cross a mando's miss line is never offered.
+- **Budget.** 32 air probes, 12 more for escapes and 10 for a rescue, and 4 full previews plus 2 for a rescue, per plan. It must finish in under 150 ms for a full throw.
+- `note` is one short line in the game's voice: "Tempest, flat, right edge. It fades home." It names the play it describes and never contradicts the shot: "Keep it low through the gap." only for a low line, "Up and over the trouble." for a lofted one.
 
 With `difficulty.caddieAuto` the caddie sets every new lie. The player may change anything.
 
@@ -532,6 +535,7 @@ Each hole has animals that live their own lives and notice the golfer and the di
 - **How many.** Counts rise with the quality tier, 36 animals a hole at most; Low drops the many-small kinds. Deer stand on twelve holes in eighteen, the same twelve every time.
 - **Noticing.** Each kind looks up, then moves off, at its own distances from the golfer and from a flying disc. Nothing is ever within half a meter of a disc in the air, and no deer within two: an animal gets clear in time, without a shove of more than 0.3 m in a frame at normal speed.
 - **Deer** are wary. They watch a golfer from 35 m and leave at 20. A group is placed where it can be seen from the tee or the landing area, 40 m or more from the golfer. No two that are not fleeing stand within 1.2 m of each other: one walks clear at once. To a deer, a shrub or any crown that starts under 1.2 m is brush, and it never stands, grazes, or walks inside one.
+- **Walls.** Animals do not live near walls: nothing on foot stands, feeds, or walks within 3 m of one, and no deer within 6 m, so none is ever caught between a wall and a disc. A crow or a raven may perch on top of a wall or a standing stone. A fleeing animal that meets a wall turns along it, and none is ever inside one.
 - **The game clock.** The director tells the hole how fast the clock runs (`HoleView.setPace`): 1 in normal play, 4 while a flight is hurried. Wildlife keeps to that clock and never guesses it from how the disc moves.
 - **Cost.** Instanced, a few draws a kind. Deer cast shadows out to 90 m, where they are placed to be seen; other animals by their size. The sim's step stays under half a millisecond.
 
@@ -573,7 +577,7 @@ The photo's colors are not trusted. `appearance.skinTone` is the truth, and the 
 The camera director blends between `CameraShot`s, stays above the ground and out of trunks and walls, and never makes the player wait: every scripted move can be cut short. A wall never stands between the camera and the golfer at the lie, or between the camera and the disc for more than a moment: the camera rises to look over a low wall and comes round or in front of a high one.
 
 - **Flyover.** A spline from the basket back to the tee, low and wide, about six seconds.
-- **Aim.** About 5 m behind and 2 m up, golfer low in the frame, the aim line down the middle. Putts sit lower and closer with the basket centered.
+- **Aim.** About 5 m behind and 2 m up, golfer low in the frame, the aim line down the middle. On a slope the golfer's feet, at the start of the run-up, sit no lower in the frame than they do on level ground, so an uphill lie never leaves only a head showing. Putts sit lower and closer, with the golfer to one side and the basket standing clear beside them: the chains are never behind the golfer, and the line reads from the hand to the basket.
 - **Target.** High above the landing ring, looking down the line.
 - **Flight.** Hold behind the release for a beat, then chase the disc, easing in. Near the ground, swing to the side for the landing. For putts, stay behind the golfer and frame the basket.
 - **Hold and orbit.** The resting disc with its distance to the pin; the basket after a make; the golfer for reactions.

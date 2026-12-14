@@ -56,7 +56,12 @@ export class VecOffset {
   }
 
   value(out: Vector3): Vector3 {
-    const m = quinticDecay(this.x0, this.v0, this.T, this.t);
+    return this.valueAt(0, out);
+  }
+
+  /** The offset `ahead` seconds from now. */
+  valueAt(ahead: number, out: Vector3): Vector3 {
+    const m = quinticDecay(this.x0, this.v0, this.T, this.t + ahead);
     return m === 0 ? out.set(0, 0, 0) : out.copy(this.dir).multiplyScalar(m);
   }
 
@@ -91,7 +96,12 @@ export class SignedOffset {
   }
 
   value(): number {
-    return this.sign * quinticDecay(this.x0, this.v0, this.T, this.t);
+    return this.valueAt(0);
+  }
+
+  /** The offset `ahead` seconds from now. */
+  valueAt(ahead: number): number {
+    return this.sign * quinticDecay(this.x0, this.v0, this.T, this.t + ahead);
   }
 
   active(): boolean {

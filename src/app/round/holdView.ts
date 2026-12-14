@@ -5,9 +5,10 @@
  * disc to the nearest clear bearing instead.
  */
 import { angleDiff, dirToHeading, headingToDir } from '../../core/math';
-import type { HoleWorld, TreeInstance, Vec3 } from '../../core/types';
+import type { HoleWorld, TreeInstance, Vec3, WallBox } from '../../core/types';
 import { CAM } from '../../render/camera/config';
 import { floorAt, insideTree, trunkSightFraction } from '../../render/camera/constrain';
+import { LieView, SIGHT_LIE, wallHides, wallsGap } from '../../render/camera/walls';
 import type { Vector3 } from 'three';
 
 const STEP_DEG = 20;
@@ -30,6 +31,8 @@ const DEG = Math.PI / 180;
 const pos = { x: 0, y: 0, z: 0 };
 const dir = { x: 0, y: 0, z: 0 };
 const nearTrees: TreeInstance[] = [];
+const nearWalls: WallBox[] = [];
+const lieView = new LieView();
 
 /**
  * Whether a trunk stands across the sight line from the hold camera to the disc, however close to
@@ -80,7 +83,10 @@ export function outcomeHoldHeading(
   return plain();
 }
 
-/** Cost of holding from bearing `h`: 0 when the spot is clear, the ground stays below it, and no trunk hides the disc. */
+/**
+ * Cost of holding from bearing `h`: 0 when the spot is clear, the ground stays below it, and no trunk
+ * or wall hides the disc. As at the lie, the hold looks over a low wall and goes round a high one.
+ */
 export function holdCost(world: HoleWorld, target: Vec3, h: number, distance: number, height: number): number {
   headingToDir(h, dir);
   pos.x = target.x - dir.x * distance;
@@ -92,6 +98,18 @@ export function holdCost(world: HoleWorld, target: Vec3, h: number, distance: nu
   const lift = floorAt(world, pos.x, pos.z) + CAM.limits.groundClearance - pos.y;
   if (lift > 0) cost += Math.min(1, lift / height);
   if (trunkSightFraction(world, pos as unknown as Vector3, target as unknown as Vector3) < 1) cost += 1;
+  if (world.walls.length) cost += wallCost(world, target);
+  return cost;
+}
+
+/** The hold spot in `pos` against or inside a wall, or a wall between it and the target, the walls judged whole as at the lie. */
+function wallCost(world: HoleWorld, target: Vec3): number {
+  // A disc resting in a doorway is seen through it, not swallowed by the wall filled in.
+  lieView.at(world, target.x, target.y + 0.1, target.z).wallsNear((pos.x + target.x) / 2, (pos.z + target.z) / 2, Math.hypot(pos.x - target.x, pos.z - target.z) / 2 + 1, nearWalls);
+  if (nearWalls.length === 0) return 0;
+  let cost = 0;
+  if (wallsGap(nearWalls, pos.x, pos.y, pos.z) < CAM.walls.lensMargin) cost += 1;
+  if (wallHides(nearWalls, pos, target.x, target.y, target.z, SIGHT_LIE)) cost += 1;
   return cost;
 }
 

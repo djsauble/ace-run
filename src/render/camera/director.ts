@@ -5,17 +5,19 @@
  */
 import { Matrix4, Quaternion, Vector3, type PerspectiveCamera } from 'three';
 import { angleDiff, degToRad, dirToHeading, headingToDir } from '../../core/math';
-import type { CameraDirector, CameraShot, GameRenderer, HoleWorld, Settings } from '../../core/types';
+import type { CameraDirector, CameraShot, GameRenderer, HoleWorld, Settings, WallBox } from '../../core/types';
 import { registerWorld } from '../fx/registry';
 import { approach, ScalarOffset, SignedOffset, VecOffset } from './blend';
 import { CAM } from './config';
 import { constrainDesired, constrainFinal, floorAt, foliageFraction, trunkSightFraction } from './constrain';
-import { ClutterDodge, type AimFrame, type DodgeProfile } from './dodge';
+import { ClutterDodge, type AimFrame, type DodgeProfile, type WallView } from './dodge';
+import { discAt, flightPlan, sampleAt } from './flightPlan';
 import { buildHolePlan } from './holePlan';
 import {
   aimPose, copyPose, flightPose, flyoverPose, holdPose, makePose, mapPose, orbitPose, targetPose,
   type Pose, type ShotState,
 } from './shots';
+import { aimLinePoints, clearRunUp, LieView, SIGHT_DISC, SIGHT_LIE, SIGHT_REAL, wallHides, wallsGap, type LieWalls } from './walls';
 
 export interface CameraPoseInfo {
   position: { x: number; y: number; z: number };
@@ -138,6 +140,18 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   const framePts: Vector3[] = Array.from({ length: 18 }, () => new Vector3());
   const aimFrame: AimFrame = { points: framePts, meterSide: 0, far: new Vector3() };
   const aimPivot = new Vector3();
+  const linePts: Vector3[] = [new Vector3()];
+  const lineSoftPts: Vector3[] = [];
+  const linePool = new Vector3();
+  const bodyPts: [Vector3, Vector3] = [new Vector3(), new Vector3()];
+  const wallPool: Vector3[] = Array.from({ length: 24 }, () => new Vector3());
+  const wallPts: Vector3[] = [];
+  const wallSoft: Vector3[] = [];
+  const wallView: WallView = { points: wallPts, soft: wallSoft, softWeight: CAM.walls.far.weight, sight: SIGHT_REAL, source: null, lensMargin: CAM.walls.lensMargin, cover: true };
+  const wallScratch: WallBox[] = [];
+  const blendWalls: WallBox[] = [];
+  const lieView = new LieView();
+  const aheadArr = new Float32Array(3);
   let shakeAmp = 0;
   let sightPull = 1;
   const tmp = new Vector3();
@@ -237,8 +251,10 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
       dodge.reset();
     }
     if (st.world) constrainDesired(st.world, desired.pos, desired.hasSubject ? desired.subject : null);
-    // Never look at a point inside the ground.
-    if (st.world) {
+    // Never look at a point inside the ground. A putt's pitch frames the golfer's feet and the
+    // chains, so its look point (aim, and the flight that keeps that view) only gives the direction.
+    const putt = (shot.kind === 'aim' || shot.kind === 'flight') && shot.putt;
+    if (st.world && !putt) {
       const g = floorAt(st.world, desired.look.x, desired.look.z);
       if (desired.look.y < g + 0.05 && shot.kind !== 'map') desired.look.y = g + 0.05;
     }
@@ -264,8 +280,16 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         // The golfer from the start of the run-up to the release, feet to head, on the body's side of the line.
         const d = headingToDir(shot.heading);
         const bx = d.z * 0.3 * st.aimSide, bz = -d.x * 0.3 * st.aimSide;
+        const stance = shot.putt ? 0.5 : CAM.aim.stanceBack;
+        // A wall behind the lie cuts the run-up short.
+        // The walls as the golfer stands among them: whole, but for a doorway they stand in.
+        const lw = world.walls.length ? lieView.at(world, shot.lie.x, shot.lie.y + 1, shot.lie.z) : null;
+        const runUp = lw ? clearRunUp(world, shot.lie.x, shot.lie.y, shot.lie.z, d.x, d.z, stance, lw) : stance;
         let k = 0;
-        for (const back of shot.putt ? [0.5, 0] : [CAM.aim.stanceBack, 0.9, 0]) {
+        // Clamp only where a wall cuts the run-up: elsewhere these points are what they always were.
+        const cut = runUp < stance;
+        for (const b of shot.putt ? [0.5, 0] : [CAM.aim.stanceBack, 0.9, 0]) {
+          const back = cut ? Math.min(b, runUp) : b;
           for (const h of [0.2, 1.0, 1.8]) {
             pointList.push(points[k++].set(shot.lie.x - d.x * back + bx, shot.lie.y + h, shot.lie.z - d.z * back + bz));
           }
@@ -273,7 +297,8 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         // The whole motion must stay framed: feet to raised hand, the reach-back across the body.
         k = 0;
         const rx = -d.z * st.aimSide, rz = d.x * st.aimSide;
-        for (const back of [shot.putt ? 0.5 : CAM.aim.stanceBack, 0.9, 0]) {
+        for (const b of [stance, 0.9, 0]) {
+          const back = cut ? Math.min(b, runUp) : b;
           for (const h of [0, 2.1]) {
             for (const lat of [-0.9, -0.3, 0.3]) {
               framePts[k++].set(shot.lie.x - d.x * back + rx * lat, shot.lie.y + h, shot.lie.z - d.z * back + rz * lat);
@@ -285,10 +310,39 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         aimFrame.far.copy(aimView.look);
         // Turn about the start of the run-up, the golfer's point nearest the lens and lowest on
         // screen: a lift about the release would tip those feet out of the bottom of the frame.
-        const back = shot.putt ? 0.5 : CAM.aim.stanceBack;
+        const back = Math.min(stance, runUp);
         aimPivot.set(shot.lie.x - d.x * back + bx, shot.lie.y + 0.3, shot.lie.z - d.z * back + bz);
-        dodge.choose(world, aimView, pointList, C.aim, st.aspect, dt, snap, aimFrame, aimPivot);
+        const walls = lw ? aimWalls(world, lw, shot.lie, d.x, d.z, bx, bz, back, shot.putt) : undefined;
+        if (walls) {
+          // Round a wall the view still looks down the line: its first stretch, or the basket on a putt.
+          const ly = shot.lie.y + CAM.walls.line.height;
+          lineSoftPts.length = 0;
+          linePts.length = 1;
+          if (shot.putt) {
+            // The putt's line runs to the chains, as far out as the view aims.
+            const P = CAM.putt;
+            const bd = Math.min(P.maxDist, Math.max(P.minDist, Math.hypot(world.basket.x - shot.lie.x, world.basket.z - shot.lie.z)));
+            linePts[0].set(shot.lie.x + d.x * P.minDist, ly, shot.lie.z + d.z * P.minDist);
+            linePts.push(linePool.set(shot.lie.x + d.x * bd, world.basket.y + P.chainsY, shot.lie.z + d.z * bd));
+          } else {
+            linePts[0].set(shot.lie.x + d.x * CAM.walls.line.length, ly, shot.lie.z + d.z * CAM.walls.line.length);
+            lineSoftPts.push(linePool.set(shot.lie.x + d.x * CAM.walls.far.length, ly, shot.lie.z + d.z * CAM.walls.far.length));
+          }
+          // And where the view aims down it.
+          lineSoftPts.push(aimFrame.far);
+          aimFrame.line = linePts;
+          aimFrame.lineSoft = lineSoftPts;
+          bodyPts[0].set(shot.lie.x - d.x * back + bx, shot.lie.y, shot.lie.z - d.z * back + bz);
+          bodyPts[1].set(shot.lie.x + bx, shot.lie.y, shot.lie.z + bz);
+          aimFrame.body = bodyPts;
+        } else {
+          aimFrame.line = undefined;
+          aimFrame.lineSoft = undefined;
+          aimFrame.body = undefined;
+        }
+        dodge.choose(world, aimView, pointList, walls ? CAM.walls.aim : C.aim, st.aspect, dt, snap, aimFrame, aimPivot, walls);
         dodge.apply(world, desired);
+        if (dodge.cut) cutPending = true;
         return;
       }
       case 'target':
@@ -308,8 +362,76 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         pointList.push(points[0].copy(subj), points[1].copy(subj).setY(subj.y + 0.5));
         break;
     }
-    dodge.choose(world, view, pointList, profile, st.aspect, dt, snap);
+    let walls: WallView | undefined;
+    if (world.walls.length && world.wallsNear(subj.x, subj.z, view.pos.distanceTo(subj) + CAM.walls.reach, wallScratch).length) {
+      const W = CAM.walls;
+      profile = shot.kind === 'target' ? W.target : shot.kind === 'flight' ? W.flight : shot.kind === 'orbit' ? W.orbit : W.hold;
+      wallPts.length = 0;
+      for (const p of pointList) wallPts.push(p);
+      wallSoft.length = 0;
+      if (shot.kind === 'flight') {
+        // The disc itself, not the smoothed track the camera follows, which trails it round a corner;
+        // and where it will be in a moment, so the camera moves before a wall comes between, if it can.
+        const plan = flightPlan(shot.result, world);
+        wallPts.push(discAt(plan, shot.t, wallPool[0]));
+        sampleAt(plan.track, 3, plan, shot.t + CAM.walls.lookAhead, aheadArr);
+        wallSoft.push(wallPool[1].set(aheadArr[0], aheadArr[1], aheadArr[2]));
+      }
+      wallView.softWeight = CAM.walls.lookAheadWeight;
+      // A hold is the lie's view after the throw (the golfer's reaction, the disc at rest): it goes
+      // round a high wall as the aim does. The rest follow the disc over walls at their real heights.
+      wallView.sight = shot.kind === 'hold' ? SIGHT_LIE : shot.kind === 'flight' ? SIGHT_DISC : SIGHT_REAL;
+      wallView.source = shot.kind === 'hold' ? lieView.at(world, subj.x, subj.y + 0.1, subj.z) : null;
+      // A moving camera may pass close by a wall, as through a gateway; a held one keeps its distance.
+      wallView.lensMargin = shot.kind === 'hold' ? CAM.walls.lensMargin : 0;
+      wallView.cover = shot.kind === 'hold';
+      walls = wallView;
+    }
+    dodge.choose(world, view, pointList, profile, st.aspect, dt, snap, undefined, undefined, walls);
     dodge.apply(world, desired);
+    if (dodge.cut) cutPending = true;
+  }
+
+  /**
+   * What walls must leave in sight at the lie: the golfer, from the hips up along the run-up and
+   * from the knees up where they stand, the release, and the first stretch of the aim line.
+   * Undefined with no wall near, so the search stays as it was.
+   */
+  function aimWalls(
+    world: HoleWorld, lw: LieWalls, lie: { x: number; y: number; z: number }, dx: number, dz: number, bx: number, bz: number, back: number, putt: boolean,
+  ): WallView | undefined {
+    const reach = aimView.pos.distanceTo(aimPivot) + CAM.walls.reach;
+    if (!lw.wallsNear(aimPivot.x, aimPivot.z, reach, wallScratch).length) return undefined;
+    wallPts.length = 0;
+    wallSoft.length = 0;
+    let k = 0;
+    for (const h of LIE_HEIGHTS) k = addWallPoint(lie.x + bx, lie.y + h, lie.z + bz, k, wallPts);
+    k = addWallPoint(lie.x, lie.y + CAM.walls.line.height, lie.z, k, wallPts);
+    // The start of the run-up, and its middle on a drive. A golfer standing in a doorway runs up
+    // from one side of the wall and throws to the other, and no view sees both: the golfer where
+    // they stand and the line come first.
+    const runTo = lw instanceof LieView ? wallSoft : wallPts;
+    for (let i = 0; i < (putt ? 1 : 2); i++) {
+      const b = i === 0 ? back : Math.min(0.9, back);
+      if (b <= 0.05) continue;
+      for (const h of RUN_HEIGHTS) k = addWallPoint(lie.x - dx * b + bx, lie.y + h, lie.z - dz * b + bz, k, runTo);
+    }
+    const L = CAM.walls.line, F = CAM.walls.far;
+    k = aimLinePoints(world, lw, lie.x, lie.y, lie.z, dx, dz, 0, L.length, L.steps, wallPool, k, wallPts);
+    aimLinePoints(world, lw, lie.x, lie.y, lie.z, dx, dz, L.length, F.length, F.steps, wallPool, k, wallSoft);
+    wallView.softWeight = F.weight;
+    wallView.sight = SIGHT_LIE;
+    wallView.source = lw;
+    wallView.lensMargin = CAM.walls.lensMargin;
+    wallView.cover = true;
+    return wallView;
+  }
+
+  /** Adds a point walls must not hide, unless it is inside one (a lie hard by a wall), where no view could show it. */
+  function addWallPoint(x: number, y: number, z: number, k: number, to: Vector3[]): number {
+    if (k >= wallPool.length || wallsGap(wallScratch, x, y, z) <= 0.05) return k;
+    to.push(wallPool[k].set(x, y, z));
+    return k + 1;
   }
 
   /** Turn the look just enough that the subject sits inside CAM.flight.frameKeep of the half field of view. */
@@ -372,6 +494,38 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
     riseOff.start(from.y - desired.pos.y, outVel.y, duration);
     around = true;
     return true;
+  }
+
+  /**
+   * True when walls would hide the subject from the lens for longer than CAM.walls.blendHiddenS
+   * along the blend just started, the new shot's pose held as it is now.
+   */
+  function blendHidden(dur: number): boolean {
+    const c = desired.subject!;
+    const W = CAM.walls;
+    // Where the blend starts: the camera as it was, carried on a step.
+    const reach = Math.max(prevOut.pos.distanceTo(c), desired.pos.distanceTo(c)) + 2;
+    st.world!.wallsNear(c.x, c.z, reach, blendWalls);
+    if (blendWalls.length === 0) return false;
+    const dx = desired.pos.x - c.x, dz = desired.pos.z - c.z;
+    const a0 = Math.atan2(dx, dz), r0 = Math.hypot(dx, dz);
+    let run = 0;
+    for (let t = 0; t <= dur + 1e-6; t += W.blendStepS) {
+      if (around) {
+        const a = a0 + angOff.valueAt(t);
+        const r = Math.max(0.5, r0 + radOff.valueAt(t));
+        tmp.set(c.x + Math.sin(a) * r, desired.pos.y + riseOff.valueAt(t), c.z + Math.cos(a) * r);
+      } else {
+        posOff.valueAt(t, tmp).add(desired.pos);
+      }
+      if (wallHides(blendWalls, tmp, c.x, c.y, c.z, SIGHT_DISC)) {
+        run += W.blendStepS;
+        if (run > W.blendHiddenS) return true;
+      } else {
+        run = 0;
+      }
+    }
+    return false;
   }
 
   /** Where the camera sits partway through a blend round the subject. */
@@ -531,16 +685,19 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
         nextBlend = null;
         if (asked <= 0) cutPending = true;
       }
+      if (!first && !cutPending && change) {
+        const dur = asked > 0 ? asked : kindChanged ? blendTime(active!.kind, shot.kind) : CAM.blend.jump;
+        startBlend(dur, step, orbit);
+        // A change of shot whose blend would leave a wall between the lens and what the new shot
+        // shows is cut instead. Within a shot the dodge already decides between easing and cutting.
+        if ((kindChanged || asked > 0) && st.world && st.world.walls.length && desired.hasSubject && shot.kind !== 'map' && shot.kind !== 'flyover' && blendHidden(dur)) {
+          cutPending = true;
+        }
+      }
       if (first || cutPending) {
         clearBlend();
         outVel.set(0, 0, 0);
         lookVel.set(0, 0, 0);
-      } else if (asked > 0) {
-        startBlend(asked, step, orbit);
-      } else if (kindChanged) {
-        startBlend(blendTime(active!.kind, shot.kind), step, orbit);
-      } else if (change) {
-        startBlend(CAM.blend.jump, step, orbit);
       }
       const wasReset = first || cutPending;
       first = false;
@@ -610,6 +767,10 @@ export function createAceCameraDirector(gr: GameRenderer, settings: Settings, op
   };
   return director;
 }
+
+/** Heights over the lie walls must leave in sight where the golfer stands, and along the run-up (m). */
+const LIE_HEIGHTS = [0.7, 1.2, 1.8] as const;
+const RUN_HEIGHTS = [1.2, 1.8] as const;
 
 function isFinitePose(p: Pose): boolean {
   return Number.isFinite(p.pos.x + p.pos.y + p.pos.z + p.look.x + p.look.y + p.look.z + p.fov + p.heading);

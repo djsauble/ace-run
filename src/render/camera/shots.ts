@@ -4,7 +4,7 @@
  */
 import { Vector3 } from 'three';
 import { degToRad, dirToHeading, headingToDir } from '../../core/math';
-import type { CameraShot, HoleWorld, TreeInstance, Vec3 } from '../../core/types';
+import type { CameraShot, HoleWorld, TreeInstance, Vec3, WallBox } from '../../core/types';
 import { smootherstep } from './blend';
 import { crownCover, rayCrowns, treesAround } from './canopy';
 import { clutterCost, gatherClutter, type Blob } from './clutter';
@@ -12,6 +12,7 @@ import { CAM } from './config';
 import { insideTree, surfaceY, trunkSightFraction } from './constrain';
 import { discAt, flightPlan, sampleAt, type FlightPlan } from './flightPlan';
 import { railPoint, type HolePlan } from './holePlan';
+import { SIGHT_REAL, wallFloor, wallHides, wallsGap } from './walls';
 
 export interface Pose {
   pos: Vector3;
@@ -85,14 +86,47 @@ export interface AimArgs {
   pitch: number;
 }
 
-/** Behind the lie on the aim line; the putt version sits lower and closer, aimed at the chains. */
+/** Height of the ray from `o` along unit `d` at `t`, over the ground there, less a margin for the director's wider floor. */
+function clearAt(world: HoleWorld, o: Vector3, d: Vector3, t: number): number {
+  return o.y + d.y * t - surfaceY(world, o.x + d.x * t, o.z + d.z * t) - 0.3;
+}
+
+/** Distance along the ray from `o` along unit `d`, at most `len`, to a point clear of the ground. */
+function clearAlong(world: HoleWorld, o: Vector3, d: Vector3, len: number): number {
+  if (clearAt(world, o, d, len) >= 0) return len;
+  let lo = 0, hi = len;
+  for (let i = 0; i < 8; i++) {
+    const m = (lo + hi) / 2;
+    if (clearAt(world, o, d, m) >= 0) lo = m;
+    else hi = m;
+  }
+  return Math.max(lo, 1);
+}
+
+/**
+ * How far to the side the putt camera stands for a putt this long (m): far enough that the cage
+ * stands clear of the golfer's silhouette, which a short putt needs more of.
+ */
+function puttSide(d: number): number {
+  const P = CAM.putt;
+  const apart = 1 / P.back - 1 / (P.back + d);
+  const need = P.bodyHalf / P.back + P.cageHalf / (P.back + d) + Math.tan(degToRad(P.gapDeg));
+  return Math.min(P.sideMax, Math.max(P.side, need / apart));
+}
+
+/**
+ * Behind the lie on the aim line. The putt version sits lower and closer, off to the side, turned
+ * so the golfer and the basket stand either side of the middle with the feet clear of the panel.
+ */
 export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
   const world = st.world;
   const dir = headingToDir(a.heading, p3);
   const rx = -dir.z;
   const rz = dir.x;
   const C = a.putt ? CAM.putt : CAM.aim;
-  const side = C.side * st.aimSide;
+  const b = world?.basket;
+  const bd = a.putt ? Math.min(CAM.putt.maxDist, Math.max(CAM.putt.minDist, b ? Math.hypot(b.x - a.lie.x, b.z - a.lie.z) : 10)) : 0;
+  const side = (a.putt ? puttSide(bd) : C.side) * st.aimSide;
   const x = a.lie.x - dir.x * C.back + rx * side;
   const z = a.lie.z - dir.z * C.back + rz * side;
   const gBehind = groundAt(world, x, z, a.lie.y);
@@ -100,31 +134,59 @@ export function aimPose(st: ShotState, a: AimArgs, out: Pose): Pose {
 
   let pitch: number;
   let dist: number;
+  let turn = 0;
   if (a.putt) {
-    const b = world?.basket;
-    const bd = b ? Math.hypot(b.x - a.lie.x, b.z - a.lie.z) : 10;
-    dist = Math.min(CAM.putt.maxDist, Math.max(CAM.putt.minDist, bd));
-    const ty = (b ? b.y : a.lie.y) + CAM.putt.chainsY;
-    const run = dist + C.back;
-    pitch = Math.atan2(ty - out.pos.y, run);
+    const P = CAM.putt;
+    // Bearings of the golfer and the basket off the line; the view turns to halfway between.
+    const aG = Math.atan2(side, P.back);
+    const aB = Math.atan2(side, P.back + bd);
+    turn = -(aG + aB) / 2;
+    const half = Math.tan(degToRad(P.fov / 2));
+    const feetDepth = Math.hypot(P.back, side) * Math.cos(aG + turn);
+    pitch = Math.atan2(a.lie.y - out.pos.y, feetDepth) + Math.atan(P.feetBelow * half);
+    // The chains stay well inside the frame, uphill or down.
+    const run = Math.hypot(P.back + bd, side);
+    const chains = Math.atan2((b ? b.y : a.lie.y) + P.chainsY - out.pos.y, run * Math.cos(aB + turn));
+    const keep = Math.atan(P.chainsKeep * half);
+    pitch = Math.min(chains + keep, Math.max(chains - keep, pitch));
     dist = run;
   } else {
     dist = a.lookDist;
     const lx = a.lie.x + dir.x * dist;
     const lz = a.lie.z + dir.z * dist;
-    const rise = groundAt(world, lx, lz, a.lie.y) - a.lie.y;
+    const gLook = groundAt(world, lx, lz, a.lie.y);
+    const rise = gLook - a.lie.y;
     pitch = degToRad(CAM.aim.pitch) + Math.atan2(rise, dist) * CAM.aim.terrainFollow;
     pitch = Math.min(degToRad(CAM.aim.pitchMax), Math.max(degToRad(CAM.aim.pitchMin), pitch));
     // Looking down a steep drop must not lift the golfer's head above the middle of the frame.
-    const headBelow = Math.atan2(out.pos.y - (a.lie.y + CAM.aim.headY), C.back - CAM.aim.stanceBack);
+    const run = C.back - CAM.aim.stanceBack;
+    const headBelow = Math.atan2(out.pos.y - (a.lie.y + CAM.aim.headY), run);
     pitch = Math.max(pitch, -headBelow + degToRad(CAM.aim.headMarginDeg));
+    // Nor may looking up a hill, or down from high on a bank behind, drop the golfer lower in the
+    // frame than on level ground, where the head rule above sets the pitch. The run-up starts
+    // stanceBack behind the lie, on lower ground up a hill: its feet sit no lower than there. On a
+    // tee pad the golfer stands at the lie's height, whatever the ground under the pad does.
+    const A = CAM.aim;
+    const flatPitch = Math.atan2(A.headY - A.up, run) + degToRad(A.headMarginDeg);
+    const feetRoom = flatPitch - Math.atan2(-A.up, run) + degToRad(A.bodySlackDeg);
+    const sx = a.lie.x - dir.x * A.stanceBack;
+    const sz = a.lie.z - dir.z * A.stanceBack;
+    const onPad = !world || world.surfaceAt(sx, sz) === 'tee';
+    const feetY = onPad ? a.lie.y : Math.min(a.lie.y, groundAt(world, sx, sz, a.lie.y));
+    pitch = Math.min(pitch, Math.atan2(feetY - out.pos.y, run) + feetRoom);
+    // The ground where the view aims stays in the frame, whatever that costs the golfer.
+    const far = Math.atan2(gLook - out.pos.y, dist + C.back);
+    pitch = Math.max(pitch, far - Math.atan(A.farKeep * Math.tan(degToRad(A.fov / 2))));
     dist += C.back;
   }
   pitch = Math.max(-1.3, Math.min(1.2, pitch + a.pitch));
-  forward(a.heading + a.yaw, pitch, v1);
+  forward(a.heading + turn + a.yaw, pitch, v1);
+  // Up a hill the look point would sit in the ground, and the director would lift it, tipping the
+  // view back up: aim short of the hill along the same ray. A putt's view keeps its point as it is.
+  if (world && !a.putt) dist = clearAlong(world, out.pos, v1, dist);
   out.look.copy(out.pos).addScaledVector(v1, dist);
   out.fov = C.fov;
-  out.heading = a.heading + a.yaw;
+  out.heading = a.heading + turn + a.yaw;
   out.hasSubject = true;
   out.subject!.set(a.lie.x, a.lie.y + 1.3, a.lie.z);
   return out;
@@ -203,6 +265,7 @@ function targetChoice(st: ShotState, shot: Extract<CameraShot, { kind: 'target' 
     gatherClutter(world, tSpot.x, tSpot.z, reach, blobs);
     subjectPts[0] = subject;
     score += clutterCost(blobs, { pos: tSpot, look: tLook, fov: T.fov, aspect, points: subjectPts, reach });
+    if (world.walls.length) score += targetWallCost(world, tSpot, subject);
     if (score < bestScore) {
       bestScore = score;
       best = { key, up, back, turn };
@@ -218,6 +281,22 @@ function targetChoice(st: ShotState, shot: Extract<CameraShot, { kind: 'target' 
   }
   st.target = best;
   return best;
+}
+
+const wallScratch: WallBox[] = [];
+
+/** A target spot in or against a wall, or with one across its view of the landing, as the trees score. */
+function targetWallCost(world: HoleWorld, spot: Vector3, subject: Vector3): number {
+  const T = CAM.target;
+  const W = CAM.walls;
+  world.wallsNear((spot.x + subject.x) / 2, (spot.z + subject.z) / 2, spot.distanceTo(subject) / 2 + 1, wallScratch);
+  if (wallScratch.length === 0) return 0;
+  let c = 0;
+  const g = wallsGap(wallScratch, spot.x, spot.y, spot.z);
+  if (g < W.hardMargin) c += 2 * T.hiddenWeight;
+  else if (g < W.lensMargin) c += T.hiddenWeight * ((W.lensMargin - g) / W.lensMargin);
+  if (wallHides(wallScratch, spot, subject.x, subject.y, subject.z, SIGHT_REAL)) c += T.hiddenWeight;
+  return c;
 }
 
 /** The target camera `back` meters short of the landing along `dir`, `up` over the higher ground. */
@@ -417,6 +496,13 @@ export function flightPose(st: ShotState, shot: Extract<CameraShot, { kind: 'fli
     }
     out.look.lerp(land.look, wL);
     out.fov += (F.fovLand - out.fov) * wL;
+    // A swing across a wall goes up over it, looking down both sides, not through it or along its face.
+    if (plan.overWall && st.world) {
+      sampleAt(plan.overWall, 1, plan, t, arr);
+      const W = CAM.walls;
+      const up = arr[0] > 0 ? wallFloor(st.world, out.pos.x, out.pos.z, W.flyClear, W.flySlope, W.flyReach) - out.pos.y : 0;
+      if (up > 0) out.pos.y += up * arr[0];
+    }
   }
   // Lightly smoothed, so a bounce does not jolt the sight-line constraints.
   sampleAt(plan.track, 3, plan, t, arr);

@@ -1,8 +1,9 @@
-/** Keeps a camera position above the ground, out of trunks and canopies, and in sight of its subject. */
+/** Keeps a camera position above the ground, out of trunks, canopies, and walls, and in sight of its subject. */
 import { Vector3 } from 'three';
 import type { HoleWorld, TreeInstance } from '../../core/types';
 import { pushOutOfClutter, type Blob } from './clutter';
 import { CAM } from './config';
+import { pushOutOfWalls, wallFloor } from './walls';
 
 const treeScratch: TreeInstance[] = [];
 const rockScratch: HoleWorld['rocks'] = [];
@@ -178,6 +179,20 @@ export function constrainDesired(world: HoleWorld, p: Vector3, subject: Vector3 
   if (subject) raiseForSight(world, p, subject);
   pushOutOfTrunks(world, p, subject);
   clampToGround(world, p);
+  if (world.walls.length) {
+    // A scenic move with nothing to keep in sight, such as the flyover, rides up over a wall.
+    if (!subject) {
+      const W = CAM.walls;
+      const f = wallFloor(world, p.x, p.z, W.flyClear, W.flySlope, W.flyReach);
+      p.y = softFloor(p.y, f - 1, 1);
+    }
+    clearOfWalls(world, p);
+  }
+}
+
+/** Out of every wall box by the hard margin, and back on or over the ground after. */
+function clearOfWalls(world: HoleWorld, p: Vector3): void {
+  if (pushOutOfWalls(world, p, CAM.walls.hardMargin)) clampToGround(world, p);
 }
 
 const blobScratch: Blob[] = [];
@@ -187,6 +202,7 @@ export function constrainFinal(world: HoleWorld, p: Vector3, subject: Vector3 | 
   pushOutOfTrunks(world, p, subject);
   pushOutOfClutter(world, p, CAM.clutter.hardMargin, blobScratch);
   clampToGround(world, p);
+  if (world.walls.length) clearOfWalls(world, p);
 }
 
 /**
