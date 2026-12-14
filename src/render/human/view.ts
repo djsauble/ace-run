@@ -12,7 +12,7 @@ import { RELEASE_HEIGHT, RELEASE_HEIGHT_REF_M, throwTiming } from '../../core/co
 import type { CharacterClip, CharacterView, DiscDef, GolferDef, Quat, ShotType, ThrowPhase, ThrowStyle, Vec3 } from '../../core/types';
 import { TUNING } from '../../tuning';
 import { CLIPS } from '../character/clips';
-import { blendSpec, evalMotion, solveMotion, type Motion } from '../character/motion';
+import { blendFromShortReach, blendSpec, evalMotion, reachBackTop, solveMotion, type Motion } from '../character/motion';
 import { applyToBones, createSolved, emptySpec, mirrorSolved, PoseSolver, type PoseSpec, type Solved } from '../character/pose';
 import { bi, BONE_COUNT, BONE_NAMES, PARENT } from '../character/rig';
 import { throwMotion } from '../character/throws';
@@ -345,7 +345,7 @@ export function createHumanView(asset: HumanAsset, def: GolferDef, opts: HumanVi
     solveMotion(m, uFor(throwPhase, throwT), scale, solver, spec, solvedR);
     if (throwPhase === 'forward' && lastBackT < 0.97) {
       solveMotion(m, lastBackT, scale, solver, specB, solvedM);
-      blendSpec(specB, spec, smoothstep(0, 0.32, throwT), spec);
+      blendFromShortReach(specB, spec, smoothstep(0, 0.32, throwT), spec, reachBackTop(m, scale, solver));
       solveAndApply(spec, m);
     } else {
       solveAndApply(spec, m, true);

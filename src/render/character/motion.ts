@@ -4,7 +4,7 @@
  * Positions are meters for a 1.8 m golfer and scale with height. Angles are degrees.
  */
 import * as THREE from 'three';
-import { emptySpec, frameQ, GRIPS, type Foot, type GripName, type HandTarget, type PoseSolver, type PoseSpec, type SocketKind, type Solved } from './pose';
+import { createSolved, emptySpec, frameQ, GRIPS, type Foot, type GripName, type HandTarget, type PoseSolver, type PoseSpec, type SocketKind, type Solved } from './pose';
 import { bi } from './rig';
 
 export type V3 = [number, number, number];
@@ -311,23 +311,31 @@ function blendFoot(fa: Foot, fb: Foot, w: number, fo: Foot): void {
   fo.heel = fa.heel + (fb.heel - fa.heel) * w; fo.lift = fa.lift + (fb.lift - fa.lift) * w;
 }
 
+const _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion();
+
 function blendHand(ha: HandTarget, hb: HandTarget, w: number, ho: HandTarget): void {
-  ho.p.copy(ha.p).lerp(hb.p, w);
-  ho.q.slerpQuaternions(ha.q, hb.q, w);
+  ho.p.lerpVectors(ha.p, hb.p, w);
+  // slerpQuaternions copies its first argument into the output before reading the second, so
+  // with ho === hb it would slerp a toward itself: read both ends before writing.
+  ho.q.slerpQuaternions(_qa.copy(ha.q), _qb.copy(hb.q), w);
 }
 
-/** Blend b into a by w (positions and angles linearly, rotations by slerp). Allocates nothing: it runs every swing frame. */
+/**
+ * Blend b into a by w (positions and angles linearly, rotations by slerp). out may be a, b, or
+ * neither: every field reads both ends before it writes (copy-then-lerp would overwrite b first
+ * when out is b). Allocates nothing: it runs every swing frame.
+ */
 export function blendSpec(a: PoseSpec, b: PoseSpec, w: number, out: PoseSpec): PoseSpec {
-  out.pelvis.copy(a.pelvis).lerp(b.pelvis, w);
-  out.hips.copy(a.hips).lerp(b.hips, w);
-  out.chest.copy(a.chest).lerp(b.chest, w);
-  out.look.copy(a.look).lerp(b.look, w);
+  out.pelvis.lerpVectors(a.pelvis, b.pelvis, w);
+  out.hips.lerpVectors(a.hips, b.hips, w);
+  out.chest.lerpVectors(a.chest, b.chest, w);
+  out.look.lerpVectors(a.look, b.look, w);
   blendFoot(a.footL, b.footL, w, out.footL);
   blendFoot(a.footR, b.footR, w, out.footR);
   blendHand(a.handL, b.handL, w, out.handL);
   blendHand(a.handR, b.handR, w, out.handR);
-  out.poleL.copy(a.poleL).lerp(b.poleL, w).normalize();
-  out.poleR.copy(a.poleR).lerp(b.poleR, w).normalize();
+  out.poleL.lerpVectors(a.poleL, b.poleL, w).normalize();
+  out.poleR.lerpVectors(a.poleR, b.poleR, w).normalize();
   for (let i = 0; i < GRIPS.length; i++) {
     out.gripL[i] = a.gripL[i] + (b.gripL[i] - a.gripL[i]) * w;
     out.gripR[i] = a.gripR[i] + (b.gripR[i] - a.gripR[i]) * w;
@@ -337,6 +345,98 @@ export function blendSpec(a: PoseSpec, b: PoseSpec, w: number, out: PoseSpec): P
     out.clavR[i] = a.clavR[i] + (b.clavR[i] - a.clavR[i]) * w;
   }
   out.lookFix = a.lookFix + (b.lookFix - a.lookFix) * w;
+  return out;
+}
+
+/* ─────────────────────── Out of a short reach-back ─────────────────────── */
+
+const _top = emptySpec(), _topSolved = createSolved();
+
+/**
+ * The top of a throw's full reach-back (u = 1), solved into a scratch spec that the next call
+ * overwrites: the guide for blendFromShortReach.
+ */
+export function reachBackTop(m: Motion, scale: number, solver: PoseSolver): PoseSpec {
+  solveMotion(m, 1, scale, solver, _top, _topSolved);
+  return _top;
+}
+
+/** One arm's target in the frame of the pelvis's turn. */
+interface ArmLocal { p: THREE.Vector3; q: THREE.Quaternion; pole: THREE.Vector3 }
+const armLocal = (): ArmLocal => ({ p: new THREE.Vector3(), q: new THREE.Quaternion(), pole: new THREE.Vector3() });
+const _la = { L: armLocal(), R: armLocal() }, _lb = { L: armLocal(), R: armLocal() }, _lt = { L: armLocal(), R: armLocal() };
+const _yq = new THREE.Quaternion(), _qo = new THREE.Quaternion();
+const _UP = new THREE.Vector3(0, 1, 0);
+const SIDES = ['L', 'R'] as const;
+const DEG2RAD = Math.PI / 180;
+
+/**
+ * The pelvis's turn about the vertical (rad). Not the chest's twist on top of it: carrying the arms
+ * with that as well swings a forehand's off arm through its elbow pole (an elbow snap), while the
+ * pelvis alone already keeps a hand that starts low in front clear of the hips.
+ */
+const turnOf = (s: PoseSpec) => s.hips.x * DEG2RAD;
+
+function toLocal(s: PoseSpec, side: 'L' | 'R', out: ArmLocal): void {
+  const yaw = turnOf(s);
+  const h = side === 'L' ? s.handL : s.handR;
+  out.p.copy(h.p).sub(s.pelvis).applyAxisAngle(_UP, -yaw);
+  out.q.copy(_yq.setFromAxisAngle(_UP, -yaw)).multiply(h.q);
+  out.pole.copy(side === 'L' ? s.poleL : s.poleR).applyAxisAngle(_UP, -yaw);
+}
+
+/**
+ * Slerp from qa to qb on the arc that passes ref's side, short or long: both ends are taken on
+ * ref's half of the quaternion sphere, then joined by the great arc between them. Overwrites qa and
+ * qb. The shortest arc swaps sides when the ends pass half a turn apart, turning the hand over in a
+ * single frame.
+ */
+function slerpVia(qa: THREE.Quaternion, qb: THREE.Quaternion, ref: THREE.Quaternion, w: number, out: THREE.Quaternion): void {
+  if (qa.dot(ref) < 0) qa.set(-qa.x, -qa.y, -qa.z, -qa.w);
+  if (qb.dot(ref) < 0) qb.set(-qb.x, -qb.y, -qb.z, -qb.w);
+  if (w <= 0) { out.copy(qa); return; }
+  if (w >= 1) { out.copy(qb); return; }
+  const c = Math.max(-1, Math.min(1, qa.dot(qb)));
+  const th = Math.acos(c), s = Math.sin(th);
+  // Near-equal ends: a straight blend is as good. Ends a full turn apart have no arc: take the short one.
+  if (s < 1e-4) {
+    if (c > 0) out.set(qa.x + (qb.x - qa.x) * w, qa.y + (qb.y - qa.y) * w, qa.z + (qb.z - qa.z) * w, qa.w + (qb.w - qa.w) * w).normalize();
+    else out.slerpQuaternions(qa, qb, w);
+    return;
+  }
+  const ka = Math.sin((1 - w) * th) / s, kb = Math.sin(w * th) / s;
+  out.set(qa.x * ka + qb.x * kb, qa.y * ka + qb.y * kb, qa.z * ka + qb.z * kb, qa.w * ka + qb.w * kb).normalize();
+}
+
+/**
+ * The forward swing out of a reach-back that stopped short: blend a (where it stopped) into b (the
+ * full forward swing at this moment) by w, with top the full reach-back's top (reachBackTop). out
+ * may be a, b, or neither; from w = 1 on, out is b.
+ *
+ * Body, legs, and grips blend as blendSpec does. The arms are blended in the frame of the
+ * pelvis's turn and carried round with it, the way the body carries them: blended in place, a hand
+ * that starts low in front cuts straight through the turning hips. The hand rotations take
+ * the arc on the top's side, so they turn the way the full swing turns them; the shortest arc
+ * flips sides when the two ends pass half a turn apart, as a forehand's do mid-blend.
+ */
+export function blendFromShortReach(a: PoseSpec, b: PoseSpec, w: number, out: PoseSpec, top: PoseSpec): PoseSpec {
+  if (w >= 1) return out === b ? out : blendSpec(b, b, 0, out);
+  // Read both ends' arms before anything is written: out may be either.
+  const yaw = turnOf(a) + (turnOf(b) - turnOf(a)) * w;
+  for (const side of SIDES) {
+    toLocal(a, side, _la[side]);
+    toLocal(b, side, _lb[side]);
+    toLocal(top, side, _lt[side]);
+  }
+  blendSpec(a, b, w, out);
+  _yq.setFromAxisAngle(_UP, yaw);
+  for (const side of SIDES) {
+    const la = _la[side], lb = _lb[side], h = side === 'L' ? out.handL : out.handR;
+    h.p.lerpVectors(la.p, lb.p, w).applyAxisAngle(_UP, yaw).add(out.pelvis);
+    slerpVia(la.q, lb.q, _lt[side].q, w, _qo);
+    h.q.copy(_yq).multiply(_qo);
+    (side === 'L' ? out.poleL : out.poleR).lerpVectors(la.pole, lb.pole, w).normalize().applyAxisAngle(_UP, yaw);
+  }
   return out;
 }
 

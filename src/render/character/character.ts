@@ -8,7 +8,7 @@ import { CLIPS } from './clips';
 import { createHeldDiscMesh } from './disc';
 import { createDqsDepthMaterial } from './materials';
 import { canvasAvailable, loadImage, paintFace, photoFace } from './face';
-import { blendSpec, evalMotion, solveMotion, type Motion } from './motion';
+import { blendFromShortReach, blendSpec, evalMotion, reachBackTop, solveMotion, type Motion } from './motion';
 import { applyToBones, createSolved, emptySpec, mirrorSolved, PoseSolver, type PoseSpec, type Solved } from './pose';
 import { bi, BONE_COUNT, BONE_NAMES, PARENT } from './rig';
 import { throwMotion } from './throws';
@@ -198,7 +198,7 @@ export function createCharacterView(def: GolferDef): CharacterHandle {
       // The backswing stopped short: ease out of where it stopped.
       solveMotion(m, lastBackT, scale, solver, specB, solvedM);
       const w = smoothstep(0, 0.32, throwT);
-      blendSpec(specB, spec, w, spec);
+      blendFromShortReach(specB, spec, w, spec, reachBackTop(m, scale, solver));
       solveAndApply(spec, m);
     } else {
       solveAndApply(spec, m, true);

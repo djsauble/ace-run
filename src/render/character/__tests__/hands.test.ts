@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { throwTiming } from '../../../core/constants';
 import type { ShotType } from '../../../core/types';
 import { GOLFERS } from '../../../data/golfers';
-import { blendSpec, solveMotion } from '../motion';
+import { blendFromShortReach, reachBackTop, solveMotion } from '../motion';
 import { createSolved, emptySpec, PoseSolver } from '../pose';
 import { bi } from '../rig';
 import { throwMotion } from '../throws';
@@ -85,7 +85,7 @@ describe('off hand clearance', () => {
               if (u > 1 && back < 0.97) {
                 solveMotion(m, back, s, solver, specB, solB);
                 const x = Math.min(1, (u - 1) / 0.32);
-                blendSpec(specB, spec, x * x * (3 - 2 * x), spec);
+                blendFromShortReach(specB, spec, x * x * (3 - 2 * x), spec, reachBackTop(m, s, solver));
                 solver.solve(spec, sol);
               }
               // Mirroring for left-handers moves both hands together, so distances hold for both.
