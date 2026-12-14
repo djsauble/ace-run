@@ -15,8 +15,10 @@ export interface OutcomeBeat {
 const EPIC: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'throwIn']);
 const GOOD: ReadonlySet<Callout> = new Set(['birdie', 'parked', 'longPutt', 'bigDrive']);
 const BAD: ReadonlySet<Callout> = new Set(['ob', 'water', 'mando', 'spitOut', 'doubleBogey', 'worse']);
-/** The hole's result. The engine puts a gimme's after the throw's own callouts, so it is looked up, not taken first. */
+/** The hole's result. The engine puts a gimme's or a tap-in's after the throw's own callouts, so it is looked up, not taken first. */
 const SCORE: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'birdie', 'par', 'bogey', 'doubleBogey', 'worse']);
+/** How a hole ended without a make; said in its own place, never as the extra line. */
+const GIVEN: ReadonlySet<Callout> = new Set(['gimme', 'tapIn', 'pickup']);
 
 /**
  * `swing` is the swing that threw it, when known: a poor or shanked one that did not end the hole
@@ -33,9 +35,9 @@ export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm', swing?: SwingRes
   if (o.holed || o.pickedUp) {
     const result = o.callouts.includes('ace') ? 'ace' : o.callouts.find((c) => SCORE.has(c)) ?? (o.pickedUp ? 'pickup' : undefined);
     say(result);
-    if (o.gimme) say('gimme');
+    if (o.gimme) say(o.callouts.includes('tapIn') ? 'tapIn' : 'gimme');
     else if (o.pickedUp && result !== 'pickup') say('pickup');
-    say(o.callouts.find((c) => !SCORE.has(c) && c !== 'gimme' && c !== 'pickup'));
+    say(o.callouts.find((c) => !SCORE.has(c) && !GIVEN.has(c)));
   } else {
     const miss = swing ? missLine(swing) : null;
     if (miss) lines.push({ text: miss, tone: 'bad' });

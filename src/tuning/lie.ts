@@ -26,6 +26,11 @@ export interface LieTuning {
   };
   /** Free relief from an obstacle (DESIGN §9 "Free relief"). Distances in meters. */
   relief: ReliefTuning;
+  /**
+   * A disc at rest this near the pole, measured flat, is tapped in whatever the gimme (DESIGN §9
+   * "Tap-ins"): nobody can stand against the basket, and a putt cannot start inside the chains.
+   */
+  tapInM: number;
 }
 
 export interface ReliefTuning {
@@ -116,4 +121,5 @@ export const lieTuning: LieTuning = {
     fairwayAheadM: 30,
     basketLineExtraM: 2,
   },
+  tapInM: 1,
 };

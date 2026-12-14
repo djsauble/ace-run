@@ -411,10 +411,10 @@ describe('gimmes', () => {
     expect(o.newLie!.distanceToBasket).toBeCloseTo(3.01, 6);
   });
 
-  it('gives nothing when gimmeM is 0', () => {
+  it('gives nothing past the tap-in when gimmeM is 0', () => {
     const { engine } = setup([3], { gimmeM: 0 });
     engine.startHole();
-    const o = throwTo(engine, short(engine, 0.2));
+    const o = throwTo(engine, short(engine, 1.2));
     expect(o.gimme).toBe(false);
     expect(o.holed).toBe(false);
   });

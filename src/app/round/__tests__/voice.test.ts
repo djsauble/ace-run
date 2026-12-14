@@ -112,6 +112,30 @@ describe('a hole-ending throw names its result first', () => {
     }
   });
 
+  it('says the score and Tap-in. on every tap-in, and never Gimme.', () => {
+    for (const score of SCORES) {
+      for (const reason of [[], ['ob'], ['water'], ['hazard']] as Callout[][]) {
+        for (const bits of subsets(THROW_BITS)) {
+          const callouts: Callout[] = [...reason, ...bits, 'tapIn', score];
+          const o = outcome({ holed: true, gimme: true, distanceLeftM: 0.13, callouts });
+          const lines = outcomeBeat(o, 'ft').lines.map((l) => l.text);
+          expect(lines[0], callouts.join()).toBe(SCORE_TEXT[score]);
+          expect(lines[1], callouts.join()).toBe('Tap-in.');
+          expect(lines.filter((t) => t === 'Tap-in.'), callouts.join()).toHaveLength(1);
+          expect(lines, callouts.join()).not.toContain('Gimme.');
+          expect(lines.length, callouts.join()).toBeLessThanOrEqual(3);
+        }
+      }
+    }
+  });
+
+  it('reads Par. Tap-in. Spit out. for a putt that died against the pole', () => {
+    const o = outcome({ holed: true, gimme: true, distanceLeftM: 0.13, callouts: ['spitOut', 'tapIn', 'par'] });
+    const b = outcomeBeat(o, 'm');
+    expect(b.lines.map((l) => l.text)).toEqual(['Par.', 'Tap-in.', 'Spit out.']);
+    expect(b.lines[1].tone).toBe('neutral');
+  });
+
   it('says Picked up. first on a pickup', () => {
     for (const reason of [[], ['ob'], ['water'], ['mando']] as Callout[][]) {
       for (const bits of subsets(THROW_BITS)) {

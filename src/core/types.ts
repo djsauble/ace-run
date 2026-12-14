@@ -797,7 +797,7 @@ export interface TurnInfo {
 export type Callout =
   | 'ace' | 'albatross' | 'eagle' | 'birdie' | 'par' | 'bogey' | 'doubleBogey' | 'worse'
   | 'parked' | 'chains' | 'longPutt' | 'throwIn' | 'spitOut'
-  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'pickup';
+  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'tapIn' | 'pickup';
 
 export interface ThrowOutcome {
   holed: boolean;
@@ -806,7 +806,10 @@ export interface ThrowOutcome {
   reason: 'ob' | 'water' | 'hazard' | 'mando' | null;
   /** The next lie, or null when holed or picked up. */
   newLie: LieInfo | null;
-  /** True when the leftover putt was given. The stroke is already counted. */
+  /**
+   * True when the leftover putt was given, or tapped in from against the basket (the `tapIn`
+   * callout then stands in for `gimme`). The stroke is already counted.
+   */
   gimme: boolean;
   pickedUp: boolean;
   distanceThrownM: number;

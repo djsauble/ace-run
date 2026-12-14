@@ -124,7 +124,7 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
   const gimmeRow = choice(nav, {
     label: 'Gimme',
     value: () => gimmeLabel(s.gimmeM, ctx.settings.units),
-    note: () => (s.gimmeM === 0 ? 'Every putt counts.' : 'Putts this close are given.'),
+    note: () => (s.gimmeM === 0 ? 'Every putt counts. A disc against the basket is tapped in.' : 'Putts this close are given.'),
     adjust: (d) => change(() => (s.gimmeM = GIMMES[Math.min(GIMMES.length - 1, Math.max(0, GIMMES.indexOf(s.gimmeM) + d))])),
   });
   rows.push(holesRow, fromRow, toRow, modeRow, windRow, timeRow, gimmeRow);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { M_TO_FT } from '../../core/units';
 import type { Standing } from '../../core/types';
-import { gimmeLabel, holeOfText, winnerLine } from '../format';
+import { CALLOUT_TEXT, gimmeLabel, holeOfText, winnerLine } from '../format';
 import { GIMMES } from '../setupModel';
 
 /** A standing as the round engine makes it in skins: ranked by skins, detail "N skins". */
@@ -56,6 +56,20 @@ describe('scorecard position', () => {
     expect(holeOfText({ holeNumbers: all.slice(0, 9), currentHole: 3 })).toBe('Hole 4 of 9');
     // Past the end, as at the close of a round, it stays on the last hole.
     expect(holeOfText({ holeNumbers: all, currentHole: 18 })).toBe('Hole 18 of 18');
+  });
+});
+
+describe('callout text', () => {
+  it('says Tap-in. plainly for a disc against the basket', () => {
+    expect(CALLOUT_TEXT.tapIn).toEqual({ text: 'Tap-in.', tone: 'neutral' });
+    expect(CALLOUT_TEXT.gimme).toEqual({ text: 'Gimme.', tone: 'neutral' });
+  });
+
+  it('keeps every line short and plain: a capital, a full stop, no exclamation', () => {
+    for (const [c, t] of Object.entries(CALLOUT_TEXT)) {
+      expect(t.text, c).toMatch(/^[A-Z].*\.$/);
+      expect(t.text, c).not.toContain('!');
+    }
   });
 });
 

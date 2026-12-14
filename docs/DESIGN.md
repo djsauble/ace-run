@@ -412,6 +412,7 @@ Inside circle 2 the shot type defaults to putt. `solvePutt` finds the heading, l
 - **Mando.** A ground track that crosses a mando's miss line costs one stroke and goes to the drop zone, or back to the previous lie if there is none.
 - **Holing out.** `rest.inBasket` ends the hole for that player.
 - **Gimmes.** If the disc rests in bounds within `gimmeM`, add one stroke and hole out. Set `gimme` on the outcome.
+- **Tap-ins.** A disc at rest in bounds within 1 m of the pole is tapped in, whatever the gimme setting: one stroke, no swing. Nobody can take a stance against the basket, and a putt cannot start inside the chains. It sets `gimme` on the outcome and gives the `tapIn` callout in place of `gimme`. With gimmes off, every putt from a meter out still counts.
 - **Pickup.** With `maxOverPar > 0`, a player who reaches par plus that many strokes picks up with that score.
 - **Stroke play.** Low total wins.
 - **Match play.** Low score wins the hole. `holesWon` tracks it. `Standing.detail` reads "2 UP" or "AS". The round may run all holes.

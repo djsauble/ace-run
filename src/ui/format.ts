@@ -98,6 +98,7 @@ export const CALLOUT_TEXT: Record<Callout, { text: string; tone: 'good' | 'bad' 
   bigDrive: { text: 'Big drive.', tone: 'good' },
   fairway: { text: 'Fairway.', tone: 'good' },
   gimme: { text: 'Gimme.', tone: 'neutral' },
+  tapIn: { text: 'Tap-in.', tone: 'neutral' },
   pickup: { text: 'Picked up.', tone: 'neutral' },
 };
 

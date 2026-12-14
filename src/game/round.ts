@@ -220,10 +220,13 @@ class Round implements RoundEngine {
     let reason: ThrowOutcome['reason'] = null;
     let newLie: LieInfo | null = null;
     let relief: ObstacleRelief | null = null;
+    // Gimmes off still taps in a disc against the basket (DESIGN §9 "Tap-ins").
+    const gimmeM = Math.max(0, this.config.gimmeM);
+    const givenM = Math.max(gimmeM, TUNING.lie.tapInM);
     // A lie in a shrub or against a trunk or rock gets free relief to the nearest playable spot.
     const lieFrom = (at: Vec3): { lie: LieInfo; relief: ObstacleRelief | null } => {
       // A putt that will be given needs no relief, and relief must not carry it out of gimme range.
-      const given = this.config.gimmeM > 0 && dist2D(at.x, at.z, world.basket.x, world.basket.z) <= this.config.gimmeM;
+      const given = dist2D(at.x, at.z, world.basket.x, world.basket.z) <= givenM;
       const r = given ? null : obstacleRelief(world, at, lie.position);
       return { lie: r ? makeLie(world, r.to.x, r.to.z, false, golfer) : makeLie(world, at.x, at.z, false, golfer), relief: r };
     };
@@ -258,14 +261,17 @@ class Round implements RoundEngine {
 
     let holed = holedByThrow;
     let gimme = false;
+    let tapIn = false;
     let pickedUp = false;
     if (!holed) {
       const limit = this.config.maxOverPar > 0 ? par + this.config.maxOverPar : Infinity;
       if (p.holeStrokes >= limit) {
         pickedUp = true;
         p.holeStrokes = limit;
-      } else if (this.config.gimmeM > 0 && newLie && newLie.distanceToBasket <= this.config.gimmeM) {
+      } else if (newLie && newLie.distanceToBasket <= givenM) {
         gimme = true;
+        // Only a putt the gimme setting would not have given is called a tap-in.
+        tapIn = !(gimmeM > 0 && newLie.distanceToBasket <= gimmeM);
         holed = true;
         p.holeStrokes += 1;
       }
@@ -325,7 +331,7 @@ class Round implements RoundEngine {
     if (treeHit) callouts.push('treeHit');
     if (ev.has('skip')) callouts.push('skip');
     if (ev.has('roll') && setup.shot !== 'putt') callouts.push('roller');
-    if (gimme) callouts.push('gimme', scoreCallout(strokes, par));
+    if (gimme) callouts.push(tapIn ? 'tapIn' : 'gimme', scoreCallout(strokes, par));
     if (pickedUp) callouts.push('pickup');
 
     let holeScore: number | null = null;
