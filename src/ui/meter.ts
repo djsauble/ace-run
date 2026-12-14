@@ -8,7 +8,9 @@
  * needle never changes speed or jumps on the way.
  *
  * The still parts draw on two canvases, under and over the power fill. The fill and the needle are
- * layers of their own that hud.ts moves by transform only.
+ * layers of their own that hud.ts moves by transform only, by fractions of a track-wide box and
+ * never by a pixel length, so CSS zoom, the device pixel ratio, and the compositor cannot disagree
+ * on where a power is. During the backswing the fill and the needle are one layer.
  */
 import type { SwingState } from '../core/types';
 import type { ScaledSwingState } from '../input';
@@ -36,6 +38,14 @@ export function markerToPower(marker: number, scale = TIMING_SCALE): number {
 export function trackFraction(p: number): number {
   const f = (p - TRACK_MIN) / (TRACK_MAX - TRACK_MIN);
   return f < 0 ? 0 : f > 1 ? 1 : f;
+}
+
+/**
+ * The transform of a track-wide box (left at the track's left end minus its width, as wide as the
+ * track) that puts its right edge at power `p`. A percentage of the box itself: right at any zoom.
+ */
+export function trackTransform(p: number): string {
+  return `translateX(${trackFraction(p) * 100}%)`;
 }
 
 /**
@@ -101,7 +111,25 @@ export function meterGeom(w: number, h: number): MeterGeom {
   const padX = 14;
   const top = TRACK_TOP;
   const th = Math.max(26, h - top - 26);
-  return { w, h, padX, tw: w - padX * 2, top, th, fillH: Math.round(th * 0.62) };
+  // Whole pixels, so the track-wide boxes and the needle inside them sit on whole-pixel offsets and
+  // only the transform carries a fraction (a fractional box is snapped on its own, apart from it).
+  return { w, h, padX, tw: Math.floor(w - padX * 2), top, th, fillH: Math.round(th * 0.62) };
+}
+
+/** The track-wide box the moving parts ride in: its right edge is TRACK_MIN at rest (see trackTransform). */
+export function carrierBox(g: MeterGeom): { left: number; width: number } {
+  return { left: g.padX - g.tw, width: g.tw };
+}
+
+/**
+ * The clip for the backswing layer: everything but the fill's band left of the release line, so the
+ * fill starts at power 0 while the needle riding its edge is never cut.
+ */
+export function fillClip(g: MeterGeom): string {
+  const x0 = powerToX(0, g.padX, g.tw);
+  const y0 = g.top;
+  const y1 = g.top + g.fillH;
+  return `polygon(0px 0px, ${g.w}px 0px, ${g.w}px ${g.h}px, 0px ${g.h}px, 0px ${y1}px, ${x0}px ${y1}px, ${x0}px ${y0}px, 0px ${y0}px)`;
 }
 
 /** Top of the needle's pointer, keyline included, in the meter's coordinates. */
@@ -119,10 +147,23 @@ export function caddieLabelAt(g: MeterGeom, tickX: number, width: number): { x: 
   return { x, y: needleHeadTop(g) - 3 };
 }
 
-/** Under the fill: the track, the overswing hatch, the timing zones, and the ticks. */
-export function drawMeterUnder(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame): void {
+/**
+ * Still marks sit on device pixels, not CSS pixels, so a needle at a power is on its mark within half
+ * a device pixel at any zoom. `px` is device pixels per CSS pixel of the canvas.
+ */
+function snapper(px: number): (v: number) => number {
+  return (v) => Math.round(v * px) / px;
+}
+
+/**
+ * Under the fill and the backswing needle: the track, the overswing hatch, the timing zones, the
+ * ticks, the frame, the 100% rule, and the caddie's pointer. The fill is the frame's and the rule's
+ * paper, so it hides nothing of them, and the needle keeps passing over them.
+ */
+export function drawMeterUnder(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame, px = 1): void {
   const { w, h, padX, tw, top, th, fillH } = g;
   ctx.clearRect(0, 0, w, h);
+  const snap = snapper(px);
   const x = (p: number) => powerToX(p, padX, tw);
   const x100 = x(1);
   const xMax = x(TRACK_MAX);
@@ -160,40 +201,17 @@ export function drawMeterUnder(ctx: CanvasRenderingContext2D, g: MeterGeom, m: M
 
   // Ticks every 25%.
   ctx.fillStyle = COLORS.dim;
-  for (let p = 0.25; p < 1.01; p += 0.25) ctx.fillRect(Math.round(x(p)) - 1, top + th - 8, 2, 8);
-}
-
-/** Over the fill: the frame, the 100% rule, the release line, the lock notch, the caddie tick, and labels. */
-export function drawMeterOver(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame): void {
-  const { w, h, padX, tw, top, th, fillH } = g;
-  ctx.clearRect(0, 0, w, h);
-  const x = (p: number) => powerToX(p, padX, tw);
-  const xLine = x(0);
-  const x100 = x(1);
+  for (let p = 0.25; p < 1.01; p += 0.25) ctx.fillRect(snap(x(p)) - 1, top + th - 8, 2, 8);
 
   ctx.strokeStyle = COLORS.paper;
   ctx.lineWidth = 2;
   ctx.strokeRect(padX + 1, top + 1, tw - 2, th - 2);
   ctx.fillStyle = COLORS.paper;
-  ctx.fillRect(Math.round(x100) - 1, top, 2, th);
+  ctx.fillRect(snap(x100) - 1, top, 2, th);
 
-  // Release line: lime, the center of the sweet spot, so the paper needle never blends into it.
-  ctx.fillStyle = COLORS.ink;
-  ctx.fillRect(Math.round(xLine) - 3, top - 6, 6, th + 12);
-  ctx.fillStyle = COLORS.lime;
-  ctx.fillRect(Math.round(xLine) - 2, top - 6, 4, th + 12);
-
-  if (m.locked !== null) {
-    const lx = Math.round(x(Math.min(TRACK_MAX, m.locked)));
-    ctx.fillStyle = COLORS.paper;
-    ctx.fillRect(lx - 2, top - 6, 4, th + 12);
-  }
-
-  // Caddie tick: a hollow triangle above the track and a dashed rule through it.
-  ctx.font = `16px ${FONT}`;
-  ctx.textBaseline = 'alphabetic';
+  // Caddie tick: a hollow triangle above the track (its dashed rule is over the fill).
   if (m.target !== null) {
-    const cx = Math.round(x(m.target));
+    const cx = snap(x(m.target));
     // Hollow, so it never reads as the live needle's solid pointer.
     ctx.strokeStyle = COLORS.paper;
     ctx.lineWidth = 2;
@@ -203,6 +221,37 @@ export function drawMeterOver(ctx: CanvasRenderingContext2D, g: MeterGeom, m: Me
     ctx.lineTo(cx, top - 4);
     ctx.closePath();
     ctx.stroke();
+  }
+}
+
+/**
+ * Over the fill and the backswing needle: the release line, the lock notch, the caddie's dashed rule
+ * (it must show through the fill), and the labels.
+ */
+export function drawMeterOver(ctx: CanvasRenderingContext2D, g: MeterGeom, m: MeterFrame, px = 1): void {
+  const { w, h, padX, tw, top, th, fillH } = g;
+  ctx.clearRect(0, 0, w, h);
+  const snap = snapper(px);
+  const x = (p: number) => powerToX(p, padX, tw);
+  const xLine = snap(x(0));
+  const x100 = x(1);
+
+  // Release line: lime, the center of the sweet spot, so the paper needle never blends into it.
+  ctx.fillStyle = COLORS.ink;
+  ctx.fillRect(xLine - 3, top - 6, 6, th + 12);
+  ctx.fillStyle = COLORS.lime;
+  ctx.fillRect(xLine - 2, top - 6, 4, th + 12);
+
+  if (m.locked !== null) {
+    const lx = snap(x(Math.min(TRACK_MAX, m.locked)));
+    ctx.fillStyle = COLORS.paper;
+    ctx.fillRect(lx - 2, top - 6, 4, th + 12);
+  }
+
+  ctx.font = `16px ${FONT}`;
+  ctx.textBaseline = 'alphabetic';
+  if (m.target !== null) {
+    const cx = snap(x(m.target));
     ctx.fillStyle = COLORS.paper;
     // Grey reads on the paper fill and on the bare track.
     ctx.strokeStyle = COLORS.dim;

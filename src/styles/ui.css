@@ -1653,9 +1653,9 @@
 }
 
 /*
- * The meter's still parts draw on two canvases, under and over the power fill. The fill and the
- * needle are layers of their own, moved by transform only, so the compositor moves them on time
- * even while the main thread or the GPU is busy. hud.ts sets their boxes from the track geometry.
+ * The meter's still parts draw on two canvases, under and over the power fill. The moving parts are
+ * layers of their own, moved by transform only, so the compositor moves them on time even while
+ * the main thread or the GPU is busy. hud.ts sets their boxes from the track geometry.
  * The height holds meterGeom's two lanes above the track (the caddie label over the needle head).
  */
 .hud-meter__gauge {
@@ -1677,20 +1677,38 @@
   height: 100%;
 }
 
-.hud-meter__fill {
+/* Clips the fill at the release line (hud.ts sets the clip); the needle on its edge is not cut. */
+.hud-meter__lane {
   position: absolute;
-  background: var(--paper);
-  transform-origin: 0 0;
-  will-change: transform;
+  inset: 0;
 }
 
+/*
+ * Track-wide boxes moved by a percentage of their own width (meter.ts, trackTransform), so they
+ * land on the canvases' marks at any zoom. The carrier holds the fill and the backswing's needle.
+ */
+.hud-meter__carrier,
 .hud-meter__run {
   position: absolute;
-  width: 0;
+  top: 0;
   height: 0;
   will-change: transform;
 }
 
+.hud-meter__fill {
+  position: absolute;
+  right: 0;
+  background: var(--paper);
+}
+
+.hud-meter__head-needle {
+  position: absolute;
+  left: 100%;
+  width: 0;
+  height: 0;
+}
+
+.hud-meter__head-needle > svg,
 .hud-meter__run > svg {
   position: absolute;
   display: block;

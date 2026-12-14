@@ -808,9 +808,11 @@ const SCENARIOS = {
               const t = vm.meterTracks?.[k];
               if (t) r[k] = t.keys.map((x) => ({ atMs: x.atMs, value: x.value }));
             }
-            const m = /matrix\(([^)]*)\)/.exec(getComputedStyle(document.querySelector('.hud-meter__fill')).transform);
+            const carrier = document.querySelector('.hud-meter__carrier');
+            const m = /matrix\(([^)]*)\)/.exec(getComputedStyle(carrier).transform);
             const n = /matrix\(([^)]*)\)/.exec(getComputedStyle(document.querySelector('.hud-meter__run')).transform);
-            r.frames.push({ phase: vm.swing.phase, fill: m ? Number(m[1].split(',')[0]) : NaN, needle: n ? Number(n[1].split(',')[4]) : NaN });
+            const edge = m ? Number(m[1].split(',')[4]) / parseFloat(getComputedStyle(carrier).width) : NaN;
+            r.frames.push({ phase: vm.swing.phase, fill: (-0.24 + edge * (1.15 + 0.24)) / 1.15, needle: n ? Number(n[1].split(',')[4]) : NaN });
             if (vm.swing.lockedPower !== null && r.lockFill === null) r.lockFill = { fill: r.frames[r.frames.length - 1].fill, locked: vm.swing.lockedPower };
             if (vm.swing.result && !r.result) r.result = { ...vm.swing.result };
           }
@@ -1419,6 +1421,155 @@ const SCENARIOS = {
     c.ok(counts[1].window === counts[0].window && counts[1].document === counts[0].document, 'no extra window or document listeners', counts);
     c.ok(counts[1].gl === counts[0].gl && counts[0].gl <= 1, 'one WebGL context', counts);
   },
+  /**
+   * The power fill and the needle on its edge move as one (DESIGN §7): under the UI's 1.2 zoom at a
+   * device pixel ratio of 2, with the main thread stalled 60 ms a frame, through a whole backswing.
+   * One animation drives both, by a fraction of its own box (a pixel translate is what a zoomed
+   * ancestor can draw apart from the canvases), the two coincide on every frame and in the picture,
+   * and on the lock's frame the fill stands on the locked power. Headless Chrome draws the old pixel
+   * translate right under zoom too, so only the one-animation check fails the published meter here;
+   * it pins the construction that keeps a real window from drawing the two apart.
+   */
+  async 'meter-one-layer'({ h, c, page }) {
+    await page.addInitScript(() => {
+      localStorage.setItem('ace-run:settings', JSON.stringify({ fastPlay: true, graphics: 'low' }));
+      // A main thread busy 60 ms every frame, switched on for the swing only.
+      window.__stallMs = 0;
+      const busy = () => {
+        const t = performance.now();
+        while (performance.now() - t < window.__stallMs);
+        requestAnimationFrame(busy);
+      };
+      requestAnimationFrame(busy);
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1511, height: 872, deviceScaleFactor: 2, mobile: false });
+    await h.load('/?quick=1&mode=practice&course=copper-mesa&holes=1&seed=3&difficulty=amateur', 180000);
+    await h.waitStage('aim', { holdMs: 900 });
+    const zoom = await page.evaluate(() => document.querySelector('.ace-ui').currentCSSZoom ?? 1);
+    c.ok(Math.abs(zoom - 1.2) < 1e-3, 'the UI is zoomed 1.2, as on a 1511x872 window', zoom);
+
+    // Frame by frame, as the HUD draws each one: the fill's right edge, the needle's center, and what moves them.
+    await page.evaluate(() => {
+      const q = (s) => document.querySelector(s);
+      const shown = (el) => !!el && el.getClientRects().length > 0;
+      const r = (window.__one = { frames: [], lock: null, stop: false });
+      const hud = window.__game.ui.hud;
+      const update = hud.update.bind(hud);
+      hud.update = (vm) => {
+        const out = update(vm);
+        const s = vm.phase === 'swing' ? vm.swing : null;
+        if (!r.stop && s && (s.phase === 'backswing' || (s.lockedPower !== null && !r.lock))) {
+          const fill = q('.hud-meter__fill');
+          const svgs = [...document.querySelectorAll('.hud-meter__gauge svg')].filter(shown);
+          const n = svgs[0]?.getBoundingClientRect();
+          const anims = document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.target?.closest?.('.hud-meter__gauge'));
+          const target = anims.length === 1 ? anims[0].effect.target : null;
+          const g = q('.hud-meter__gauge');
+          const gr = g.getBoundingClientRect();
+          // The track as meter.ts lays it out: 14 px in from each side, in whole pixels.
+          const z = g.currentCSSZoom ?? 1;
+          const xOf = (p) => gr.left + (14 + Math.min(1, Math.max(0, (p + 0.24) / 1.39)) * Math.floor(gr.width / z - 28)) * z;
+          const f = {
+            phase: s.phase, power: s.power, locked: s.lockedPower, fill: fill.getBoundingClientRect().right, needle: n ? n.left + n.width / 2 : NaN,
+            needles: svgs.length, anims: anims.length, oneLayer: !!target && target.contains(fill) && target.contains(svgs[0] ?? null),
+            px: anims.some((a) => a.effect.getKeyframes().some((k) => /translate[^)]*px/.test(String(k.transform)))),
+            at: s.lockedPower !== null ? xOf(s.lockedPower) : NaN,
+          };
+          if (s.phase === 'backswing') r.frames.push(f);
+          else r.lock = f;
+        }
+        return out;
+      };
+    });
+    const gauge = () => page.evaluate(() => {
+      const r = document.querySelector('.hud-meter__gauge').getBoundingClientRect();
+      return { x: r.left, y: r.top, width: r.width, height: r.height };
+    });
+    let box = null;
+    const phase = () => page.evaluate(() => window.__game.snapshot().swing?.phase ?? null);
+    // A swing under the stall: a picture mid-backswing, then the lock. On a slow machine the backswing
+    // can run out before both are done; then the next swing tries again.
+    let pic = null;
+    let locked = false;
+    for (let k = 0; k < 4 && !locked; k++) {
+      if (k > 0) await h.waitStage('aim', { timeout: 30000, holdMs: 900 });
+      await page.evaluate(() => (window.__stallMs = 60));
+      // Held over a few stalled frames, so the press is seen as a player's would be.
+      await h.tap('Space', 150);
+      const climbing = await page.waitForFunction(() => {
+        const s = window.__game.snapshot();
+        return s.stage !== 'swing' || (s.swing?.phase === 'backswing' && s.swing.power >= 0.4) || s.swing?.phase === 'cancelled' ? s.swing?.phase ?? 'none' : false;
+      }, null, { timeout: 10000, polling: 20 }).then((x) => x.jsonValue(), () => 'timeout');
+      if (climbing !== 'backswing') {
+        await page.evaluate(() => (window.__stallMs = 0));
+        continue;
+      }
+      if (!pic) {
+        box = await gauge();
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...box, scale: 1 } });
+        if ((await phase()) === 'backswing') pic = shot.data;
+      }
+      await h.tap('Space', 150);
+      locked = await page.waitForFunction(() => window.__one.lock !== null, null, { timeout: 6000, polling: 20 }).then(() => true, () => false);
+      await page.evaluate(() => (window.__stallMs = 0));
+    }
+    c.ok(locked && pic && box, 'a stalled backswing was pictured and locked', { locked, pictured: !!pic });
+    const pics = [pic];
+    await h.shot('1-locked');
+    const r = await page.evaluate(() => {
+      window.__one.stop = true;
+      return window.__one;
+    });
+    const px = await page.evaluate(async ([pics, cssW]) => {
+      const out = [];
+      for (const b64 of pics) {
+        const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+        const cv = new OffscreenCanvas(bmp.width, bmp.height);
+        const g = cv.getContext('2d');
+        g.drawImage(bmp, 0, 0);
+        const s = bmp.width / cssW;
+        const row = (y) => g.getImageData(0, Math.round(y * s), bmp.width, 1).data;
+        const paper = (d, x) => d[x * 4] > 225 && d[x * 4 + 1] > 225 && d[x * 4 + 2] > 220;
+        // The needle's pointer: the one solid paper run in its lane, 10 CSS px above the track (meter.ts).
+        const head = row(34 - 10);
+        let a = -1, needle = NaN;
+        for (let x = 0; x <= bmp.width; x++) {
+          const on = x < bmp.width && paper(head, x);
+          if (on && a < 0) a = x;
+          if (!on && a >= 0) {
+            if (x - a >= 3.5 * s) needle = (a + x) / 2;
+            a = -1;
+          }
+        }
+        // The fill's band: the last paper pixel right of the release line, bridging the needle's keylines.
+        const band = row(34 + 10);
+        let end = NaN;
+        let gap = 0;
+        for (let x = Math.round(90 * s); x < bmp.width; x++) {
+          if (paper(band, x)) {
+            end = x + 1;
+            gap = 0;
+          } else if (++gap > 3 * s && Number.isFinite(end)) break;
+        }
+        out.push({ s, needle, fillEnd: end, ahead: (end - needle) / s });
+      }
+      return out;
+    }, [pics, box.width / zoom]);
+
+    const back = r.frames;
+    c.ok(back.length >= 10, 'the backswing was sampled on many frames', back.length);
+    const gaps = back.map((f) => (f.fill - f.needle) * 2);
+    c.ok(gaps.every((g) => Math.abs(g) <= 0.5), 'the fill ends at the needle on every frame, within half a device pixel', { max: Math.max(...gaps.map(Math.abs)) });
+    c.ok(back.every((f) => f.anims === 1 && f.oneLayer && f.needles === 1), 'one animation moves the fill and the needle together', back.slice(0, 3).map((f) => ({ anims: f.anims, oneLayer: f.oneLayer, needles: f.needles })));
+    c.ok(back.every((f) => !f.px), 'no moving part of the meter is placed by a pixel translate');
+    // In the picture the paper fill reaches the needle's bar (2 CSS px either side) and no further.
+    c.ok(px.every((p) => Number.isFinite(p.needle) && p.ahead > 0 && p.ahead <= 4.5), 'in the picture the fill ends under the needle', px);
+    const L = r.lock;
+    // From the lock the needle runs on alone; the fill holds the judged power.
+    c.ok(L && Math.abs(L.fill - L.at) * 2 <= 0.5, 'on the lock\'s frame the fill stands on the locked power', L);
+  },
+
 };
 
 /* ───────────── Runner ───────────── */

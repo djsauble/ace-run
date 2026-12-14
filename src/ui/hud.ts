@@ -3,15 +3,15 @@
  * and writes only what changed, so an unchanged model touches no DOM and draws no canvas.
  */
 import type { DeviceId, HoleWorld, HudViewModel, InputAction, InputManager, MeterTrack, Standing, Vec3 } from '../core/types';
-import { fitCanvas, h, setClass, setShown, setStyle, setText } from './dom';
+import { fitCanvas, h, pixelRatio, setClass, setShown, setStyle, setText } from './dom';
 import {
   CLASS_LABEL, QUALITY_LABEL, SHOT_LABEL, STYLE_LABEL, degText, dist, elevationText, flightNumber, hyzerText, percent,
   speed, toPar, windText,
 } from './format';
 import { activeKind, deviceKind, glyphEl, glyphLabel } from './glyphs';
 import {
-  TRACK_MAX, drawMeterOver, drawMeterUnder, fillPower, markerScaleOf, meterGeom, needlePower, needleSvg, powerToX,
-  sameFrame, trackFraction, type MeterFrame, type MeterGeom,
+  carrierBox, drawMeterOver, drawMeterUnder, fillClip, fillPower, markerScaleOf, meterGeom, needlePower, needleSvg,
+  powerToX, sameFrame, trackTransform, type MeterFrame, type MeterGeom,
 } from './meter';
 import { drawWorldMap, loadCourseMap, type MapLies } from './minimap';
 
@@ -79,7 +79,8 @@ export interface Hud {
  * Moves one meter layer by transform alone. Given a track it hands the whole path to the Web
  * Animations API, keyed to the track's own times, so the compositor puts the layer where it belongs
  * at every displayed frame, through main-thread and GPU stalls, and no frame ever estimates it.
- * Without a track it sits where the state says.
+ * Without a track it sits where the state says. The transform is a fraction of the layer's own box
+ * (trackTransform), so a resize or a zoom needs nothing redone.
  */
 class Mover {
   private anim: Animation | null = null;
@@ -100,18 +101,11 @@ class Mover {
     }
     this.stop();
     // Without the Web Animations API a track is still exact, just sampled once a frame.
-    this.value = keys && keys.length > 0 ? trackAt(keys, performance.now()) : value;
-    this.set(this.css(this.value));
-  }
-
-  /** The meter changed size: the same path, in its new pixels. */
-  restyle(): void {
-    if (this.anim) {
-      this.play(this.keys);
-      return;
-    }
-    this.shown = '';
-    this.set(this.css(this.value));
+    const v = keys && keys.length > 0 ? trackAt(keys, performance.now()) : value;
+    // Compared as a number first, so a layer at rest builds no string per frame.
+    if (v === this.value && this.shown !== '') return;
+    this.value = v;
+    this.set(this.css(v));
   }
 
   stop(): void {
@@ -225,13 +219,17 @@ export function createHud(input: InputManager): Hud {
 
   const meterPower = h('span', 'hud-meter__power');
   const meterLabel = h('span', 'hud-meter__label', 'Power');
-  // Still parts on two canvases, under and over the fill. The fill and the needle are layers of
-  // their own that only ever change transform (see Mover).
+  // Still parts on two canvases, under and over the fill. The moving parts only ever change
+  // transform (see Mover). In the backswing the fill and the needle on its edge are one layer, the
+  // carrier, so nothing can draw them apart; after the lock the fill stays and the run needle goes on.
   const meterCanvas = h('canvas', 'hud-meter__canvas');
   const meterOver = h('canvas', 'hud-meter__canvas hud-meter__canvas--over');
   const meterFill = h('div', 'hud-meter__fill');
+  const meterHead = h('div', 'hud-meter__head-needle');
+  const meterCarrier = h('div', 'hud-meter__carrier', meterFill, meterHead);
+  const meterLane = h('div', 'hud-meter__lane', meterCarrier);
   const meterRun = h('div', 'hud-meter__run');
-  const meterGauge = h('div', 'hud-meter__gauge', meterCanvas, meterFill, meterOver, meterRun);
+  const meterGauge = h('div', 'hud-meter__gauge', meterCanvas, meterLane, meterOver, meterRun);
   // While swinging the meter is the only bottom panel, so it carries the swing's hints.
   const meterHints = h('div', 'hud-meter__hints');
   const meterPanel = h('section', 'panel hud-meter', h('div', 'hud-meter__head', meterLabel, meterPower), meterGauge, meterHints);
@@ -269,33 +267,69 @@ export function createHud(input: InputManager): Hud {
   let geom: MeterGeom = meterGeom(520, 92);
   const meterIn: MeterFrame = { locked: null, scale: null, perfect: 0, good: 0, target: null };
   let meterDrawn: MeterFrame | null = null;
-  const fillMover = new Mover(meterFill, (v) => `scaleX(${Math.max(0, Math.min(1, v / TRACK_MAX))})`);
-  // Pixels, not percent: every engine can run a pixel translate on the compositor. A resize redoes it.
-  const needleMover = new Mover(meterRun, (v) => `translateX(${trackFraction(v) * geom.tw}px)`);
+  // Percentages of track-wide boxes, never pixel lengths: a pixel translate is what a zoomed
+  // ancestor, a device pixel ratio, or the compositor can scale differently from the canvases.
+  const fillMover = new Mover(meterCarrier, trackTransform);
+  const needleMover = new Mover(meterRun, trackTransform);
+  // Device pixels per CSS pixel of the meter's canvases. Each canvas is exactly its backing store
+  // at this ratio, never stretched to the box, so a mark drawn on a device pixel shows on one.
+  let meterPx = 1;
+  const fitMeterCanvas = (c: HTMLCanvasElement, w: number, hh: number): boolean => {
+    const changed = fitCanvas(c, w, hh);
+    meterPx = pixelRatio(c);
+    setStyle(c, 'width', `${c.width / meterPx}px`);
+    setStyle(c, 'height', `${c.height / meterPx}px`);
+    return changed;
+  };
   const layoutMeter = (w: number, hh: number) => {
     geom = meterGeom(w, hh);
-    fitCanvas(meterCanvas, w, hh);
-    fitCanvas(meterOver, w, hh);
-    const x0 = powerToX(0, geom.padX, geom.tw);
-    setStyle(meterFill, 'left', `${x0}px`);
-    setStyle(meterFill, 'top', `${geom.top}px`);
-    setStyle(meterFill, 'width', `${powerToX(TRACK_MAX, geom.padX, geom.tw) - x0}px`);
-    setStyle(meterFill, 'height', `${geom.fillH}px`);
+    fitMeterCanvas(meterCanvas, w, hh);
+    fitMeterCanvas(meterOver, w, hh);
+    const box = carrierBox(geom);
     const n = needleSvg(geom);
-    setStyle(meterRun, 'left', `${geom.padX}px`);
-    setStyle(meterRun, 'top', `${n.top}px`);
-    meterRun.innerHTML = n.svg;
-    const svg = meterRun.firstElementChild as SVGElement | null;
-    if (svg) {
-      svg.style.left = `${n.left}px`;
-      svg.style.top = '0px';
+    setStyle(meterLane, 'clip-path', fillClip(geom));
+    for (const el of [meterCarrier, meterRun]) {
+      setStyle(el, 'left', `${box.left}px`);
+      setStyle(el, 'width', `${box.width}px`);
     }
-    needleMover.restyle();
+    // The fill is as long as the whole power range and ends at the carrier's right edge; the lane's
+    // clip cuts it at the release line.
+    const x0 = powerToX(0, geom.padX, geom.tw);
+    setStyle(meterFill, 'top', `${geom.top}px`);
+    setStyle(meterFill, 'width', `${geom.padX + geom.tw - x0}px`);
+    setStyle(meterFill, 'height', `${geom.fillH}px`);
+    for (const el of [meterHead, meterRun]) {
+      setStyle(el, 'top', `${n.top}px`);
+      el.innerHTML = n.svg;
+      const svg = el.firstElementChild as SVGElement | null;
+      if (svg) {
+        svg.style.left = `calc(100% + ${n.left}px)`;
+        svg.style.top = '0px';
+      }
+    }
     meterDrawn = null;
+  };
+  /** The gauge's width in its own CSS pixels, fractions kept (clientWidth rounds), so the track fits the real box. */
+  const gaugeWidth = (): number => {
+    const zoom = (meterGauge as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom ?? 1;
+    const w = meterGauge.getBoundingClientRect().width / zoom;
+    return w > 0 ? w : meterGauge.clientWidth;
+  };
+  /** Canvas backing stores follow the device pixel ratio and the UI zoom, which change without a resize of the box. */
+  const refit = () => {
+    const w = gaugeWidth();
+    const hh = meterGauge.clientHeight;
+    if (w > 0 && hh > 0) {
+      const under = fitMeterCanvas(meterCanvas, w, hh);
+      if ((fitMeterCanvas(meterOver, w, hh) || under) && !meterPanel.hidden) redrawMeter();
+    }
+    const mw = mapCanvas.clientWidth;
+    const mh = mapCanvas.clientHeight;
+    if (mw > 0 && mh > 0 && fitCanvas(mapCanvas, mw, mh)) redrawMap();
   };
   /** Read the meter's box now; true when it has one. */
   const measureMeter = (): boolean => {
-    const w = meterGauge.clientWidth;
+    const w = gaugeWidth();
     const hh = meterGauge.clientHeight;
     if (w <= 0 || hh <= 0) return false;
     if (w !== geom.w || hh !== geom.h || meterCanvas.width === 0 || meterDrawn === null) layoutMeter(w, hh);
@@ -305,16 +339,14 @@ export function createHud(input: InputManager): Hud {
     const under = meterCanvas.getContext('2d');
     const over = meterOver.getContext('2d');
     if (!under || !over) return;
-    for (const [c, ctx] of [[meterCanvas, under], [meterOver, over]] as const) {
-      const dpr = c.width / Math.max(1, geom.w);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-    drawMeterUnder(under, geom, meterIn);
-    drawMeterOver(over, geom, meterIn);
+    const px = meterPx;
+    for (const ctx of [under, over]) ctx.setTransform(px, 0, 0, px, 0, 0);
+    drawMeterUnder(under, geom, meterIn, px);
+    drawMeterOver(over, geom, meterIn, px);
     meterDrawn = { ...meterIn };
   };
   const ro = new ResizeObserver(() => {
-    const w = meterGauge.clientWidth;
+    const w = gaugeWidth();
     const hh = meterGauge.clientHeight;
     if (w > 0 && hh > 0) {
       layoutMeter(w, hh);
@@ -326,6 +358,16 @@ export function createHud(input: InputManager): Hud {
   });
   ro.observe(meterGauge);
   ro.observe(mapCanvas);
+  window.addEventListener('resize', refit);
+  // A window moved to a screen of another pixel ratio fires no resize.
+  const watchRatio = () => {
+    const q = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    q?.addEventListener('change', () => {
+      refit();
+      watchRatio();
+    }, { once: true });
+  };
+  watchRatio();
 
   // Map state.
   let mapWorld: HoleWorld | null = null;
@@ -628,10 +670,12 @@ export function createHud(input: InputManager): Hud {
       // The moving parts: along the director's tracks when it gives them, else where the state says.
       const tracks = vm.meterTracks ?? null;
       const live = s.phase !== 'ready' && s.phase !== 'cancelled';
-      setShown(meterRun, live);
-      fillMover.follow(s.phase === 'backswing' ? tracks?.power ?? null : null, live ? fillPower(s) : 0);
-      const needleTrack = s.phase === 'backswing' ? tracks?.power : s.phase === 'forward' ? tracks?.marker : null;
-      needleMover.follow(needleTrack ?? null, needlePower(s));
+      const climbing = s.phase === 'backswing';
+      // The backswing's needle rides the carrier with the fill; from the lock the run needle takes over.
+      setShown(meterHead, climbing);
+      setShown(meterRun, live && !climbing);
+      fillMover.follow(climbing ? tracks?.power ?? null : null, live ? fillPower(s) : 0);
+      needleMover.follow(s.phase === 'forward' ? tracks?.marker ?? null : null, needlePower(s));
       const quality = s.result ? QUALITY_LABEL[s.result.quality] : '';
       setText(meterPower, `${Math.round(fillPower(s) * 100)}%`);
       setText(meterLabel, quality || (s.lockedPower !== null ? 'Power locked' : 'Power'));

@@ -6,8 +6,8 @@ import { DIFFICULTIES } from '../../data/difficulty';
 import { createMeterSwingController, evalKeys, releaseRunS, timeToPower, timingWindowsMs, type TimedSwingInput } from '../../input';
 import { elevationText, holeScoreName, hyzerText, joinNames, toPar, windText, winnerLine } from '../format';
 import {
-  MARKER_LIMIT, TIMING_SCALE, TRACK_MAX, TRACK_MIN, caddieLabelAt, markerScaleOf, markerToPower, meterGeom, needleHeadTop, needlePower,
-  needleSvg, powerToX, sameFrame,
+  MARKER_LIMIT, TIMING_SCALE, TRACK_MAX, TRACK_MIN, caddieLabelAt, carrierBox, drawMeterOver, drawMeterUnder, fillClip, markerScaleOf,
+  markerToPower, meterGeom, needleHeadTop, needlePower, needleSvg, powerToX, sameFrame, trackTransform,
 } from '../meter';
 
 function sw(p: Partial<SwingState>): SwingState {
@@ -127,6 +127,53 @@ describe('swing meter geometry', () => {
       }
       // The track keeps its height.
       expect(g.th).toBeGreaterThanOrEqual(32);
+    }
+  });
+
+  it('moves the needle and the fill by fractions of a track-wide box, never by a pixel length', () => {
+    for (const w of [300, 426, 434, 620]) {
+      const g = meterGeom(w, 92);
+      const box = carrierBox(g);
+      for (const p of [TRACK_MIN, -0.1, 0, 0.25, 0.5, 1, 1.1, TRACK_MAX]) {
+        const m = /^translateX\(([-\d.e]+)%\)$/.exec(trackTransform(p));
+        expect(m).not.toBeNull();
+        // The box's right edge, where the needle is drawn and the fill ends, lands on the power.
+        expect(box.left + box.width + (Number(m![1]) / 100) * box.width).toBeCloseTo(powerToX(p, g.padX, g.tw), 9);
+      }
+      // The fill is cut at the release line, in its band only, so the needle on its edge is never cut.
+      const pts = /^polygon\((.*)\)$/.exec(fillClip(g))![1].split(', ').map((q) => q.split(' ').map((v) => parseFloat(v)));
+      const cut = pts.filter(([x]) => x > 0 && x < g.w);
+      expect(cut.map(([x]) => x)).toEqual([powerToX(0, g.padX, g.tw), powerToX(0, g.padX, g.tw)]);
+      expect(cut.map(([, y]) => y).sort((a, b) => a - b)).toEqual([g.top, g.top + g.fillH]);
+    }
+    // No moving part of the HUD may be placed by a pixel translate: a zoomed ancestor can scale it apart
+    // from the canvases.
+    const hud = readFileSync(fileURLToPath(new URL('../hud.ts', import.meta.url)), 'utf8');
+    expect(hud).not.toMatch(/translate[XY3d]*\(.*px\)/);
+  });
+
+  it('draws the still marks on device pixels, where the needle stands at their power', () => {
+    // A canvas recorder: the rects each draw makes, in CSS pixels.
+    const rects: { x: number; w: number; fill: string }[] = [];
+    const ctx = new Proxy({ fillStyle: '', measureText: () => ({ width: 48 }) } as Record<string, unknown>, {
+      get: (t, k) => (k in t ? t[k as string] : k === 'fillRect' ? (x: number, _y: number, w: number) => rects.push({ x, w, fill: String(t.fillStyle) }) : () => {}),
+      set: (t, k, v) => ((t[k as string] = v), true),
+    }) as unknown as CanvasRenderingContext2D;
+    for (const px of [1, 1.25, 1.5, 2, 2.4, 2.8]) {
+      for (const w of [426, 434, 468]) {
+        const g = meterGeom(w, 92);
+        rects.length = 0;
+        drawMeterUnder(ctx, g, { locked: null, scale: null, perfect: 0, good: 0, target: 0.8 }, px);
+        drawMeterOver(ctx, g, { locked: 0.7, scale: null, perfect: 0, good: 0, target: 0.8 }, px);
+        const center = (x: number, wd: number) => (x + wd / 2) * px;
+        const near = (p: number, wd: number) => rects.filter((r) => Math.abs(r.w - wd) < 1e-9 && Math.abs(r.x + r.w / 2 - powerToX(p, g.padX, g.tw)) < 1);
+        // The 100 rule, the release line, and the lock notch: each centered within half a device pixel.
+        for (const [p, wd] of [[1, 2], [0, 6], [0, 4], [0.7, 4]] as const) {
+          const r = near(p, wd);
+          expect(r.length).toBeGreaterThan(0);
+          for (const q of r) expect(Math.abs(center(q.x, q.w) - powerToX(p, g.padX, g.tw) * px)).toBeLessThanOrEqual(0.5 + 1e-9);
+        }
+      }
     }
   });
 
