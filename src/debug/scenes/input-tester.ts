@@ -489,11 +489,10 @@ function drawAnalog(g: CanvasRenderingContext2D, r: DOMRect, ctl: SwingControlle
   label(g, 'Rushed', tx0 + tw - 48, ty + 42);
 }
 
-const DATING: Record<PadInfo['dating'], string> = {
-  stamp: 'by its stamp (marks changes)',
-  poll: 'between polls (stamp marks polls)',
-  sample: 'between our reads (no usable stamp)',
-};
+/** What the pad's presses are dated by: one-way, once its stamp has moved with nothing new. */
+function dating(i: PadInfo): string {
+  return i.stampMovesAlone ? 'between reads (its stamp is not a record of changes)' : 'at its stamp, or between reads if it has none';
+}
 
 /** Mean and spread (sample standard deviation) of a list of ms. */
 function meanSpread(v: readonly number[]): { mean: number; spread: number } {
@@ -516,8 +515,8 @@ function timingLines(i: PadInfo): string[] {
   const p = i.lastPress;
   return [
     `${i.id} \u00b7 ${i.label} \u00b7 ${i.standard ? 'standard' : `mapping "${i.mapping}"`}, ${i.buttons} buttons, ${i.axes} axes`,
-    `   Dated ${DATING[i.dating]} \u00b7 read every ${ms(i.readGapMs)} \u00b7 pad polls ${ms(i.intervalMs)} \u00b7 lag ${ms(i.lagMs)}`,
-    `   Last press ${p ? `${ms(p.ageMs)} before seen, \u00b1${ms(p.spreadMs)}, button ${p.button}` : 'none yet'}`,
+    `   Presses ${dating(i)} \u00b7 read every ${ms(i.readGapMs)} \u00b7 pad polls ${ms(i.intervalMs)} \u00b7 lag ${ms(i.lagMs)}`,
+    `   Last press ${p ? `${p.by === 'stamp' ? 'at its stamp' : 'between reads'}, ${ms(p.ageMs)} before seen, \u00b1${ms(p.spreadMs)}, button ${p.button}` : 'none yet'}`,
   ];
 }
 

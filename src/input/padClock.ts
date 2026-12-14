@@ -1,22 +1,29 @@
 /**
- * What a pad's Gamepad.timestamp means, learned from the pad itself.
+ * When a pad's press happened, and what moment each read of the pad describes, from our reads and
+ * the pad's Gamepad.timestamp.
  *
  * The spec says the timestamp is when the data last changed, on the performance.now() clock. Real
  * browsers differ: some stamp every backend poll or every HID report whether or not anything moved,
- * and a pad may report 0 or a clock from another origin. Each read of the pad is fed here, and the
- * pad is dated by what its stamp has been seen to do:
+ * and a pad may report 0 or a clock from another origin.
  *
- * - 'stamp': the stamp moves only with new data. An edge happened at the stamp.
- * - 'poll': the stamp moves with nothing new, so it marks when the data was read. An edge happened
- *   after the last data that did not show it and before the first that did: the middle of the two
- *   stamps.
- * - 'sample': no usable stamp. An edge happened between our two reads: their middle.
+ * Presses: a press is dated at the pad's stamp when the stamp moved in the read that showed it and
+ * lies between that read and the one before. The first time the stamp is seen to move in a read where
+ * nothing the game reads changed, the pad's stamp is taken not to be a record of changes, for as long
+ * as the pad stays connected: from then on its presses are dated at the middle of the two reads around
+ * them. A pad's first read dates a press at the read.
  *
- * Until a pad shows otherwise its stamp is trusted to mark changes, but each edge is still checked
- * against our own reads, so a stamp that cannot be right falls back to the read times.
+ * Stick readings are placed by what the stamp has done over its last moves (mode()):
+ *
+ * - 'stamp': the stamp moves only with new data, so a reading is placed at its stamp.
+ * - 'poll': the stamp moves with nothing new, so it marks when the data was read; a reading whose
+ *   stamp did not move repeats the one before.
+ * - 'sample': no usable stamp. A reading is placed at our read.
  */
 
-export type PadDating = 'stamp' | 'poll' | 'sample';
+/** How a press was dated: at the pad's stamp, or at the middle of our two reads around it. */
+export type PadDating = 'stamp' | 'reads';
+/** What the stamp has done over its recent moves, for placing stick readings and for reports. */
+export type StampMode = 'stamp' | 'poll' | 'sample';
 
 /** How many recent stamp moves the mode is decided from. */
 const WINDOW = 64;
@@ -81,15 +88,24 @@ class Ring {
 }
 
 export class PadClock {
-  /** When the edge first seen in the last read happened (performance.now() ms). */
+  /** When a press first seen in the last read happened (performance.now() ms). */
   edgeAt = NaN;
-  /** Half the width of the window that edge lies in (ms): how sure edgeAt is. */
+  /** Half the width of the window that press lies in (ms): how sure edgeAt is. */
   edgeSpread = NaN;
+  /** How edgeAt was found. */
+  edgeBy: PadDating = 'reads';
+  /**
+   * The stamp has moved in a read where nothing the game reads changed: it is not a record of changes,
+   * so presses are dated between reads. Never cleared while the pad stays connected.
+   */
+  stampMovesAlone = false;
   /** The moment the last read's data describes, or NaN if it held nothing new. */
   dataAt = NaN;
 
   private prevAt = -1;
   private prevStamp = NaN;
+  /** The last read's stamp as read, valid or not. */
+  private lastStamp = NaN;
   private everValid = false;
   /** Per forward stamp move: 1 if nothing we can see changed. */
   private idle = new Ring(WINDOW);
@@ -107,10 +123,11 @@ export class PadClock {
   private runStep = NaN;
 
   /**
-   * One read of the pad at `at`, carrying the pad's `stamp`. `changed` is whether anything in the
-   * read differs from the one before. Sets edgeAt, edgeSpread, and dataAt for this read.
+   * One read of the pad at `at`, carrying the pad's `stamp`. `changed` is whether anything in the raw
+   * read differs from the one before; `shown` whether anything the game reads does (its buttons and
+   * its two sticks). Sets edgeAt, edgeSpread, edgeBy, and dataAt for this read.
    */
-  read(at: number, stamp: number, changed: boolean): void {
+  read(at: number, stamp: number, changed: boolean, shown: boolean): void {
     const prevAt = this.prevAt;
     const prevStamp = this.prevStamp;
     const valid = Number.isFinite(stamp) && stamp > 0;
@@ -136,37 +153,34 @@ export class PadClock {
 
     const mode = this.mode();
     const upper = Math.min(stamp, at);
+    if (prevAt < 0) this.dataAt = at;
+    else if (mode !== 'sample' && forward && on) this.dataAt = upper;
+    // A stamp that marks changes and did not move: the data still holds now. A poll stamp that did
+    // not move: this is the same data as before.
+    else this.dataAt = mode === 'poll' && valid && !forward ? NaN : at;
+
     if (prevAt < 0) {
-      // The first read: a pad that appears with a button down was revealed by that press.
-      const near = valid && stamp <= at + SLACK_MS && stamp >= at - MAX_LAG_MS;
-      this.edgeAt = mode !== 'sample' && near ? upper : at;
+      this.edgeAt = at;
       this.edgeSpread = 0;
-      this.dataAt = at;
-    } else if (mode === 'stamp' && forward && on) {
-      this.edgeAt = upper;
+      this.edgeBy = 'reads';
+    } else if (!this.stampMovesAlone && Number.isFinite(stamp) && stamp !== this.lastStamp && stamp > prevAt && stamp <= at) {
+      this.edgeAt = stamp;
       this.edgeSpread = 0;
-      this.dataAt = upper;
-    } else if (mode === 'poll' && forward && on) {
-      // The data before showed nothing, and it was at most one poll old when we read it.
-      const poll = this.pollMs();
-      const before = Number.isFinite(prevStamp) ? prevStamp : prevAt;
-      const lo = Math.min(upper, Math.max(before, Number.isFinite(poll) ? prevAt - poll : before));
-      this.edgeAt = (lo + upper) / 2;
-      this.edgeSpread = (upper - lo) / 2;
-      this.dataAt = upper;
+      this.edgeBy = 'stamp';
     } else {
       this.edgeAt = (prevAt + at) / 2;
       this.edgeSpread = (at - prevAt) / 2;
-      // A stamp that marks changes and did not move: the data still holds now. A poll stamp that
-      // did not move: this is the same data as before.
-      this.dataAt = mode === 'poll' && valid && !forward ? NaN : at;
+      this.edgeBy = 'reads';
     }
+    // Only a forward move counts: a clock that restarts (a reconnect) says nothing about polls.
+    if (!shown && Number.isFinite(stamp) && Number.isFinite(this.lastStamp) && stamp > this.lastStamp) this.stampMovesAlone = true;
+    this.lastStamp = stamp;
 
     this.prevAt = at;
     if (valid) this.prevStamp = stamp;
   }
 
-  mode(): PadDating {
+  mode(): StampMode {
     if (!this.everValid) return 'sample';
     const moves = this.off.length;
     const off = this.off.sum();
@@ -208,8 +222,11 @@ export class PadClock {
   reset(): void {
     this.prevAt = -1;
     this.prevStamp = NaN;
+    this.lastStamp = NaN;
+    this.stampMovesAlone = false;
     this.everValid = false;
     this.edgeAt = this.edgeSpread = this.dataAt = NaN;
+    this.edgeBy = 'reads';
     for (const r of [this.idle, this.off, this.stuck, this.steps, this.gaps, this.lags, this.runs]) r.clear();
     this.runStep = NaN;
   }

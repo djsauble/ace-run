@@ -289,6 +289,8 @@ export interface PadPressInfo {
   ageMs: number;
   /** ± how sure that is (ms). */
   spreadMs: number;
+  /** Dated at the pad's stamp, or at the middle of our two reads around it. */
+  by: PadDating;
   /** Standard-mapping button index. */
   button: number;
 }
@@ -320,6 +322,11 @@ class PadDevice extends BaseDevice {
   /** Which raw axes are the standard four; −1 for none. */
   private axisMap = [0, 1, 2, 3];
   private rawPrev = new Float64Array(RAW_BUTTONS * 2 + RAW_AXES).fill(NaN);
+  /** What the game reads of the pad, as of the last read: button values, and the four stick axes as read. */
+  private shownVal = new Float64Array(MAX_BUTTONS);
+  private shownAxes = new Float64Array(4);
+  /** This read's buttons, before they become the sample. */
+  private downNow = new Uint8Array(MAX_BUTTONS);
   latchDown = new Uint8Array(MAX_BUTTONS);
   latchAt = new Float64Array(MAX_BUTTONS);
   /** Right-stick swing samples since the last frame, each at the moment its data describes. */
@@ -335,8 +342,7 @@ class PadDevice extends BaseDevice {
   /** How its presses are dated, in words, for overlays that ask any device. */
   get dating(): string {
     if (!this.connected) return '';
-    const m = this.clock.mode();
-    return m === 'stamp' ? 'pad change times' : m === 'poll' ? 'poll times' : 'read times';
+    return this.clock.stampMovesAlone ? 'read times' : 'pad stamps';
   }
 
   connect(gp: Gamepad): void {
@@ -377,18 +383,41 @@ class PadDevice extends BaseDevice {
     return changed;
   }
 
+  /**
+   * Fills downNow, and says whether any of the buttons (value or down) or the four stick axes the game
+   * reads differ from the last read. Remembers this one.
+   */
+  private shownChanged(gp: Gamepad, hat: number): boolean {
+    let changed = false;
+    for (let i = 0; i < MAX_BUTTONS; i++) {
+      const b = gp.buttons[i];
+      const v = b ? b.value : 0;
+      const down = buttonDown(gp, i, this.standard, hat) ? 1 : 0;
+      if (v !== this.shownVal[i] || down !== this.sampBtn[i]) changed = true;
+      this.shownVal[i] = v;
+      this.downNow[i] = down;
+    }
+    for (let i = 0; i < 4; i++) {
+      const k = this.axisMap[i];
+      const v = k >= 0 ? gp.axes[k] ?? 0 : 0;
+      if (v !== this.shownAxes[i]) changed = true;
+      this.shownAxes[i] = v;
+    }
+    return changed;
+  }
+
   /** Read the pad between frames (and at the top of each frame), latching down edges with their time. */
   sample(gp: Gamepad, now: number): void {
     const stamp = typeof gp.timestamp === 'number' ? gp.timestamp : NaN;
-    this.clock.read(now, stamp, this.rawChanged(gp));
     const hat = this.standard ? NaN : gp.axes[HAT_AXIS] ?? NaN;
+    const c = this.clock;
+    c.read(now, stamp, this.rawChanged(gp), this.shownChanged(gp, hat));
     for (let i = 0; i < MAX_BUTTONS; i++) {
-      const down = buttonDown(gp, i, this.standard, hat);
+      const down = this.downNow[i] === 1;
       if (down && !this.sampBtn[i] && !this.latchDown[i]) {
-        const at = this.clock.edgeAt;
         this.latchDown[i] = 1;
-        this.latchAt[i] = at;
-        this.lastPress = { atMs: at, ageMs: now - at, spreadMs: this.clock.edgeSpread, button: i };
+        this.latchAt[i] = c.edgeAt;
+        this.lastPress = { atMs: c.edgeAt, ageMs: now - c.edgeAt, spreadMs: c.edgeSpread, by: c.edgeBy, button: i };
       }
       this.sampBtn[i] = down ? 1 : 0;
     }
@@ -546,6 +575,8 @@ class PadDevice extends BaseDevice {
     this.track.clear();
     this.sampBtn.fill(0);
     this.sampAxes.fill(0);
+    this.shownVal.fill(0);
+    this.shownAxes.fill(0);
     this.latchDown.fill(0);
     this.clock.reset();
     this.rawPrev.fill(NaN);
@@ -853,7 +884,7 @@ export function createInput(target: Window): InputManager {
         family: pad.family,
         buttons: gp?.buttons.length ?? 0,
         axes: gp?.axes.length ?? 0,
-        dating: pad.clock.mode(),
+        stampMovesAlone: pad.clock.stampMovesAlone,
         readGapMs: pad.clock.readGapMs(),
         pollMs: pad.clock.pollMs(),
         intervalMs: pad.clock.intervalMs(),
@@ -880,8 +911,11 @@ export interface PadInfo {
   family: PadFamily;
   buttons: number;
   axes: number;
-  /** How presses are dated, as learned from the pad's timestamp (see padClock.ts). */
-  dating: PadDating;
+  /**
+   * The pad's stamp has moved with nothing new, so it is not a record of changes: its presses are
+   * dated between our reads until it disconnects (see padClock.ts). Otherwise at its stamp.
+   */
+  stampMovesAlone: boolean;
   /** Median gap between our reads of the pad (ms). */
   readGapMs: number;
   /** The pad's own polling interval, from timestamp steps with nothing new (ms). NaN if it has none. */

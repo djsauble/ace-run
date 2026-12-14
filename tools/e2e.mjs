@@ -231,8 +231,15 @@ function fakeGamepads() {
 /**
  * One standard pad on pad0 that behaves as Chrome's do: the browser polls it every `P` ms on a fixed
  * grid, so a change shows at the first poll after it, and Gamepad.timestamp moves only when the data
- * changes, to that poll. window.__cpad.press(button, atMs, holdMs) schedules a press at a performance.now()
- * time; tick(t) is the first poll at or after t, which is when a press at t is stamped.
+ * changes, to that poll (the first poll stamps too, as Chrome's do). window.__cpad.press(button, atMs,
+ * holdMs) schedules a press at a performance.now() time; tick(t) is the first poll at or after t, which
+ * is when a press at t is stamped. With __cpad.wobble set, the left stick jitters by 1/256 at every
+ * poll, inside the dead zone, and the stamp moves with it; at every 8th poll the jitter has come back
+ * to where it was, and the stamp moves anyway. With __cpad.pollStamp set, the stamp moves
+ * at every poll with nothing new. __cpad.reads keeps each read the game's input layer made: its time,
+ * the stamp it carried, and whether A was down. __cpad.markedAt is the first of those reads whose stamp
+ * moved while no button or axis changed, the read after which the game dates this pad's presses
+ * between its reads (src/input/padClock.ts).
  */
 function chromeGamepad(P) {
   const phase = (performance.timeOrigin * 7.31) % P;
@@ -241,7 +248,10 @@ function chromeGamepad(P) {
   let applied = 0;
   const buttons = new Array(17).fill(0);
   const axes = [0, 0, 0, 0];
-  let stamp = 0;
+  let stamp = NaN;
+  let wobbleAt = -1;
+  const reads = [];
+  let prevRead = null;
   const add = (e) => {
     let i = events.length;
     while (i > applied && events[i - 1].t > e.t) i--;
@@ -253,10 +263,37 @@ function chromeGamepad(P) {
     value: () => {
       const now = performance.now();
       const last = Math.floor((now - phase) / P) * P + phase;
+      if (Number.isNaN(stamp) || window.__cpad.pollStamp) stamp = Math.max(stamp || 0, last);
       while (applied < events.length && events[applied].t <= last) {
         const e = events[applied++];
         (e.axis ? axes : buttons)[e.i] = e.v;
         stamp = tick(e.t);
+      }
+      if (window.__cpad.wobble && last !== wobbleAt) {
+        // The jitter flips the stick at each poll, except every 8th, where it went and came back
+        // between polls: the pad's report moved, its value did not, and the stamp moves all the same.
+        // So the stamp moves with nothing new whatever the game's reads line up with.
+        const k = Math.round((last - phase) / P);
+        const k0 = wobbleAt < 0 ? k - 1 : Math.round((wobbleAt - phase) / P);
+        let flips = 0;
+        for (let j = Math.max(k0 + 1, k - 4096); j <= k; j++) if (j % 8 !== 0) flips++;
+        wobbleAt = last;
+        if (flips % 2 === 1) axes[0] = axes[0] > 0 ? -1 / 256 : 1 / 256;
+        stamp = Math.max(stamp, last);
+      }
+      // The game's own reads, told from other callers by the stack (the dev server keeps file names).
+      if (/\/src\/input\/devices\.ts/.test(new Error().stack ?? '')) {
+        const shown = `${buttons.join()};${axes.join()}`;
+        // Timed as late as here: the game times a read just after this returns, so no earlier.
+        const at = performance.now();
+        if (prevRead && Number.isNaN(window.__cpad.markedAt) && stamp > prevRead.stamp && shown === prevRead.shown) window.__cpad.markedAt = at;
+        prevRead = { stamp, shown };
+        reads.push({ from: now, at, stamp, a: buttons[0] > 0.5 });
+        // Trimmed by age, never inside the last minute, so a swing's reads (picked by time) stay whole.
+        if (reads.length > 20000 && reads[0].at < at - 120000) {
+          const k = reads.findIndex((x) => x.at >= at - 60000);
+          reads.splice(0, k < 0 ? reads.length : k);
+        }
       }
       return [{
         id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', index: 0, connected: true, mapping: 'standard', timestamp: stamp,
@@ -267,6 +304,10 @@ function chromeGamepad(P) {
   window.__cpad = {
     P,
     tick,
+    wobble: false,
+    pollStamp: false,
+    reads,
+    markedAt: NaN,
     press(i, at, holdMs = 60) {
       add({ t: at, i, v: 1 });
       add({ t: at + holdMs, i, v: 0 });
@@ -787,9 +828,11 @@ const SCENARIOS = {
   },
 
   /**
-   * The bar stops where you pressed (DESIGN §7), as published: a pad press is judged exactly at its
-   * Gamepad.timestamp (a pad polled every 4 ms, as Chrome's are), a key press exactly at its event
-   * time, and on the frame either press is handled the bar rests at the judged value.
+   * The bar stops where you pressed (DESIGN §7). A key press is judged exactly at its event time. A
+   * pad press (a pad polled every 4 ms, as Chrome's are) is judged at its Gamepad.timestamp, until the
+   * game has seen that stamp move with nothing new (a stick that wobbles, or a stamp at every poll):
+   * from then on, at the middle of the two reads around it. On the frame either press is handled the
+   * bar rests at the judged value. The performance overlay's pad line says which.
    */
   async 'meter-press'({ h, c, page }) {
     await page.addInitScript(() => {
@@ -808,12 +851,18 @@ const SCENARIOS = {
               const t = vm.meterTracks?.[k];
               if (t) r[k] = t.keys.map((x) => ({ atMs: x.atMs, value: x.value }));
             }
+            // The fill's right edge as a fraction of the track: a track-wide carrier moved by a share of
+            // its own width, or (before it) a fill scaled from the track's left end.
             const carrier = document.querySelector('.hud-meter__carrier');
-            const m = /matrix\(([^)]*)\)/.exec(getComputedStyle(carrier).transform);
+            const box = carrier ?? document.querySelector('.hud-meter__fill');
+            const m = /matrix\(([^)]*)\)/.exec(getComputedStyle(box).transform);
+            const fill = !m ? NaN : carrier ? Number(m[1].split(',')[4]) / parseFloat(getComputedStyle(carrier).width) : Number(m[1].split(',')[0]);
             const n = /matrix\(([^)]*)\)/.exec(getComputedStyle(document.querySelector('.hud-meter__run')).transform);
-            const edge = m ? Number(m[1].split(',')[4]) / parseFloat(getComputedStyle(carrier).width) : NaN;
-            r.frames.push({ phase: vm.swing.phase, fill: (-0.24 + edge * (1.15 + 0.24)) / 1.15, needle: n ? Number(n[1].split(',')[4]) : NaN });
-            if (vm.swing.lockedPower !== null && r.lockFill === null) r.lockFill = { fill: r.frames[r.frames.length - 1].fill, locked: vm.swing.lockedPower };
+            r.frames.push({ phase: vm.swing.phase, fill, needle: n ? Number(n[1].split(',')[4]) : NaN, carrier: !!carrier });
+            if (vm.swing.lockedPower !== null && r.lockFill === null) {
+              const f = r.frames[r.frames.length - 1];
+              r.lockFill = { fill: f.fill, carrier: f.carrier, locked: vm.swing.lockedPower };
+            }
             if (vm.swing.result && !r.result) r.result = { ...vm.swing.result };
           }
           return out;
@@ -822,11 +871,14 @@ const SCENARIOS = {
       hook();
     });
     const URL = '/?quick=1&mode=practice&course=cedar-hollow&holes=1&seed=3&difficulty=amateur&speed=8';
-    // The power track's top: the fill's full width (src/ui/meter.ts).
+    // The power track's ends (src/ui/meter.ts): the fill's fraction of the track at power p.
+    const TRACK_MIN = -0.24;
     const TRACK_MAX = 1.15;
+    const fillAt = (p, carrier) => (carrier ? Math.min(1, Math.max(0, (p - TRACK_MIN) / (TRACK_MAX - TRACK_MIN))) : p / TRACK_MAX);
 
     /** One 3-click swing: each press on the pad's poll grid, or a key event, so its date is known exactly. */
     const swing = (pad, lockAt, releaseOffMs) => page.evaluate(async ([pad, lockAt, releaseOffMs]) => {
+      const from = performance.now() - 500;
       const frame = () => new Promise((r) => requestAnimationFrame(r));
       const until = async (f, ms = 15000) => {
         const end = performance.now() + ms;
@@ -862,26 +914,70 @@ const SCENARIOS = {
       // A few frames of rest after the release.
       for (let k = 0; k < 4; k++) await frame();
       const judged = window.__game.director.debug.judgedPresses();
-      return { t0, t1, t2, power: r.power, marker, judged, result: r.result, lockFill: r.lockFill, frames: r.frames.slice() };
+      const reads = pad ? window.__cpad.reads.filter((x) => x.at >= from) : [];
+      const markedAt = pad ? window.__cpad.markedAt : NaN;
+      return { t0, t1, t2, power: r.power, marker, judged, result: r.result, lockFill: r.lockFill, frames: r.frames.slice(), reads, markedAt };
     }, [pad, lockAt, releaseOffMs]);
+    /**
+     * What the game should judge a pad press at, from its reads: the first read that showed it carries
+     * a stamp; if that stamp moved and lies after the read before, the press is at the stamp, unless the
+     * pad was marked by then, when it is at the middle of the two reads. The game times each read a
+     * little after these are logged, so a stamp just past the read before (within EDGE_MS) may fall
+     * on either side of the game's own time for it: `alt` is then the other answer. A poll that lands
+     * while the read before is under way is stamped before that read's time but was not in it: the
+     * game, as the liked build did, then dates the press between the reads.
+     */
+    const EDGE_MS = 2;
+    const dated = (reads, t, markedAt) => {
+      const k = reads.findIndex((x, i) => i > 0 && x.at >= t && x.a && !reads[i - 1].a);
+      if (k <= 0) return { at: NaN, by: 'unseen' };
+      const [p, x] = [reads[k - 1], reads[k]];
+      const mid = (p.at + x.at) / 2;
+      const marked = markedAt <= p.at;
+      if (!marked && x.stamp !== p.stamp && x.stamp > p.at && x.stamp <= x.at) {
+        return { at: x.stamp, by: 'stamp', alt: x.stamp - p.at < EDGE_MS ? mid : undefined };
+      }
+      if (!marked && x.stamp !== p.stamp && x.stamp > p.from && x.stamp <= p.at) return { at: mid, by: 'stamp at the read before' };
+      return { at: mid, by: 'reads' };
+    };
     const trackAt = (keys, ms) => {
       if (!(ms > keys[0].atMs)) return keys[0].value;
       for (let i = 1; i < keys.length; i++) if (ms < keys[i].atMs) return keys[i - 1].value + ((ms - keys[i - 1].atMs) / (keys[i].atMs - keys[i - 1].atMs)) * (keys[i].value - keys[i - 1].value);
       return keys[keys.length - 1].value;
     };
-    const check = (label, r) => {
+    /** `by`: how a pad's presses should be dated ('stamp' or 'reads'); null for the keyboard, at its event. */
+    const check = (label, r, by) => {
       const j = r.judged;
-      const off = { start: j.startAtMs - r.t0, lock: j.lockAtMs - r.t1, release: j.releaseAtMs - r.t2 };
-      c.ok(Object.values(off).every((v) => Math.abs(v) < 1e-3), `${label}: each press is judged at its own date`, off);
-      // The locked power is the power track's value at the press, and the forward run starts there.
+      const ts = { start: r.t0, lock: r.t1, release: r.t2 };
+      const want = {};
+      const how = {};
+      const judgedAt = { start: j.startAtMs, lock: j.lockAtMs, release: j.releaseAtMs };
+      const off = {};
+      // The game times a read just after it, so a date between reads may sit a hair later than these.
+      const tolFor = (b) => (b === 'reads' ? 1 : 1e-3);
+      for (const [k, t] of Object.entries(ts)) {
+        const d = by ? dated(r.reads, t, r.markedAt) : { at: t, by: 'event' };
+        // A stamp at the edge of the read before: the game's answer may be either, so take the one it gave.
+        const useAlt = d.alt !== undefined && !(Math.abs(judgedAt[k] - d.at) < tolFor('stamp')) && Math.abs(judgedAt[k] - d.alt) < tolFor('reads');
+        want[k] = useAlt ? d.alt : d.at;
+        how[k] = useAlt ? 'stamp at the read before' : d.by;
+        off[k] = judgedAt[k] - want[k];
+      }
+      const ok = Object.keys(ts).every((k) => Math.abs(off[k]) < tolFor(how[k] === 'stamp' || how[k] === 'event' ? 'stamp' : 'reads'));
+      c.ok(ok, `${label}: each press is judged as the game's reads date it`, { off, how });
+      const fits = (v) => v === by || (by === 'stamp' && v === 'stamp at the read before');
+      if (by) c.ok(Object.values(how).every(fits), `${label}: each press is dated ${by === 'stamp' ? 'at its stamp' : 'between the reads around it'}`, how);
+      // On a quiet pad the stamp is the press's own poll.
+      if (by === 'stamp') c.ok(Object.entries(ts).every(([k, t]) => how[k] !== 'stamp' || Math.abs(want[k] - t) < 1e-3), `${label}: and that stamp is the press's date`, { want, ts });
+      // The locked power is the power track's value at the judged lock, and the forward run starts there.
       const climbPerMs = (r.power[1].value - r.power[0].value) / (r.power[1].atMs - r.power[0].atMs);
-      const lockOffMs = (r.lockFill.locked - trackAt(r.power, r.t1)) / climbPerMs;
-      c.ok(Math.abs(lockOffMs) < 1e-3 && Math.abs(r.marker[0].atMs - r.t1) < 1e-3, `${label}: the locked power is the track's at the press`, { lockOffMs, run: r.marker[0].atMs - r.t1 });
+      const lockOffMs = (r.lockFill.locked - trackAt(r.power, j.lockAtMs)) / climbPerMs;
+      c.ok(Math.abs(lockOffMs) < 1e-3 && Math.abs(r.marker[0].atMs - j.lockAtMs) < 1e-3, `${label}: the locked power is the track's at the judged press`, { lockOffMs, run: r.marker[0].atMs - j.lockAtMs });
       const goodMs = (r.marker[2].atMs - r.marker[1].atMs) / 1.5;
-      const missOff = r.result.timing * goodMs - (r.t2 - r.marker[1].atMs);
-      c.ok(Math.abs(missOff) < 1e-3, `${label}: the release's timing is the run track's at the press`, { missOff });
+      const missOff = r.result.timing * goodMs - (j.releaseAtMs - r.marker[1].atMs);
+      c.ok(Math.abs(missOff) < 1e-3, `${label}: the release's timing is the run track's at the judged press`, { missOff });
       // The bar rests at the judged value on the frame the press is handled, and stays there.
-      c.ok(Math.abs(r.lockFill.fill - r.lockFill.locked / TRACK_MAX) < 1e-5, `${label}: the fill rests at the locked power on the lock's frame`, r.lockFill);
+      c.ok(Math.abs(r.lockFill.fill - fillAt(r.lockFill.locked, r.lockFill.carrier)) < 1e-5, `${label}: the fill rests at the locked power on the lock's frame`, r.lockFill);
       const fwd = r.frames.filter((f) => f.phase !== 'backswing');
       c.ok(fwd.every((f) => Math.abs(f.fill - fwd[0].fill) < 1e-6), `${label}: and does not move after it`, { frames: fwd.length, min: Math.min(...fwd.map((f) => f.fill)), max: Math.max(...fwd.map((f) => f.fill)) });
       const done = r.frames.filter((f) => f.phase === 'done');
@@ -889,21 +985,47 @@ const SCENARIOS = {
     };
     const plans = [[0.45, -40], [0.7, 15], [0.85, 0], [0.6, 60]];
 
-    for (const pad of [true, false]) {
+    const SHOT = { pad: '1-pad', keyboard: '2-keyboard', 'wobbling pad': '3-wobbling-pad', 'poll-stamping pad': '4-poll-stamping-pad' };
+    const padLine = () => page.evaluate(() => [...document.querySelectorAll('.perf__line')].map((e) => e.textContent).find((t) => t.startsWith('Pad press')) ?? '');
+    for (const kind of ['pad', 'wobbling pad', 'poll-stamping pad', 'keyboard']) {
+      const pad = kind !== 'keyboard';
       const dev = pad ? 'pad0' : 'kbm';
-      await h.load(`${URL}&device=${dev}`, 180000);
+      await h.load(`${URL}&device=${dev}&perf=1`, 180000);
       await h.waitStage('aim', { holdMs: 600 });
+      if (kind === 'wobbling pad') await page.evaluate(() => { window.__cpad.wobble = true; });
+      if (kind === 'poll-stamping pad') await page.evaluate(() => { window.__cpad.pollStamp = true; });
+      const marks = kind === 'wobbling pad' || kind === 'poll-stamping pad';
+      if (marks) {
+        // The mark comes from the first read whose stamp moved with nothing new.
+        const markedAt = await page.evaluate(async () => {
+          const end = performance.now() + 10000;
+          while (Number.isNaN(window.__cpad.markedAt) && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
+          return window.__cpad.markedAt;
+        });
+        c.ok(Number.isFinite(markedAt), `${kind}: the game saw its stamp move with nothing new`, { markedAt });
+      }
       for (let i = 0; i < plans.length; i++) {
         const r = await swing(pad, ...plans[i]);
-        check(`${pad ? 'pad' : 'keyboard'} ${i + 1}`, r);
-        if (i === 0) await h.shot(`${pad ? '1-pad' : '2-keyboard'}`);
-        await h.waitStage('outcome', { timeout: 60000 });
+        check(`${kind} ${i + 1}`, r, pad ? (marks ? 'reads' : 'stamp') : null);
+        if (pad && !marks) c.ok(Number.isNaN(r.markedAt), `${kind} ${i + 1}: a pad whose stamp moves only with input stays dated at its stamp`, { markedAt: r.markedAt });
+        // The shot is taken in a paused outcome: on a busy machine a shot outlasts the outcome's 1.5 s
+        // hold, which then moves on unseen.
+        await h.waitStage('outcome', { timeout: 60000, pause: i === 0 });
+        if (i === 0) {
+          await h.shot(SHOT[kind]);
+          await h.resume();
+        }
         await h.sleep(150);
         // Retry from the same tee: View held on the pad, R on the keyboard.
         if (pad) await page.evaluate(() => window.__cpad.press(8, window.__cpad.tick(performance.now() + 6), 750));
         else await h.tap('KeyR');
         await h.waitStage('aim', { timeout: 30000, holdMs: 450 });
       }
+      // The overlay (refreshed four times a second) speaks of the last device used.
+      await h.sleep(300);
+      const line = await padLine();
+      const want = !pad ? '' : marks ? 'Pad press between reads (stamp moves without input)' : 'Pad press at its stamp';
+      c.ok(pad ? line.startsWith(want) : line === '', `${kind}: the performance overlay says what the presses are dated by`, line);
     }
   },
 
@@ -1569,7 +1691,6 @@ const SCENARIOS = {
     // From the lock the needle runs on alone; the fill holds the judged power.
     c.ok(L && Math.abs(L.fill - L.at) * 2 <= 0.5, 'on the lock\'s frame the fill stands on the locked power', L);
   },
-
 };
 
 /* ───────────── Runner ───────────── */

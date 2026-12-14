@@ -641,7 +641,7 @@ describe('press times', () => {
     expect((input.device('pad0').swingInput() as TimedSwingInput).press).toBe(false);
   });
 
-  it('a pad whose clock ticks without changes is dated between the two stamps', () => {
+  it('a pad whose clock ticks without changes is dated between our two reads', () => {
     const { win, input, pad, at, frame } = padSetup();
     // The timestamp moves with nothing new: it marks polls, so it cannot date an edge.
     at(1004);
@@ -657,10 +657,10 @@ describe('press times', () => {
     frame(1016.7);
     const s = input.device('pad0').swingInput() as TimedSwingInput;
     expect(s.press).toBe(true);
-    // The data stamped 1007 did not show the press and the data stamped 1011 did. Between our reads
-    // (1008 and 1012) would be 1010, a poll late on average.
-    expect(s.pressAtMs).toBe(1009);
-    expect(padInfo(input, 'pad0')!.dating).toBe('poll');
+    // The read at 1008 did not show the press and the one at 1012 did.
+    expect(s.pressAtMs).toBe(1010);
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(true);
+    expect(padInfo(input, 'pad0')!.lastPress!.by).toBe('reads');
     expect(padInfo(input, 'pad0')!.pollMs).toBe(4);
   });
 
@@ -680,6 +680,98 @@ describe('press times', () => {
     win.tick!();
     frame(1016.7);
     expect((input.device('pad0').swingInput() as TimedSwingInput).pressAtMs).toBe(1009.5);
+  });
+
+  it('once its stamp has moved with nothing new, a pad is dated between reads until it disconnects', () => {
+    const { win, input, pad, at, frame } = padSetup();
+    const pressAt = () => (input.device('pad0').swingInput() as TimedSwingInput).pressAtMs;
+    pad.timestamp = 1002;
+    at(1004);
+    win.tick!();
+    // One move with nothing new: a stick that went off and came back between two reads looks the same.
+    pad.timestamp = 1006;
+    at(1008);
+    win.tick!();
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(true);
+    // A long quiet stretch, its stamp moving only with changes, does not take the mark off.
+    let t = 1008;
+    for (let k = 0; k < 40; k++) {
+      setButton(pad, PAD.B, k % 2 === 0);
+      pad.timestamp = t + 3;
+      at((t += 20));
+      win.tick!();
+    }
+    setButton(pad, PAD.B, false);
+    setButton(pad, PAD.A, true);
+    pad.timestamp = t + 3;
+    at(t + 4);
+    win.tick!();
+    frame(t + 6);
+    expect(pressAt()).toBe(t + 2);
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(true);
+    // A disconnect clears it: the pad that comes back is dated by its stamp again.
+    win.pads[0] = null;
+    frame(t + 30);
+    setButton(pad, PAD.A, false);
+    win.pads[0] = pad;
+    pad.timestamp = t + 31;
+    frame(t + 40);
+    at(t + 44);
+    win.tick!();
+    setButton(pad, PAD.A, true);
+    pad.timestamp = t + 46.5;
+    at(t + 48);
+    win.tick!();
+    frame(t + 50);
+    expect(pressAt()).toBe(t + 46.5);
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(false);
+  });
+
+  it('a stamp that moved with nothing the game reads marks the pad', () => {
+    const { win, input, pad, at } = padSetup();
+    // An extra axis and an extra button: neither is a stick or a button the game reads.
+    pad.axes.push(0);
+    pad.buttons.push({ pressed: false, value: 0 });
+    pad.timestamp = 1002;
+    at(1004);
+    win.tick!();
+    pad.axes[4] = 0.3;
+    pad.buttons[17] = { pressed: true, value: 1 };
+    pad.timestamp = 1006;
+    at(1008);
+    win.tick!();
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(true);
+  });
+
+  it('a pad that appears with a button down is dated at that first read; a stamp outside the read gap is not used', () => {
+    const { win, input, pad, at, frame } = padSetup();
+    const pressAt = () => (input.device('pad0').swingInput() as TimedSwingInput).pressAtMs;
+    // B goes down with the stamp at 1001, so the stamp has only moved with changes.
+    setButton(pad, PAD.B, true);
+    pad.timestamp = 1001;
+    frame(1002);
+    // A stamp past our read, then one from before the last read, then one that did not move.
+    for (const [stamp, read] of [[1009, 1008], [1005, 1012], [1001, 1016]] as const) {
+      setButton(pad, PAD.A, false);
+      pad.timestamp = 1001;
+      frame(read - 3);
+      setButton(pad, PAD.A, true);
+      pad.timestamp = stamp;
+      at(read);
+      win.tick!();
+      frame(read + 0.5);
+      expect(pressAt()).toBe(read - 1.5);
+      expect(padInfo(input, 'pad0')!.lastPress!.by).toBe('reads');
+    }
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(false);
+    const w2 = padSetup();
+    w2.win.pads[0] = null;
+    w2.frame(1004);
+    setButton(w2.pad, PAD.A, true);
+    w2.pad.timestamp = 1003;
+    w2.win.pads[0] = w2.pad;
+    w2.frame(1010);
+    expect((w2.input.device('pad0').swingInput() as TimedSwingInput).pressAtMs).toBe(1010);
   });
 
   it('without samples between frames, a pad press is dated mid-frame', () => {
@@ -757,6 +849,7 @@ function runBackend(style: StampStyle, pollMs: number, opts: { frameMs?: number 
   win.clock = 1000;
   input.update(0);
   const seen: number[] = [];
+  const by: string[] = [];
   while (win.clock < 3100) {
     const t = Math.min(nextPoll, nextRead, nextFrame);
     win.clock = t;
@@ -772,34 +865,50 @@ function runBackend(style: StampStyle, pollMs: number, opts: { frameMs?: number 
       input.update((t - lastT) / 1000);
       lastT = t;
       const s = input.device('pad0').swingInput() as TimedSwingInput;
-      if (s.press) seen.push(s.pressAtMs!);
+      if (s.press) {
+        seen.push(s.pressAtMs!);
+        by.push(padInfo(input, 'pad0')!.lastPress!.by);
+      }
       nextFrame += frameMs;
     }
   }
   const errs = presses.map(([d], i) => seen[i] - d);
-  return { errs, info: padInfo(input, 'pad0')!, count: seen.length };
+  return { errs, by, info: padInfo(input, 'pad0')!, count: seen.length };
 }
 
 const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
 const maxAbs = (a: number[]) => Math.max(...a.map(Math.abs));
 
-describe('pad dating learned from the pad', () => {
+describe('pad dating by what the pad\'s stamp does', () => {
   it('a pad that stamps changes is dated by its stamp, exactly', () => {
     const r = runBackend('change', 1);
     expect(r.count).toBe(40);
-    expect(r.info.dating).toBe('stamp');
-    expect(maxAbs(r.errs)).toBeLessThan(1e-9);
+    expect(r.info.stampMovesAlone).toBe(false);
+    // This backend stamps the moment of the press and shows it from its next 1 ms poll, so a press
+    // just before one of our reads can carry a stamp from before that read: it is dated between reads.
+    const stamped = r.errs.filter((_, i) => r.by[i] === 'stamp');
+    expect(stamped.length).toBeGreaterThanOrEqual(35);
+    expect(maxAbs(stamped)).toBeLessThan(1e-9);
+    for (const e of r.errs) {
+      expect(e).toBeGreaterThanOrEqual(-2 - 1e-9);
+      expect(e).toBeLessThanOrEqual(3 + 1e-9);
+    }
   });
 
-  it('a pad that stamps every poll is dated between two polls, without the bias of our reads', () => {
+  it('a pad that stamps every poll is dated between our reads', () => {
     for (const pollMs of [8, 16]) {
       const r = runBackend('poll', pollMs);
       expect(r.count).toBe(40);
-      expect(r.info.dating).toBe('poll');
+      expect(r.info.stampMovesAlone).toBe(true);
+      expect(r.info.lastPress!.by).toBe('reads');
       expect(r.info.pollMs).toBe(pollMs);
-      // The press lies in the poll before the one that saw it: off by at most half a poll, unbiased.
-      expect(maxAbs(r.errs)).toBeLessThanOrEqual(pollMs / 2 + 1e-9);
-      expect(Math.abs(mean(r.errs))).toBeLessThan(pollMs / 8);
+      // Our reads are 4 ms apart, and the press shows from the poll after it: about half a poll late
+      // on average, never early by more than half a read gap nor late by more than a poll and a half-gap.
+      for (const e of r.errs) {
+        expect(e).toBeGreaterThanOrEqual(-2 - 1e-9);
+        expect(e).toBeLessThanOrEqual(pollMs + 2 + 1e-9);
+      }
+      expect(Math.abs(mean(r.errs) - pollMs / 2)).toBeLessThan(pollMs / 4);
     }
   });
 
@@ -807,7 +916,7 @@ describe('pad dating learned from the pad', () => {
     for (const style of ['zero', 'micros'] as const) {
       const r = runBackend(style, 4);
       expect(r.count).toBe(40);
-      expect(r.info.dating).toBe('sample');
+      expect(r.info.lastPress!.by).toBe('reads');
       // Poll and read cadences are both 4 ms here; a read sees the press up to a poll late.
       expect(maxAbs(r.errs)).toBeLessThanOrEqual(6);
     }
@@ -913,7 +1022,7 @@ describe('stick readings between frames', () => {
     win.clock = 1050;
     input.update(0.05);
     const k = (input.device('pad0').swingInput() as TimedSwingInput).sticks!;
-    expect(padInfo(input, 'pad0')!.dating).toBe('poll');
+    expect(padInfo(input, 'pad0')!.stampMovesAlone).toBe(true);
     const times = k.map((r) => r.atMs);
     expect(new Set(times).size).toBe(times.length);
     // One reading per new poll, at the poll; the frame's own read saw nothing new. Until the pad had

@@ -584,6 +584,12 @@ export interface LieInfo {
 /** Physical state at the instant of release. */
 export interface ReleaseState {
   position: Vec3;
+  /**
+   * Where the hand set out from: over the lie, at the release height. When given, the disc's path
+   * from here to `position` is swept against walls before the flight starts, so a throw can never
+   * begin on the far side of a wall or inside one. computeRelease fills it.
+   */
+  from?: Vec3;
   velocity: Vec3;
   /** Disc body to world. Local +Y is the disc top. */
   orientation: Quat;

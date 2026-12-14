@@ -9,7 +9,7 @@
  */
 import { loadJSON, saveJSON } from '../core/storage';
 import type { DeviceId, GameRenderer, InputManager } from '../core/types';
-import { padInfo } from '../input';
+import { padInfo, type PadDating } from '../input';
 import { h, setShown, setText } from './dom';
 
 export const PERF_KEY = 'perf';
@@ -62,8 +62,12 @@ export interface PerfSample {
   gpu: string | null;
   window: { w: number; h: number; dpr: number; screenW: number; screenH: number };
   input: { name: string; label: string; dating: string | null };
-  /** A pad's dating mode and polling interval (ms, NaN until known); null for the keyboard and mouse. */
-  pad: { dating: string; intervalMs: number } | null;
+  /**
+   * A pad's timing; null for the keyboard and mouse. `stampMovesAlone`: its stamp has moved with
+   * nothing new, so its presses are dated between reads. `last`: what its last press was dated by,
+   * null before one. `intervalMs`: its polling interval (NaN until known).
+   */
+  pad: { stampMovesAlone: boolean; last: PadDating | null; intervalMs: number } | null;
 }
 
 const QUALITY: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', ultra: 'Ultra' };
@@ -105,6 +109,12 @@ function pollText(p: { intervalMs: number }): string {
   return Number.isFinite(p.intervalMs) ? ms(p.intervalMs) : 'unknown';
 }
 
+/** What a pad's presses are dated by. A pad not marked whose last press had no usable stamp says so. */
+function padPress(p: NonNullable<PerfSample['pad']>): string {
+  if (p.stampMovesAlone) return 'between reads (stamp moves without input)';
+  return p.last === 'reads' ? 'between reads' : 'at its stamp';
+}
+
 /** The lines the overlay shows, in order. Short enough for a narrow panel. */
 export function perfLines(s: PerfSample): string[] {
   const f = s.frames;
@@ -118,7 +128,7 @@ export function perfLines(s: PerfSample): string[] {
     `GPU ${s.gpu ? shortGpu(s.gpu) : 'not known yet'}`,
     `Window ${s.window.w}×${s.window.h} at ${+s.window.dpr.toFixed(2)}× pixels`,
     `${s.input.name}${padMake(s.input.label)}${s.input.dating ? ` · ${s.input.dating}` : ''}`,
-    s.pad ? `Pad dated by ${s.pad.dating}, polls ${pollText(s.pad)}` : '',
+    s.pad ? `Pad press ${padPress(s.pad)}, polls ${pollText(s.pad)}` : '',
   ];
 }
 
@@ -143,7 +153,7 @@ export function perfReport(s: PerfSample, userAgent: string, when: string): stri
     `GPU: ${s.gpu ?? 'unknown'}`,
     `Window: ${s.window.w}x${s.window.h} CSS px, device pixel ratio ${s.window.dpr}, screen ${s.window.screenW}x${s.window.screenH}`,
     `Input: ${s.input.name}${s.input.label ? ` (${s.input.label})` : ''}, presses dated by ${s.input.dating ?? 'unknown'}`,
-    `Pad timing: ${s.pad ? `dated by ${s.pad.dating}, polling interval ${pollText(s.pad)}` : 'no pad'}`,
+    `Pad timing: ${s.pad ? `press dated ${padPress(s.pad)}, polling interval ${pollText(s.pad)}` : 'no pad'}`,
     `Browser: ${userAgent}`,
   ];
   return lines.join('\n');
@@ -325,7 +335,7 @@ export function createPerfOverlay(root: HTMLElement, input: InputManager, qualit
     let pad: PerfSample['pad'] = null;
     try {
       const p = kbm ? null : padInfo(input, id);
-      if (p) pad = { dating: p.dating, intervalMs: p.intervalMs };
+      if (p) pad = { stampMovesAlone: p.stampMovesAlone, last: p.lastPress?.by ?? null, intervalMs: p.intervalMs };
     } catch {
       // An input stub says nothing about it.
     }
