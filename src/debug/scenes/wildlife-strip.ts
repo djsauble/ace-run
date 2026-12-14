@@ -7,7 +7,8 @@
  *
  * script: idle (no stimulus), disc (a disc flies past at `miss` m, `speed` m/s, `height` m up,
  * starting `lead` m before the animal, timed to arrive at `start` or set off at `discAt`), golfer
- * (a golfer walks up at `start`).
+ * (a golfer walks up at `start`). pace=4 plays the disc that many times faster than the wildlife's
+ * frames, as the skip button or a bots' round does, and tells the sim so, as the game does.
  * kind: any wildlife kind; i picks the nth of that kind. view: side | three | front | top.
  * cols, zoom. mode=1 prints the mode in each label. Results in window.__PROPS__.frames.
  */
@@ -36,6 +37,7 @@ interface Frame {
   hidden: boolean;
   trunk: { dx: number; dz: number; r: number } | null;
   disc: number;
+  variant: boolean;
 }
 
 const scene: DebugScene = async (ctx) => {
@@ -66,8 +68,9 @@ const scene: DebugScene = async (ctx) => {
   const height = Number(p.get('height') ?? 1.5);
   const lead = Number(p.get('lead') ?? 30);
   const dirA = Number(p.get('dir') ?? 0.4);
+  const pace = Number(p.get('pace') ?? 1);
   // When the disc sets off; by default so that it reaches the animal at `start`.
-  const discAt = Number(p.get('discAt') ?? start - lead / speed);
+  const discAt = Number(p.get('discAt') ?? start - lead / (speed * pace));
   const out: Frame[] = [];
   let t = 0;
   let next = start;
@@ -110,9 +113,10 @@ const scene: DebugScene = async (ctx) => {
       sx = a.x - dx0 * lead - dz0 * miss;
       sz = a.z - dz0 * lead + dx0 * miss;
       discY = a.y + height;
+      sim.setPace(pace);
     }
     if (discOn) {
-      const tt = t - discStart;
+      const tt = (t - discStart) * pace;
       discX = sx + dx0 * speed * tt;
       discZ = sz + dz0 * speed * tt;
       v.x = discX;
@@ -121,10 +125,15 @@ const scene: DebugScene = async (ctx) => {
       sim.setDisc(v);
       if (tt * speed > lead * 2.2) {
         sim.setDisc(null);
+        sim.setPace(1);
         discOn = false;
       }
     }
-    if (script === 'golfer' && Math.abs(t - start) < H / 2) sim.setGolfer({ x: a.x + 3, y: a.y, z: a.z + 2 });
+    if (script === 'golfer' && Math.abs(t - start) < H / 2) {
+      // gdist=<m>: the golfer stops that far off (default about 3.6 m).
+      const gd = Number(p.get('gdist') ?? 3.6);
+      sim.setGolfer({ x: a.x + gd * 0.83, y: a.y, z: a.z + gd * 0.55 });
+    }
     sim.update(H, wind);
     t += H;
     if (t >= next) {
@@ -143,18 +152,22 @@ const scene: DebugScene = async (ctx) => {
         ground: sim.habitat.groundY(a.x, a.z), water: wl, mode: a.mode, hidden: a.hidden,
         trunk: a.tree && a.basis ? { dx: a.tree.x - a.x, dz: a.tree.z - a.z, r: sim.habitat.trunkRadius(a.tree, a.y - a.tree.y) } : null,
         disc: discOn ? Math.hypot(discX - a.x, discY - a.y, discZ - a.z) : -1,
+        variant: a.kind.wary !== undefined && a.role === 1,
       });
     }
   }
 
   const spec = a.kind.spec;
-  const batch = createAnimalBatch(spec, out.length, 'wl-strip');
+  const batch = createAnimalBatch(spec, out.length, 'wl-strip', p.get('far') === '1');
   s.ace.scene.add(batch.mesh);
   const R = reach(spec);
   const cols = Math.min(out.length, Number(p.get('cols') ?? 4));
   const rows = Math.ceil(out.length / cols);
   const gx = R * 2.3;
-  const gy = R * 1.7;
+  // Tall animals (a deer with its head up, mid-bound) need taller rows than their reach.
+  let rise = 0;
+  for (const fr of out) rise = Math.max(rise, fr.y - Math.max(fr.ground, fr.water) - batch.rig.stand);
+  const gy = Math.max(R * 1.7, (batch.rig.stand + batch.rig.radius * 0.7 + Math.min(rise, R * 2)) * 1.25);
   const base = 2 + R * 3;
   const view = p.get('view') ?? 'three';
   // Turn the whole strip so the first frame faces the chosen way; later turns show relative to it.
@@ -174,7 +187,7 @@ const scene: DebugScene = async (ctx) => {
     const cy = base + (rows - 1 - Math.floor(i / cols)) * gy;
     const [fx, fz] = turn(fr.f[0], fr.f[2]);
     const [ux, uz] = turn(fr.u[0], fr.u[2]);
-    if (!fr.hidden) batch.set(i, cx, cy, 0, fx, fr.f[1], fz, ux, fr.u[1], uz, 1, fr.pose, 0);
+    if (!fr.hidden) batch.set(i, cx, cy, 0, fx, fr.f[1], fz, ux, fr.u[1], uz, 1, fr.pose, 0, 0, fr.variant);
     else batch.set(i, cx, -100, 0, 0, 0, 1, 0, 1, 0, 0.001, fr.pose, 0);
     // A patch of what it stands on, at the right height under it.
     const surf = fr.water > fr.ground ? fr.water : fr.ground;

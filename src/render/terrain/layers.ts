@@ -68,6 +68,23 @@ export interface WaterLook {
 }
 
 /**
+ * What sky-only water (Low, Medium) reflects besides the sky, as fractions of the sky radiance
+ * behind it: banks, the forest floor, trunks, and crowns from the horizon map (reflectField.ts).
+ */
+export interface MirrorLook {
+  canopy: [number, number, number];
+  /** The bank is lit ground under a bright sky: well under the sky's own radiance. */
+  bank: [number, number, number];
+  /** Trunks under the canopy, and the haze between and beyond them. */
+  trunk: [number, number, number];
+  haze: [number, number, number];
+  /** Sine of the skyline's elevation over the sea. */
+  skyline: number;
+  /** Height (m) of the far skyline past the hole's edge (a distant tree line), or 0 for open country. */
+  wall: number;
+}
+
+/**
  * Reeds, rushes, or sedges along ponds and creeks. Water sunk below its banks cannot be seen at a
  * grazing angle; a standing fringe can, as on a real course.
  */
@@ -100,12 +117,26 @@ export interface ShoreLook {
   amount: number;
 }
 
+/** A marsh hazard's ground and growth (see marsh.ts). */
+export interface MarshLook {
+  /** Linear albedo of the wet sward, and of the drifts that redden in it (glasswort, sphagnum). */
+  sward: [number, number, number];
+  rust: [number, number, number];
+  /** Linear albedo of the bed under standing water. */
+  pool: [number, number, number];
+  /** Tussocks: spacing is the placement grid; gaps is the share of open lanes between stands. */
+  tufts: ReedLook;
+  /** Grass blades on the marsh (Medium and up), in place of the slot's own. */
+  blades: BladeLook;
+}
+
 export interface ThemeGround {
   slots: Record<Slot, SlotLook>;
   reeds: ReedLook;
+  marsh: MarshLook;
   shore: ShoreLook;
   blades: Partial<Record<Slot, BladeLook>>;
-  water: { pond: WaterLook; creek: WaterLook; sea: WaterLook };
+  water: { pond: WaterLook; creek: WaterLook; sea: WaterLook; mirror: MirrorLook };
   /** How much each slot takes the slow turf drift (lush and dry patches, worn spots), 0..1. */
   turf: Record<Slot, number>;
   /** Linear multipliers for the lush and dry ends of the turf drift. */
@@ -166,6 +197,7 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       pond: { scatter: [0.012, 0.022, 0.016], absorb: 1.6 },
       creek: { scatter: [0.02, 0.026, 0.018], absorb: 1.1 },
       sea: { scatter: [0.01, 0.03, 0.04], absorb: 0.8 },
+      mirror: { canopy: [0.1, 0.14, 0.085], bank: [0.065, 0.06, 0.045], trunk: [0.13, 0.085, 0.06], haze: [0.62, 0.66, 0.62], skyline: 0.09, wall: 6 },
     },
     // Sedges and rushes in low tussocks: the forest's creeks already read from their dark banks.
     reeds: {
@@ -173,6 +205,15 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       base: [0.025, 0.04, 0.015], tip: [0.07, 0.1, 0.035], head: [0.07, 0.06, 0.03], headShare: 0, plume: 0, dead: 0.1,
     },
     shore: { reach: 3, tint: [0.03, 0.04, 0.02], amount: 0 },
+    // A woodland bog: sphagnum, rushes, and black water.
+    marsh: {
+      sward: [0.045, 0.06, 0.022], rust: [0.07, 0.05, 0.022], pool: [0.012, 0.014, 0.01],
+      tufts: {
+        spacing: 1.4, gaps: 0.5, height: [0.4, 0.8], reach: [0, 0],
+        base: [0.02, 0.035, 0.012], tip: [0.07, 0.095, 0.03], head: [0.06, 0.045, 0.025], headShare: 0.05, plume: 0, dead: 0.15,
+      },
+      blades: { height: 0.2, density: 1, base: [0.035, 0.055, 0.02], tip: [0.08, 0.11, 0.04] },
+    },
     turf: TURF_ALL,
     hue: { lush: [0.86, 1.02, 1.0], dry: [1.22, 1.06, 0.78] },
     fogEdge: [360, 680],
@@ -209,6 +250,7 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       pond: { scatter: [0.012, 0.03, 0.03], absorb: 1.2 },
       creek: { scatter: [0.015, 0.03, 0.028], absorb: 1 },
       sea: { scatter: [0.006, 0.03, 0.045], absorb: 0.7 },
+      mirror: { canopy: [0.12, 0.15, 0.09], bank: [0.18, 0.17, 0.11], trunk: [0.12, 0.1, 0.08], haze: [0.72, 0.74, 0.74], skyline: 0.02, wall: 0 },
     },
     // Common reed and soft rush line the burns: olive leaves under buff plumes.
     reeds: {
@@ -216,6 +258,16 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       base: [0.025, 0.04, 0.015], tip: [0.075, 0.095, 0.035], head: [0.11, 0.08, 0.055], headShare: 0.22, plume: 1, dead: 0.12,
     },
     shore: { reach: 4.5, tint: [0.035, 0.05, 0.022], amount: 0.9 },
+    // Saltmarsh: cordgrass and sea rush in dark, glossy tussocks, glasswort reddening in the pans,
+    // and grey mud under a skim of water. Darker and greener than the straw fescue around it.
+    marsh: {
+      sward: [0.058, 0.079, 0.028], rust: [0.1, 0.055, 0.042], pool: [0.04, 0.04, 0.034],
+      tufts: {
+        spacing: 1.5, gaps: 0.5, height: [0.35, 0.75], reach: [0, 0],
+        base: [0.03, 0.045, 0.018], tip: [0.1, 0.12, 0.048], head: [0.1, 0.075, 0.045], headShare: 0.08, plume: 0, dead: 0.25,
+      },
+      blades: { height: 0.26, density: 1, base: [0.04, 0.058, 0.022], tip: [0.11, 0.13, 0.05] },
+    },
     turf: { fairway: 1, green: 0.6, rough: 0.8, off: 0.3, offAlt: 0.3, dirt: 0, sand: 0, rock: 0, tee: 0 },
     hue: { lush: [0.93, 1.0, 0.88], dry: [1.22, 1.07, 0.77] },
     fogEdge: [2400, 3500],
@@ -251,6 +303,7 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       pond: { scatter: [0.025, 0.03, 0.02], absorb: 1.2 },
       creek: { scatter: [0.035, 0.032, 0.02], absorb: 1.3 },
       sea: { scatter: [0.01, 0.035, 0.045], absorb: 0.6 },
+      mirror: { canopy: [0.13, 0.15, 0.08], bank: [0.22, 0.13, 0.08], trunk: [0.14, 0.1, 0.07], haze: [0.72, 0.72, 0.72], skyline: 0.05, wall: 0 },
     },
     // A spring-fed tank is the one green thing for miles: tall cattails and bulrush (tule) that
     // stand over the rise a tank usually sits behind, and damp dark soil.
@@ -259,6 +312,15 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       base: [0.03, 0.055, 0.02], tip: [0.12, 0.15, 0.055], head: [0.07, 0.04, 0.02], headShare: 0.22, plume: 0, dead: 0.15,
     },
     shore: { reach: 5, tint: [0.045, 0.055, 0.025], amount: 0.8 },
+    // A cienega: a spring-fed wet meadow of sedge and rush on dark soil, the one green in the wash.
+    marsh: {
+      sward: [0.06, 0.07, 0.028], rust: [0.09, 0.05, 0.03], pool: [0.03, 0.025, 0.018],
+      tufts: {
+        spacing: 1.4, gaps: 0.45, height: [0.5, 1.0], reach: [0, 0],
+        base: [0.03, 0.05, 0.018], tip: [0.1, 0.12, 0.045], head: [0.07, 0.045, 0.025], headShare: 0.1, plume: 0, dead: 0.2,
+      },
+      blades: { height: 0.3, density: 0.9, base: [0.04, 0.06, 0.022], tip: [0.1, 0.13, 0.05] },
+    },
     turf: { fairway: 0.4, green: 0.5, rough: 0.6, off: 0, offAlt: 0, dirt: 0, sand: 0, rock: 0, tee: 0 },
     hue: { lush: [0.95, 1.0, 0.9], dry: [1.12, 1.02, 0.85] },
     fogEdge: [6000, 7000],

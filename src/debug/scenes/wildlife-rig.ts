@@ -4,9 +4,11 @@
  *   /?scene=wildlife-rig&kind=pelican&view=side
  *
  * kind: any wildlife kind. view: side | front | top | back | three (three-quarter). Each column is
- * one pose; the label under it names it. A 1.8 m figure stands at the left for scale when the
- * animal is big enough to compare. Results in window.__PROPS__.
+ * one pose; the label under it names it, and a strip of ground lies where its feet should be.
+ * figure=1 stands a 1.8 m figure at the left for scale. far=1 shows the cheap far shape, buck=1 a
+ * deer's antlers, ground=0 hides the strips. Results in window.__PROPS__.
  */
+import { BoxGeometry, Mesh, MeshStandardMaterial } from 'three';
 import type { DebugScene } from '../../core/types';
 import { scaleFigure, setupPropsScene } from '../../render/props/debugKit';
 import { createAnimalBatch } from '../../render/wildlife/batch';
@@ -18,6 +20,8 @@ interface Pose {
   /** Body pitch (positive nose down), height above the ground for the body center. */
   pitch?: number;
   lift?: number;
+  /** Height above standing, in meters (as the brains raise a sitting animal). */
+  liftM?: number;
 }
 
 const BIRD_POSES: Pose[] = [
@@ -41,8 +45,24 @@ const MAMMAL_POSES: Pose[] = [
   { label: 'bound 4.7', pose: [4.7, 0.7, -0.1, 0, 0.1, -0.1, 0.3, 0, 0, 0, 0, 0] },
   { label: 'graze', pose: [0, 0, 0.7, 0.2, 0.6, 0.15, 0, 0, 0, 0, 0, 0] },
   { label: 'tail up', pose: [0, 0, -0.2, 0.5, 2.3, 0, 0.6, 0, 0, 0, 0, 0] },
-  { label: 'sit', pose: [0, 0, 0.6, 0, 1.6, 0, 0, 1, 0, 0, 0, 0], pitch: -1.0 },
+  { label: 'sit', pose: [0, 0, 0.5, 0, 1.6, 0, 0, 1, 0, 0, 0, 0], pitch: -0.8, lift: 0.1 },
   { label: 'splay', pose: [0, 0.3, -0.2, 0, 0.6, 0, 0, 0, 0.9, 0, 0, 0] },
+];
+
+/** Deer: A = (gait phase, amplitude, neck pitch, neck yaw), B = (tail, spine, ears back, ear flick), C = (stot, tail sway, nod, -). */
+const DEER_POSES: Pose[] = [
+  { label: 'stand', pose: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.15, 0] },
+  { label: 'walk 0', pose: [0, 1, 0.25, 0, 0, 0, 0, 0, 0, 0, -0.1, 0] },
+  { label: 'walk 1.6', pose: [1.6, 1, 0.25, 0, 0, 0, 0, 0, 0, 0, -0.1, 0] },
+  { label: 'walk 3.1', pose: [3.1, 1, 0.25, 0, 0, 0, 0, 0, 0, 0, -0.1, 0] },
+  { label: 'walk 4.7', pose: [4.7, 1, 0.25, 0, 0, 0, 0, 0, 0, 0, -0.1, 0] },
+  { label: 'graze', pose: [0, 0, 1.36, 0.12, 0.1, 0, 0.1, 0, 0, 0, -0.33, 0], pitch: 0.02 },
+  { label: 'alert', pose: [0, 0, -0.45, 0, 0.25, 0, -0.5, 0, 0, 0, 0.35, 0] },
+  { label: 'look back', pose: [0, 0, 0, 1.4, 0, 0, -0.3, 0.6, 0, 0.4, 0.25, 0] },
+  { label: 'groom', pose: [0, 0, 0.1, 2.4, 0, 0, 0.2, 0, 0, 0, 1.1, 0] },
+  { label: 'stot land', pose: [0.57, 1, -0.2, 0, 2.0, 0, 0.3, 0, 1, 0, 0.25, 0] },
+  { label: 'stot rise', pose: [2.0, 1, -0.2, 0, 2.0, 0, 0.3, 0, 1, 0, 0.25, 0], lift: 0.3 },
+  { label: 'stot top', pose: [3.6, 1, -0.2, 0, 2.0, 0, 0.3, 0, 1, 0, 0.25, 0], lift: 0.45 },
 ];
 
 const scene: DebugScene = async (ctx) => {
@@ -51,29 +71,33 @@ const scene: DebugScene = async (ctx) => {
   const spec = KIND_SPECS[kind];
   if (!spec) throw new Error(`Unknown kind ${kind}. Known: ${Object.keys(KIND_SPECS).join(', ')}`);
   const s = await setupPropsScene(ctx, { theme: (p.get('theme') as never) ?? 'links', time: (p.get('time') as never) ?? 'midday', ground: '#7d8a52' });
-  const poses = spec.rig === 'bird' ? BIRD_POSES : MAMMAL_POSES;
+  let poses = spec.rig === 'bird' ? BIRD_POSES : spec.rig === 'mammal' && spec.gait === 'walk' ? DEER_POSES : MAMMAL_POSES;
+  // A jackrabbit at rest, and sat up, holds its tail down, as its brain has it.
+  if (kind === 'jackrabbit') poses = poses.map((ps) => (ps.label === 'stand' || ps.label === 'graze' || ps.label === 'sit' ? { ...ps, pose: ps.pose.map((v, i) => (i === 4 ? -1.1 : v)) } : ps));
   const only = p.get('only');
   let list = only ? only.split(',').map(Number).map((i) => poses[i]).filter(Boolean) : poses;
-  // pose=label:v0,v1,...,v11:pitch;label2:... tries poses without editing this file.
+  // pose=label:v0,v1,...,v11:pitch:lift;label2:... tries poses without editing this file (lift in m).
   const custom = p.get('pose');
   if (custom) {
     list = custom.split(';').map((s) => {
-      const [label, vals, pitch] = s.split(':');
-      return { label, pose: vals.split(',').map(Number), pitch: pitch ? Number(pitch) : 0 };
+      const [label, vals, pitch, lift] = s.split(':');
+      return { label, pose: vals.split(',').map(Number), pitch: pitch ? Number(pitch) : 0, liftM: lift ? Number(lift) : 0 };
     });
   }
-  const batch = createAnimalBatch(spec, list.length, `wl-rig-${kind}`);
+  const batch = createAnimalBatch(spec, list.length, `wl-rig-${kind}`, p.get('far') === '1');
   s.ace.scene.add(batch.mesh);
   const rig = batch.rig;
   // A grid of poses on a wall facing the camera, high enough that their shadows fall out of frame.
-  const cols = Math.min(list.length, Number(p.get('cols') ?? 3));
+  const cols = Math.min(list.length, Number(p.get('cols') ?? (list.length > 9 ? 4 : 3)));
   const rows = Math.ceil(list.length / cols);
   const gx = rig.radius * 2.15;
-  const gy = rig.radius * 1.5;
+  // Rows leave room for a pose lifted off its strip (a bound, a stot).
+  const gy = rig.radius * 1.5 + Math.max(0, ...list.map((ps) => (ps.lift ?? 0) * rig.radius + (ps.liftM ?? 0)));
   const base = rig.radius * 3 + 1;
   const view = p.get('view') ?? 'three';
   const yaw = view === 'side' ? Math.PI / 2 : view === 'front' ? 0 : view === 'back' ? Math.PI : view === 'top' ? 0 : 0.9;
   const arr = new Float32Array(12);
+  const groundMat = new MeshStandardMaterial({ color: '#6b6a52', roughness: 0.95 });
   list.forEach((ps, i) => {
     for (let k = 0; k < 12; k++) arr[k] = ps.pose[k] ?? 0;
     const x = ((i % cols) - (cols - 1) / 2) * gx;
@@ -88,7 +112,14 @@ const scene: DebugScene = async (ctx) => {
     }
     const c = Math.cos(yaw);
     const sn = Math.sin(yaw);
-    batch.set(i, x, y, 0, fx * c + fz * sn, fy, -fx * sn + fz * c, ux * c + uz * sn, uy, -ux * sn + uz * c, 1, arr, 0);
+    const lift = (ps.lift ?? 0) * rig.radius + (ps.liftM ?? 0);
+    batch.set(i, x, y + lift, 0, fx * c + fz * sn, fy, -fx * sn + fz * c, ux * c + uz * sn, uy, -ux * sn + uz * c, 1, arr, 0, 0, p.get('buck') === '1');
+    if (p.get('ground') !== '0' && view !== 'top') {
+      const strip = new Mesh(new BoxGeometry(gx * 0.85, rig.radius * 0.01, rig.radius * 1.2), groundMat);
+      strip.position.set(x, y - rig.stand - rig.radius * 0.005, 0);
+      strip.receiveShadow = true;
+      s.ace.scene.add(strip);
+    }
     s.label(ps.label, x, y - gy * 0.42, 0);
   });
   batch.commit(list.length);

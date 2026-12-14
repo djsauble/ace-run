@@ -62,6 +62,16 @@ uniform float uFogScale;  // haze thinning for open country
 uniform float uGrassOn;   // 1 when grass blades are drawn near the camera
 uniform vec3 uShoreTint;  // the damp, rank fringe along ponds and creeks
 uniform float uShore;     // how far the fringe pulls toward it at the waterline
+#ifdef ACE_MARSH
+uniform sampler2D tMarsh; // R how much marsh, G standing water (marsh.ts)
+uniform vec3 uMarshSward;
+uniform vec3 uMarshRust;
+uniform vec3 uMarshPool;
+uniform float uMarshRef;  // the dune ground's mean luminance, so the sward keeps the scan's detail
+#endif
+float aceMarsh;
+float acePool;
+float aceMud;
 float aceRoughness;
 float aceWet;
 float aceSubmerged;
@@ -339,6 +349,13 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	// Scattered worn spots a meter or two across.
 	float worn = smoothstep( 0.68, 0.8, nzF.b * 0.6 + nzT.a * 0.4 ) * grassy;
 	alb = mix( alb, alb * vec3( 1.25, 1.05, 0.75 ), 0.5 * worn );
+	// A marsh hazard's weight and standing water, read early so a bunker's lip can give way to mud.
+	vec2 mk = vec2( 0.0 );
+	#ifdef ACE_MARSH
+		vec4 mkT = texture2D( tMarsh, aceSplatUv( xz ) );
+		mk = mkT.rg * inB;
+	#endif
+	float marshK = smoothstep( 0.05, 0.4, mk.r );
 	#if defined( ACE_LINKS ) || defined( ACE_DESERT )
 		// Humps and hollows show in the turf: crests dry out and bleach, water and seed gather below.
 		// Mown turf has little relief, so it answers to a few centimeters; dunes to decimeters.
@@ -377,7 +394,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		// Blowouts and bunkers are raw cuts: a shadowed, eroded lip just inside the turf's edge.
 		float sandE = sB.r + 0.22 * nEdge;
 		float lip = smoothstep( 0.47, 0.6, sandE ) * ( 1.0 - smoothstep( 0.6, 0.82, sandE ) );
-		alb *= 1.0 - 0.38 * lip * w[ S_SAND ] / wSum;
+		alb *= 1.0 - 0.38 * lip * w[ S_SAND ] / wSum * ( 1.0 - marshK );
 		// Fescue bleaches on the dune crests and grows rank and green in the slacks between.
 		alb *= mix( vec3( 1.0 ), vec3( 1.12, 1.08, 0.96 ), crest * tall );
 		alb *= mix( vec3( 1.0 ), vec3( 0.84, 0.88, 0.8 ), hollow * tall );
@@ -413,6 +430,69 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	}
 	#endif
 
+	aceMarsh = 0.0;
+	acePool = 0.0;
+	aceMud = 0.0;
+	#ifdef ACE_MARSH
+	// Only pixels on or near the marsh pay for it; it is one region, so whole tiles skip together.
+	if ( mk.r > 0.002 ) {
+		// A marsh hazard: dark, rank sward that comes in over several meters in patches, mud where
+		// the sand was, and a skim of water in the pans and hollows. The painted line stays outside.
+		#ifdef ACE_ANTITILE
+			// Explicit gradients: implicit ones are undefined inside a branch.
+			vec4 nzP = textureGrad( tGroundNoise, xz * ( 1.0 / 6.1 ) + vec2( 0.41, 0.17 ), dX * ( 1.0 / 6.1 ), dY * ( 1.0 / 6.1 ) );
+			vec4 nzL = textureGrad( tGroundNoise, xz * ( 1.0 / 1.7 ) + vec2( 0.83, 0.29 ), dX * ( 1.0 / 1.7 ), dY * ( 1.0 / 1.7 ) );
+		#else
+			// Low: the patches come baked into the marsh map already read, and the fine layer from
+			// channels already read, so the marsh samples nothing of its own.
+			vec4 nzP = vec4( mkT.a, mkT.b, clamp( 0.5 + 0.9 * ( mkT.a - mkT.b ), 0.0, 1.0 ), mkT.a );
+			vec4 nzL = vec4( nzF.a, nzP.b, nzT.a, mkT.b );
+		#endif
+		// Patches with thresholds across the whole ramp, so islands of sward stand out in the rough
+		// and tongues of rough reach into the marsh; the outer ones are only half turned.
+		float edgeT = 0.5 + 0.8 * ( nzP.g - 0.5 ) + 0.35 * ( nzF.g - 0.5 );
+		float m = smoothstep( edgeT - 0.12, edgeT + 0.12, mk.r ) * ( 0.45 + 0.55 * smoothstep( 0.2, 0.85, mk.r ) );
+		// The ground's own light and dark (tussocks, litter, the scan's grain) carried into the sward.
+		float detail = clamp( dot( alb, vec3( 0.2126, 0.7152, 0.0722 ) ) / uMarshRef, 0.55, 1.35 );
+		vec3 sward = uMarshSward * detail * ( 0.8 + 0.4 * nzP.a ) * ( 0.85 + 0.3 * hTex );
+		#ifdef ACE_ANTITILE
+			// Reddening drifts, and last year's blades lying bleached; Low keeps the sward's own
+			// patches and the black wet ground between the tussocks, which carry the read.
+			float rust = smoothstep( 0.55, 0.75, nzM.g * 0.45 + nzF.b * 0.55 );
+			sward = mix( sward, uMarshRust * detail * ( 0.7 + 0.6 * hTex ), 0.7 * rust );
+			float straw = smoothstep( 0.45, 0.85, nzP.r * 0.6 + nzL.b * 0.4 );
+			sward = mix( sward, uMarshSward * vec3( 1.9, 1.6, 1.75 ) * detail, 0.35 * straw );
+		#endif
+		sward *= 1.0 - 0.3 * smoothstep( 0.55, 0.8, nzL.r * 0.5 + nzP.b * 0.5 );
+		// Sand here is grey mud with a soft margin, not a bunker. It follows the region, not the
+		// sward's patches, so no pale sand shows through where the sward is only half turned.
+		// Wherever the blend still holds any sand it is mud too, or a pale rim shows at the margin.
+		aceMud = clamp( max( smoothstep( 0.3, 0.6, sB.r + 0.25 * nEdge + 0.35 * ( nzP.b - 0.5 ) ), 1.6 * w[ S_SAND ] / wSum ), 0.0, 1.0 ) * marshK;
+		// The sand's grain, flattened, is the mud's; sward creeps over it in drifts.
+		float grain = clamp( dot( alb, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( 1.9 * uMarshRef ), 0.6, 1.4 );
+		vec3 mud = uMarshPool * vec3( 2.0, 1.7, 1.3 ) * grain * ( 0.7 + 0.6 * nzL.g ) * ( 0.85 + 0.3 * nzP.a );
+		#ifdef ACE_ANTITILE
+			mud = mix( mud, sward * 0.7, 0.5 * smoothstep( 0.5, 0.8, nzL.a * 0.6 + nzP.g * 0.4 ) );
+		#endif
+		alb = mix( alb, mud, aceMud );
+		// The rough just outside turns rank and damp before the marsh proper.
+		alb *= mix( vec3( 1.0 ), vec3( 0.8, 0.86, 0.72 ), 0.6 * marshK * ( 1.0 - m ) * ( 1.0 - aceMud ) );
+		alb = mix( alb, sward, m * ( 1.0 - aceMud ) );
+		float pk = mk.g + 0.2 * ( nzF.g - 0.5 ) + 0.12 * ( nzT.a - 0.5 ) + 0.1 * ( nzP.r - 0.5 );
+		// Each pool has a dark, sodden rim, then a crisp waterline: a soft one reads as a patch of
+		// light on the mud, not as water. (Low keeps the waterline alone.)
+		#ifdef ACE_ANTITILE
+			alb *= 1.0 - ( 0.35 + 0.15 * aceMud ) * smoothstep( 0.3, 0.5, pk ) * m;
+		#endif
+		// About a pixel wide, from the footprint (no derivatives inside this branch).
+		float pw = max( 0.012, 0.3 * max( length( dX ), length( dY ) ) );
+		acePool = smoothstep( 0.5 - pw, 0.5 + pw, pk ) * m;
+		// The bed shows through from above: dark mud under clear water, not a hole.
+		alb = mix( alb, uMarshPool * ( 1.6 + 0.6 * hTex ), acePool );
+		aceMarsh = m;
+	}
+	#endif
+
 	// Under canopies: less sky, and a darker, damper floor.
 	aceAO = 1.0 - 0.6 * shade;
 	alb *= 1.0 - 0.22 * shade;
@@ -425,7 +505,12 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	aceSubmerged = under;
 	alb *= 1.0 - 0.45 * wetK - 0.15 * under;
 	rough = mix( mix( rough, 0.22, 0.8 * wetK ), 0.95, under );
-	aceRoughness = clamp( rough, 0.04, 1.0 );
+	#ifdef ACE_MARSH
+		// A marsh's sward is sodden; its pools are open water, glassy and level, and show the sky.
+		aceWet = max( aceWet, max( 0.45 * aceMarsh + 0.15 * aceMud, acePool ) );
+		rough = mix( mix( mix( rough, 0.5, 0.5 * aceMarsh ), 0.42, aceMud ), 0.03, acePool );
+	#endif
+	aceRoughness = clamp( rough, 0.04 - 0.01 * acePool, 1.0 );
 
 	// Whiteout-blended triplanar normals (OpenGL tangent space; v follows +z, +y on the sides).
 	vec3 nW;
@@ -441,8 +526,14 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 			if ( tw.z > 0.02 ) nW += sz * tw.z;
 		}
 		#endif
-		// Water flattens the bank's bumps.
-		nW = normalize( mix( nW, nG, 0.6 * wetK ) );
+		// Water flattens the bank's bumps; a marsh's mud and pools lie level whatever the ground under them.
+		#ifdef ACE_MARSH
+			nW = normalize( mix( nW, nG, max( 0.6 * wetK, 0.7 * aceMud ) ) );
+			// A faint chop from the scan's own bumps, so a pool shows more than the hazy horizon.
+			nW = normalize( mix( nW, vec3( 0.14 * tnTop.x, 1.0, 0.14 * tnTop.y ), acePool ) );
+		#else
+			nW = normalize( mix( nW, nG, 0.6 * wetK ) );
+		#endif
 	}
 	aceNormalW = nW;
 	diffuseColor.rgb = alb;
@@ -473,6 +564,19 @@ export const GROUND_SPECULAR = /* glsl */ `
 #include <lights_physical_fragment>
 material.specularColor *= mix( 0.55, 1.0, aceWet );
 material.specularF90 = mix( 0.3, 1.0, aceWet );
+#ifdef ACE_MARSH
+// A marsh pool is a skim over dark mud, not a mirror: at a grazing angle it reads a shade under
+// the sky, never as pale as sand.
+material.specularF90 *= 1.0 - 0.3 * acePool;
+// Open water's own reflectance, so from above a pool still holds some sky.
+material.specularColor = mix( material.specularColor, vec3( 0.06 ), acePool );
+// Sward and mud stay dark and saturated from every side: rank blades break up the sheen a wet
+// film would throw toward a low sun, so looking into the light the marsh never lifts to the tone
+// of the bleached dunes around it. Its pools keep their own.
+float aceMarshK = max( aceMarsh, aceMud ) * ( 1.0 - acePool );
+material.specularF90 = mix( material.specularF90, 0.06, aceMarshK );
+material.specularColor *= 1.0 - 0.5 * aceMarshK;
+#endif
 if ( aceSubmerged > 0.0 ) {
 	material.specularColor *= 1.0 - 0.8 * aceSubmerged;
 	material.specularF90 *= 1.0 - 0.8 * aceSubmerged;

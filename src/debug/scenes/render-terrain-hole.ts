@@ -11,10 +11,11 @@
  * gpu=1 (with fps: mean, median, and 95th percentile GPU ms per frame from a timer query),
  * bench=<frames> (frames rendered back to back and synced: real ms per frame despite vsync),
  * ab=<frames> (with gpu=1 and fps: alternate blocks between as-is and timing-critical, or with
- * abhide=<name prefixes> hidden, and report GPU ms and draw calls per side in `ab`).
+ * abhide=<name prefixes> hidden, or abmarsh=1 without the marsh, and report GPU ms and draw calls
+ * per side in `ab`).
  * Results land in window.__RENDER_TERRAIN__.
  */
-import { Timer, Vector3 } from 'three';
+import { DataTexture, Timer, Vector3, type Material, type Mesh } from 'three';
 import { headingToDir } from '../../core/math';
 import { defaultSettings } from '../../core/storage';
 import type { CourseDef, DebugScene, GraphicsQuality, HoleView, HoleWorld, TimeOfDayId, Vec3, WindState } from '../../core/types';
@@ -95,7 +96,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   // gpu=1: time each frame's GPU work with a timer query, since vsync hides it from fps.
   const gl = gr.three.getContext() as WebGL2RenderingContext;
   const gpuExt = params.get('gpu') === '1' ? gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null : null;
-  const gpuPending: { q: WebGLQuery; side: number }[] = [];
+  const gpuPending: { q: WebGLQuery; side: number; block: number }[] = [];
+  // GPU ms per block of the A/B, so neighboring blocks can be compared in pairs.
+  const abBlockMs = new Map<number, number[]>();
   const gpuMs: number[] = [];
   out.gpuTimer = params.get('gpu') === '1' ? (gpuExt ? 'EXT_disjoint_timer_query_webgl2' : 'unavailable') : 'off';
   // ab=<frames>: alternate blocks of that many frames between side A (as configured) and side B
@@ -107,9 +110,25 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const abDraws: [number[], number[]] = [[], []];
   const abCpu: [number[], number[]] = [[], []];
   let abSide = 0;
+  // abmarsh=1: side B is the hole without its marsh (the ground and blades read an empty marsh
+  // map, and the tussocks are hidden), so the marsh's own cost shows on one page.
+  const abMarsh = params.get('abmarsh') === '1';
+  const noMarsh = new DataTexture(new Uint8Array(4), 1, 1);
+  noMarsh.needsUpdate = true;
+  let marshTex: unknown = null;
   const setSide = (side: number) => {
     abSide = side;
-    if (abHide.length) view.object.traverse((o) => { if (abHide.some((h) => o.name.startsWith(h))) o.visible = side === 0; });
+    if (abMarsh) {
+      view.object.traverse((o) => {
+        if (o.name.startsWith('ace-marsh-tufts')) o.visible = side === 0;
+        const mat = (o as Mesh).material as Material | undefined;
+        if (!mat || Array.isArray(mat) || !(mat.name === 'ace-ground' || mat.name.startsWith('ace-grass'))) return;
+        const u = (gr.three.properties.get(mat) as { uniforms?: Record<string, { value: unknown }> }).uniforms?.tMarsh;
+        if (!u) return;
+        if (side === 1 && u.value !== noMarsh) marshTex = u.value;
+        u.value = side === 1 ? noMarsh : marshTex ?? u.value;
+      });
+    } else if (abHide.length) view.object.traverse((o) => { if (abHide.some((h) => o.name.startsWith(h))) o.visible = side === 0; });
     else gr.holdResolution(side === 1);
   };
   const loop = (t: number) => {
@@ -132,13 +151,14 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     }
     if (gpuExt && q) {
       gl.endQuery(gpuExt.TIME_ELAPSED_EXT);
-      gpuPending.push({ q, side: abSide });
+      gpuPending.push({ q, side: abSide, block: abBlock > 0 ? Math.floor(frame / abBlock) : 0 });
       while (gpuPending.length && gl.getQueryParameter(gpuPending[0].q, gl.QUERY_RESULT_AVAILABLE)) {
         const done = gpuPending.shift()!;
         if (!gl.getParameter(gpuExt.GPU_DISJOINT_EXT)) {
           const ms = gl.getQueryParameter(done.q, gl.QUERY_RESULT) / 1e6;
           gpuMs.push(ms);
           abMs[done.side].push(ms);
+          if (abBlock > 0) { const l = abBlockMs.get(done.block) ?? []; l.push(ms); abBlockMs.set(done.block, l); }
         }
         gl.deleteQuery(done.q);
       }
@@ -213,17 +233,18 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   if (fpsSeconds > 0) {
     gpuMs.length = 0;
     for (const a of [...abMs, ...abDraws, ...abCpu]) a.length = 0;
+    abBlockMs.clear();
     await sleep(fpsSeconds * 1000);
     out.info = gr.info();
     if (abBlock > 0) {
       const sum = (a: number[]) => {
         if (!a.length) return null;
         const s = [...a].sort((x, y) => x - y);
-        return { frames: s.length, mean: +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(2), p50: +s[Math.floor(s.length * 0.5)].toFixed(2), p95: +s[Math.floor(s.length * 0.95)].toFixed(2) };
+        return { frames: s.length, mean: +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(2), p05: +s[Math.floor(s.length * 0.05)].toFixed(2), p50: +s[Math.floor(s.length * 0.5)].toFixed(2), p95: +s[Math.floor(s.length * 0.95)].toFixed(2) };
       };
       out.ab = {
         a: { gpuMs: sum(abMs[0]), cpuMs: sum(abCpu[0]), draws: sum(abDraws[0]) },
-        b: { gpuMs: sum(abMs[1]), cpuMs: sum(abCpu[1]), draws: sum(abDraws[1]) }, b_is: abHide.length ? `hidden ${abHide.join(',')}` : 'timing-critical' };
+        b: { gpuMs: sum(abMs[1]), cpuMs: sum(abCpu[1]), draws: sum(abDraws[1]) }, paired: pairedDiff(abBlockMs), pairedLow: pairedDiff(abBlockMs, 0.1), pairedMin: pairedDiff(abBlockMs, 0), b_is: abMarsh ? 'no marsh' : abHide.length ? `hidden ${abHide.join(',')}` : 'timing-critical' };
       setSide(0);
     }
     if (gpuMs.length) {
@@ -250,6 +271,26 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   await frames(2);
   ready();
 };
+
+/**
+ * A minus B from neighboring blocks: each odd (B) block's median (or quantile q) against the mean of
+ * the even (A) blocks either side of it, then the median of those, so drift in a shared GPU's load
+ * cancels. A low quantile is the frame least slowed by other work on the GPU.
+ */
+function pairedDiff(blocks: Map<number, number[]>, q = 0.5): { median: number; pairs: number } | null {
+  const med = (v: number[]) => { const s = [...v].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  const at = (v: number[]) => { const s = [...v].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * q)]; };
+  const m = new Map<number, number>();
+  for (const [k, v] of blocks) if (v.length >= 5) m.set(k, at(v));
+  const d: number[] = [];
+  for (const [k, b] of m) {
+    if (k % 2 === 0) continue;
+    const a0 = m.get(k - 1);
+    const a1 = m.get(k + 1);
+    if (a0 !== undefined && a1 !== undefined) d.push((a0 + a1) / 2 - b);
+  }
+  return d.length ? { median: +med(d).toFixed(3), pairs: d.length } : null;
+}
 
 function pathAt(world: HoleWorld, along: number): { p: Vec3; dir: Vector3 } {
   const P = world.path;

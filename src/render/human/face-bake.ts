@@ -11,7 +11,7 @@
  * matches the golfer as built now: the face definition, the skin tone, and everything else the fit
  * or the warp reads (body shape, glasses, beard). Anything else, or a missing file, is computed as
  * before. The fit and warp code itself is not in the key: __tests__/face-bake.test.ts fails when
- * face-shape.ts or face-photo.ts changed after the bakes were made, so run npm run faces then.
+ * FACE_BAKE_SOURCES changed after the bakes were made, so run npm run faces then.
  *
  * Photos are of private people: bakes are derived from them, live only beside them, and leave the
  * build with them (vite.config.ts PHOTO_FILES).
@@ -19,14 +19,19 @@
 import type { FaceTextureDef, GolferDef } from '../../core/types';
 import type { HumanAsset } from './asset';
 import type { FaceFit } from './parts/face-shape';
+import { facialLength } from './parts/facialHair-masks';
 import { shapeParams } from './shape';
 
 /** Bump when the bake's meaning changes in a way the sources' hash would not show. */
-export const FACE_BAKE_FORMAT = 1;
+export const FACE_BAKE_FORMAT = 2;
 export const FACE_BAKE_JSON = 'face-bake.json';
 export const FACE_BAKE_PNG = 'face-bake.png';
-/** The fit and the warp, repo-relative: a bake records their hash when it is made. */
-export const FACE_BAKE_SOURCES = ['src/render/human/parts/face-shape.ts', 'src/render/human/parts/face-photo.ts'];
+/** The fit and the warp (and its skin retouch), repo-relative: a bake records their hash when it is made. */
+export const FACE_BAKE_SOURCES = [
+  'src/render/human/parts/face-shape.ts', 'src/render/human/parts/face-photo.ts', 'src/render/human/parts/face-deblotch.ts',
+  // Where facial hair grows: the warp flattens the photo's own beard there.
+  'src/render/human/parts/facialHair-masks.ts',
+];
 
 export interface FaceBakePhoto {
   file: string;
@@ -36,6 +41,9 @@ export interface FaceBakePhoto {
   box: [number, number, number, number];
   coverage: number;
   grain: number;
+  /** How open the photographed mouth read, and the drawn lips' height over the head's (the beard grows to them). */
+  mouthOpen: number;
+  lipScale: number;
 }
 
 export interface FaceBake {
@@ -97,7 +105,7 @@ export function faceBakeKey(def: GolferDef, asset: HumanAsset): string {
     photo, f.leftEye, f.rightEye, f.mouth, f.chin, f.contour ?? [],
     app.skinTone,
     // The head the fit starts from, and what the warp paints around.
-    app.heightM, shapeParams(app, def.id), app.eyewear.style === 'glasses', app.facialHair.style,
+    app.heightM, shapeParams(app, def.id), app.eyewear.style === 'glasses', app.facialHair.style, facialLength(app.facialHair),
     asset.counts.body, asset.targets.size,
   ], settle));
 }

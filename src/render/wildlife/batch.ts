@@ -4,7 +4,7 @@
  * whole kind is one draw call (plus one per shadow cascade).
  */
 import { BufferGeometry, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Sphere } from 'three';
-import { createAnimalMaterials, type AnimalMaterials } from './material';
+import { createAnimalMaterials, type AnimalMaterials, type RigKind } from './material';
 import { buildRig, type RigGeometry } from './rig';
 import type { Spec } from './shapes';
 
@@ -15,22 +15,30 @@ export interface AnimalBatch {
   /**
    * Writes one instance. Forward and up need not be unit or exactly perpendicular; the frame is
    * rebuilt from them. `pose` holds 12 numbers (iPoseA, iPoseB, iPoseC) starting at `at`.
+   * `variant` shows the kind's optional part (a buck's antlers).
    */
-  set(slot: number, px: number, py: number, pz: number, fx: number, fy: number, fz: number, ux: number, uy: number, uz: number, scale: number, pose: Float32Array, at: number, shade?: number): void;
+  set(slot: number, px: number, py: number, pz: number, fx: number, fy: number, fz: number, ux: number, uy: number, uz: number, scale: number, pose: Float32Array, at: number, shade?: number, variant?: boolean): void;
   commit(count: number): void;
   dispose(): void;
 }
 
 const geometryCache = new Map<Spec, RigGeometry>();
+const farCache = new Map<Spec, RigGeometry>();
 
-/** Built once per page and shared by every hole: the meshes are small and never change. */
-export function rigFor(spec: Spec): RigGeometry {
-  let r = geometryCache.get(spec);
+/** Built once per page and shared by every hole: the meshes are small and never change. `far` is the cheap shape. */
+export function rigFor(spec: Spec, far = false): RigGeometry {
+  const cache = far ? farCache : geometryCache;
+  let r = cache.get(spec);
   if (!r) {
-    r = buildRig(spec);
-    geometryCache.set(spec, r);
+    r = buildRig(spec, far);
+    cache.set(spec, r);
   }
   return r;
+}
+
+/** The shader variant for a spec: deer walk and stot on two-jointed legs with a long neck. */
+export function rigKind(spec: Spec): RigKind {
+  return spec.rig === 'mammal' && spec.gait === 'walk' ? 'deer' : spec.rig;
 }
 
 function flush(attr: InstancedBufferAttribute, count: number): void {
@@ -39,8 +47,8 @@ function flush(attr: InstancedBufferAttribute, count: number): void {
   attr.needsUpdate = true;
 }
 
-export function createAnimalBatch(spec: Spec, capacity: number, name: string): AnimalBatch {
-  const rig = rigFor(spec);
+export function createAnimalBatch(spec: Spec, capacity: number, name: string, far = false): AnimalBatch {
+  const rig = rigFor(spec, far);
   // Each batch gets its own geometry object over the shared vertex arrays, because the pose
   // attributes are per batch.
   const geo = new BufferGeometry();
@@ -62,7 +70,7 @@ export function createAnimalBatch(spec: Spec, capacity: number, name: string): A
   const S = new InstancedBufferAttribute(new Float32Array(cap), 1);
   S.setUsage(DynamicDrawUsage);
   geo.setAttribute('iShade', S);
-  const mats: AnimalMaterials = createAnimalMaterials(spec.rig, rig.pivots, spec.rig === 'lizard' ? 0.6 : 0.88);
+  const mats: AnimalMaterials = createAnimalMaterials(rigKind(spec), rig.pivots, spec.rig === 'lizard' ? 0.6 : 0.88);
   const mesh = new InstancedMesh(geo, mats.material, cap);
   mesh.name = name;
   mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -87,7 +95,7 @@ export function createAnimalBatch(spec: Spec, capacity: number, name: string): A
     mesh,
     rig,
     capacity: cap,
-    set(slot, px, py, pz, fx, fy, fz, ux, uy, uz, s, pose, at, shade = 0) {
+    set(slot, px, py, pz, fx, fy, fz, ux, uy, uz, s, pose, at, shade = 0, variant = false) {
       // Forward, then left = up × forward, then up again from forward × left.
       let l = Math.hypot(fx, fy, fz) || 1;
       fx /= l;
@@ -139,7 +147,7 @@ export function createAnimalBatch(spec: Spec, capacity: number, name: string): A
       c[q + 1] = pose[at + 9];
       c[q + 2] = pose[at + 10];
       c[q + 3] = pose[at + 11];
-      sh[slot] = shade;
+      sh[slot] = variant ? shade + 2 : shade;
       if (px < x0) x0 = px;
       if (px > x1) x1 = px;
       if (py < y0) y0 = py;

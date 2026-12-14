@@ -14,10 +14,15 @@ import { createGrass } from './grass';
 import { createLines } from './lines';
 import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
 import { THEME_GROUND } from './layers';
-import { createReeds } from './reeds';
+import { marshField } from './marsh';
+import { createMarshTufts, createReeds, REED_FOLD, TUFT_STEMS } from './reeds';
 import { buildSplat } from './splat';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
 import { createWater, seaOutline } from './water';
+
+/** Stems Low draws per marsh tussock, and where it folds half of them away (m; see REED_FOLD). */
+const LOW_TUFT_STEMS = 4;
+const LOW_TUFT_FOLD: readonly [number, number] = [16, 32];
 
 export interface TerrainView {
   object: Object3D;
@@ -46,10 +51,11 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
 
     const sea: SeaInfo | null = seaOutline(world);
 
+    const marsh = marshField(world);
     const ground = createGroundMaterial({
-      world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, rockSideLayer: arrays.rockSideLayer, sea,
+      world, splat, albedo: arrays.albedo, detail: arrays.detail, noise, slotLayer: arrays.slotLayer, rockSideLayer: arrays.rockSideLayer, sea, marsh,
     });
-    disposers.push(() => ground.material.dispose());
+    disposers.push(() => ground.dispose());
     const meshes = makeGroundMeshes(world, ground.material, sea);
     disposers.push(() => {
       meshes.grid.geometry.dispose();
@@ -61,7 +67,7 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     root.add(meshes.grid, meshes.skirt);
     debugViews.set(root, (m) => ground.setDebug(m));
 
-    const grass = createGrass({ world, splat, noise, shared: ground.uniforms });
+    const grass = createGrass({ world, splat, noise, shared: ground.uniforms, marsh: marsh !== null });
     disposers.push(() => grass.dispose());
     root.add(...grass.meshes);
 
@@ -74,6 +80,9 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     const reeds = createReeds(world, ground.uniforms);
     if (reeds.mesh) root.add(reeds.mesh);
     disposers.push(() => reeds.dispose());
+    const tufts = createMarshTufts(world, marsh, ground.uniforms);
+    if (tufts.mesh) root.add(tufts.mesh);
+    disposers.push(() => tufts.dispose());
 
     const lines = createLines(world);
     root.add(lines.object);
@@ -99,6 +108,13 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
       grass.setBudget(q.grassBlades);
       ground.uniforms.uGrassOn.value = q.grassBlades > 0 ? 1 : 0;
       water?.setReflection(q.water.reflection, q.water.size);
+      // Low keeps a third of each marsh tussock's stems, folds half of those nearer, and leaves
+      // them out of the shadow maps (they stand in open ground): from the tee the stand reads
+      // the same, and thousands of thin stems cost a fraction as much.
+      const low = q.id === 'low';
+      tufts.setStems?.(low ? LOW_TUFT_STEMS : TUFT_STEMS);
+      tufts.setFold?.(...(low ? LOW_TUFT_FOLD : REED_FOLD));
+      tufts.setShadowed?.(!low);
       setGroundAnisotropy(ace, arrays);
     };
     applyQuality();

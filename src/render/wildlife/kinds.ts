@@ -2,15 +2,13 @@
  * The animals: what each looks like (shapes.ts), how it moves, how far it lets a disc or a golfer
  * come, and what it says when it goes. Numbers are field-guide values, rounded.
  */
-import {
-  CROW, GULL, HAWK, JACKRABBIT, JUNCO, LIZARD, MALLARD_DRAKE, MALLARD_HEN, PELICAN, QUAIL, RABBIT, RAVEN, ROBIN, SANDERLING, SQUIRREL,
-  type Spec,
-} from './shapes';
+import { BLACKTAIL, JACKRABBIT, MULE_DEER, RABBIT, SQUIRREL } from './mammalShapes';
+import { CROW, GULL, HAWK, JUNCO, LIZARD, MALLARD_DRAKE, MALLARD_HEN, PELICAN, QUAIL, RAVEN, ROBIN, SANDERLING, type Spec } from './shapes';
 
 export type KindId =
   | 'squirrel' | 'robin' | 'junco' | 'crow' | 'drake' | 'hen'
   | 'pelican' | 'gull' | 'sanderling' | 'rabbit'
-  | 'hawk' | 'raven' | 'quail' | 'lizard' | 'jackrabbit';
+  | 'hawk' | 'raven' | 'quail' | 'lizard' | 'jackrabbit' | 'deer' | 'muledeer';
 
 /** How a bird flies: steady beats, bursts with closed-wing bounds, beats between long glides, or almost all glide. */
 export type FlightStyle = 'flap' | 'bound' | 'flapGlide' | 'glide' | 'whirr';
@@ -36,6 +34,14 @@ export interface KindDef {
   drawM: number;
   /** Body pitch when standing (negative is head up). */
   standPitch: number;
+  /** Past this the cheap far shape is drawn instead (m). */
+  farM?: number;
+  /**
+   * A big animal's distances (m): it stares and walks off from a golfer inside `golfer` or a disc
+   * whose path will pass inside `disc`, and bounds away inside `golferFlee`, `discFlee`, or from a
+   * disc that comes down inside `landing`.
+   */
+  wary?: { golfer: number; golferFlee: number; disc: number; discFlee: number; landing: number };
 }
 
 /** Height of the body center above level ground when standing with the body at `pitch`. */
@@ -67,7 +73,7 @@ export const KINDS: Record<KindId, KindDef> = {
   squirrel: kind({
     id: 'squirrel', spec: SQUIRREL, react: 12, look: 22, golferClear: 9,
     ground: { style: 'bound', walk: 0.9, run: 5, stride: 0.32 }, fly: null,
-    sound: { call: 'wildlifeSquirrel', callChance: 0.6 }, jitter: 0.08, drawM: 140, standPitch: 0,
+    sound: { call: 'wildlifeSquirrel', callChance: 0.6 }, jitter: 0.08, drawM: 140, standPitch: 0, farM: 22,
   }),
   robin: kind({
     id: 'robin', spec: ROBIN, react: 9, look: 16, golferClear: 8,
@@ -120,7 +126,7 @@ export const KINDS: Record<KindId, KindDef> = {
   rabbit: kind({
     id: 'rabbit', spec: RABBIT, react: 14, look: 24, golferClear: 12,
     ground: { style: 'bound', walk: 0.5, run: 7, stride: 0.45 }, fly: null,
-    sound: { callChance: 0 }, jitter: 0.06, drawM: 180, standPitch: 0,
+    sound: { callChance: 0 }, jitter: 0.06, drawM: 180, standPitch: 0, farM: 25,
   }),
   hawk: kind({
     id: 'hawk', spec: HAWK, react: 20, look: 40, golferClear: 20,
@@ -148,7 +154,20 @@ export const KINDS: Record<KindId, KindDef> = {
   jackrabbit: kind({
     id: 'jackrabbit', spec: JACKRABBIT, react: 18, look: 30, golferClear: 15,
     ground: { style: 'bound', walk: 0.6, run: 9, stride: 0.8 }, fly: null,
-    sound: { callChance: 0 }, jitter: 0.05, drawM: 220, standPitch: 0,
+    sound: { callChance: 0 }, jitter: 0.05, drawM: 220, standPitch: 0, farM: 32,
+  }),
+  // Deer: silent, the biggest thing on a hole, and the first to leave.
+  deer: kind({
+    id: 'deer', spec: BLACKTAIL, react: 25, look: 45, golferClear: 35,
+    ground: { style: 'walk', walk: 0.9, run: 6.5, stride: 1.0 }, fly: null,
+    sound: { callChance: 0 }, jitter: 0.05, drawM: 520, standPitch: 0, farM: 45,
+    wary: { golfer: 35, golferFlee: 20, disc: 25, discFlee: 12, landing: 18 },
+  }),
+  muledeer: kind({
+    id: 'muledeer', spec: MULE_DEER, react: 25, look: 45, golferClear: 35,
+    ground: { style: 'walk', walk: 0.9, run: 6.8, stride: 1.0 }, fly: null,
+    sound: { callChance: 0 }, jitter: 0.05, drawM: 560, standPitch: 0, farM: 45,
+    wary: { golfer: 35, golferFlee: 20, disc: 25, discFlee: 12, landing: 18 },
   }),
 };
 

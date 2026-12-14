@@ -5,16 +5,20 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  ClampToEdgeWrapping,
+  DataTexture,
+  LinearFilter,
   Mesh,
   MeshStandardMaterial,
+  RGBAFormat,
+  UnsignedByteType,
   Vector3,
   Vector4,
   type DataArrayTexture,
-  type DataTexture,
   type IUniform,
 } from 'three';
 import type { HoleWorld, Vec2 } from '../../core/types';
-import { SLOT_COUNT, SLOTS, THEME_GROUND, SETS, skirtRings, type SetId } from './layers';
+import { SLOT_COUNT, SLOTS, THEME_GROUND, SETS, skirtRings, type SetId, type ThemeGround } from './layers';
 import {
   GROUND_AO,
   GROUND_DEBUG,
@@ -27,6 +31,7 @@ import {
   GROUND_VERTEX,
   GROUND_VERTEX_PARS,
 } from './groundShader';
+import type { MarshField } from './marsh';
 import type { SplatData } from './splat';
 
 const CORNER_STEPS = 12;
@@ -221,6 +226,8 @@ export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: 
 export interface GroundMaterialInputs {
   world: HoleWorld;
   splat: SplatData;
+  /** A marsh hazard's ground, if the hole has one. */
+  marsh?: MarshField | null;
   albedo: DataArrayTexture;
   detail: DataArrayTexture;
   noise: DataTexture;
@@ -236,6 +243,8 @@ export interface GroundMaterial {
   setDetail(level: 'low' | 'full'): void;
   /** 0 off, 1 albedo, 2 roughness, 3 normals, 4 slots. */
   setDebug(view: number): void;
+  /** The material and the textures it made. */
+  dispose(): void;
 }
 
 export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial {
@@ -248,6 +257,7 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     const mean = SETS[sl.set as SetId].mean;
     return new Vector3(sl.color[0] / mean[0], sl.color[1] / mean[1], sl.color[2] / mean[2]);
   });
+  const marshTex = inp.marsh ? marshTexture(inp.marsh) : null;
   const uniforms: Record<string, IUniform> = {
     tGroundAlbedo: { value: inp.albedo },
     tGroundDetail: { value: inp.detail },
@@ -277,6 +287,11 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     uGrassOn: { value: 1 },
     uShoreTint: { value: new Vector3(...look.shore.tint) },
     uShore: { value: look.shore.amount },
+    tMarsh: { value: marshTex },
+    uMarshSward: { value: new Vector3(...look.marsh.sward) },
+    uMarshRust: { value: new Vector3(...look.marsh.rust) },
+    uMarshPool: { value: new Vector3(...look.marsh.pool) },
+    uMarshRef: { value: marshRef(look) },
   };
   if (uniforms.uSlotLayer.value.length !== SLOT_COUNT) throw new Error('slot table mismatch');
 
@@ -284,6 +299,8 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
   material.name = 'ace-ground';
   let detail: 'low' | 'full' = 'full';
   const themeDefine: Record<string, string> = world.theme === 'links' ? { ACE_LINKS: '' } : world.theme === 'desert' ? { ACE_DESERT: '' } : {};
+  // Only a hole with a marsh pays for the marsh's texture read.
+  if (marshTex) themeDefine.ACE_MARSH = '';
   const applyDefines = () => {
     material.defines = detail === 'full' ? { ACE_ANTITILE: '', ACE_TRIPLANAR: '', ...themeDefine } : { ACE_TRIPLANAR: '', ...themeDefine };
     material.needsUpdate = true;
@@ -304,7 +321,7 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
       .replace('#include <opaque_fragment>', GROUND_DEBUG);
     if (look.fogScale !== 1) shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', GROUND_FOG);
   };
-  material.customProgramCacheKey = () => `ace-ground-${world.theme}-${detail}`;
+  material.customProgramCacheKey = () => `ace-ground-${world.theme}-${detail}${marshTex ? '-marsh' : ''}`;
   return {
     material,
     uniforms,
@@ -316,7 +333,37 @@ export function createGroundMaterial(inp: GroundMaterialInputs): GroundMaterial 
     setDebug(view) {
       (uniforms.uLook.value as { w: number }).w = view;
     },
+    dispose() {
+      material.dispose();
+      marshTex?.dispose();
+    },
   };
+}
+
+/** Mean luminance of the rough and the ground off it, the turf a marsh grows over. */
+function marshRef(look: ThemeGround): number {
+  const lum = (c: [number, number, number]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  return (lum(look.slots.rough.color) + lum(look.slots.off.color)) / 2;
+}
+
+/** The marsh field as a two-channel texture on the grid's nodes: R how much marsh, G standing water. */
+function marshTexture(f: MarshField): DataTexture {
+  const data = new Uint8Array(f.cols * f.rows * 4);
+  for (let i = 0; i < f.cols * f.rows; i++) {
+    data[i * 4] = Math.round(f.weight[i] * 255);
+    data[i * 4 + 1] = Math.round(f.pool[i] * 255);
+    data[i * 4 + 2] = Math.round(f.grain[i * 2] * 255);
+    data[i * 4 + 3] = Math.round(f.grain[i * 2 + 1] * 255);
+  }
+  const t = new DataTexture(data, f.cols, f.rows, RGBAFormat, UnsignedByteType);
+  t.minFilter = LinearFilter;
+  t.magFilter = LinearFilter;
+  t.wrapS = ClampToEdgeWrapping;
+  t.wrapT = ClampToEdgeWrapping;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  t.name = 'ace-marsh';
+  return t;
 }
 
 export function makeGroundMeshes(world: HoleWorld, material: MeshStandardMaterial, sea: SeaInfo | null): { grid: Mesh; skirt: Mesh } {

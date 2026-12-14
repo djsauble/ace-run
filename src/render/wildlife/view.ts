@@ -26,6 +26,8 @@ export interface WildlifeView {
   update(dt: number, camera: PerspectiveCamera, wind: WindState): void;
   setDisc(p: Vec3 | null): void;
   setGolfer(p: Vec3 | null): void;
+  /** How fast the game clock runs (1 normal, 4 with the skip held). 1 until told. */
+  setPace(k: number): void;
   stats(): WildlifeStats;
   dispose(): void;
 }
@@ -41,6 +43,11 @@ export interface WildlifeViewOptions {
 interface KindBatch {
   kind: KindDef;
   batch: AnimalBatch;
+  /** The cheap shape, drawn past `farM`, when the kind has one. */
+  far: AnimalBatch | null;
+  farM: number;
+  /** Members with role 1 wear the kind's variant part (a buck's antlers). */
+  variants: boolean;
   /** Animal indices of this kind. */
   members: Int32Array;
   radius: number;
@@ -64,8 +71,13 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
     const kind = sim.animals[list[0]].kind;
     const batch = createAnimalBatch(kind.spec, list.length, `ace-wildlife-${id}`);
     root.add(batch.mesh);
+    const far = kind.farM ? createAnimalBatch(kind.spec, list.length, `ace-wildlife-${id}-far`, true) : null;
+    if (far) root.add(far.mesh);
     const r = reach(kind.spec);
-    batches.push({ kind, batch, members: Int32Array.from(list), radius: r, shadowM: Math.min(120, Math.max(25, r * 250)) });
+    const variants = kind.spec.rig === 'mammal' && !!kind.spec.form?.antlers;
+    // Deer are placed to be seen from 47 to 80 m off, and one on sunlit ground with no shadow looks pasted on.
+    const shadowM = kind.wary ? 90 : Math.min(120, Math.max(25, r * 250));
+    batches.push({ kind, batch, far, farM: kind.farM ?? Infinity, variants, members: Int32Array.from(list), radius: r, shadowM });
   }
   const warm = opts.warm ?? 4;
   const calm: WindState = { heading: 0, speed: 3, gust: 0.2 };
@@ -98,8 +110,11 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
       for (let b = 0; b < batches.length; b++) {
         const kb = batches[b];
         const lim = kb.kind.drawM;
+        const farM2 = kb.farM * kb.farM;
         let n = 0;
+        let nf = 0;
         let near = Infinity;
+        let nearF = Infinity;
         for (let m = 0; m < kb.members.length; m++) {
           const a = sim.animals[kb.members[m]];
           if (a.hidden) continue;
@@ -138,15 +153,26 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
           // Canopy shade, fading out with height: a bird atop a fir is in the open.
           const above = a.air ? a.y - sim.airFloor(a.x, a.z) : a.y - sim.habitat.groundY(a.x, a.z);
           const shade = sim.habitat.shadeAt(a.x, a.z) * (above < 3 ? 1 : above > 10 ? 0 : (10 - above) / 7);
-          kb.batch.set(n, a.x, a.y, a.z, fx, fy, fz, ux, uy, uz, a.s, P, a.o, shade);
-          n++;
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < near) near = d2;
+          const variant = kb.variants && a.role === 1;
+          if (kb.far && d2 > farM2) {
+            kb.far.set(nf, a.x, a.y, a.z, fx, fy, fz, ux, uy, uz, a.s, P, a.o, shade, variant);
+            nf++;
+            if (d2 < nearF) nearF = d2;
+          } else {
+            kb.batch.set(n, a.x, a.y, a.z, fx, fy, fz, ux, uy, uz, a.s, P, a.o, shade, variant);
+            n++;
+            if (d2 < near) near = d2;
+          }
         }
         kb.batch.commit(n);
-        drawn += n;
+        drawn += n + nf;
         // A shadow only shows while the animal is a fair size on screen: about 250 body lengths.
         if (n > 0) kb.batch.mesh.castShadow = near < kb.shadowM * kb.shadowM;
+        if (kb.far) {
+          kb.far.commit(nf);
+          if (nf > 0) kb.far.mesh.castShadow = nearF < kb.shadowM * kb.shadowM;
+        }
       }
       times[ti % times.length] = performance.now() - t0;
       ti++;
@@ -156,6 +182,9 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
     },
     setGolfer(p) {
       sim.setGolfer(p);
+    },
+    setPace(k) {
+      sim.setPace(k);
     },
     stats() {
       let sum = 0;
@@ -167,13 +196,16 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
       }
       const kinds: Record<string, number> = {};
       for (const kb of batches) kinds[kb.kind.id] = kb.members.length;
-      return { animals: sim.animals.length, drawn, batches: batches.length, updateMs: n ? sum / n : 0, peakMs: peak, byKind: kinds };
+      return { animals: sim.animals.length, drawn, batches: batches.reduce((x, kb) => x + (kb.far ? 2 : 1), 0), updateMs: n ? sum / n : 0, peakMs: peak, byKind: kinds };
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       root.removeFromParent();
-      for (const kb of batches) kb.batch.dispose();
+      for (const kb of batches) {
+        kb.batch.dispose();
+        kb.far?.dispose();
+      }
     },
   };
 }

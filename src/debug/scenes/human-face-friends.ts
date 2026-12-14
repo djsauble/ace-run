@@ -7,11 +7,13 @@
  * shape without the photo; `&nofit=1` shows the photo on the unfitted head. The face is computed
  * from the photo here; `&bake=1` uses the baked fit and texture (npm run faces), as the game does.
  * With &zoom, &fov=4 and &look=0,-0.1 crop close (the mouth, say). &ruler=1 draws face-UV
- * centimeters (facialHair-masks.ts): every half centimeter, whole ones darker, d = 6 red. &hair=buzz
- * swaps the hair style.
+ * centimeters (facialHair-masks.ts): every half centimeter, whole ones darker, d = 6 red; &ruler=fine
+ * draws d every millimeter instead (whole centimeters red, then .2 yellow, .4 green, .6 cyan, .8
+ * magenta); &ruler=across draws |a| the same way. &hair=buzz swaps the hair style.
+ * &fh=beard,0.55[,rrggbb] swaps the facial hair.
  */
 import * as THREE from 'three';
-import type { DebugScene, GolferDef } from '../../core/types';
+import type { DebugScene, FaceTextureDef, GolferDef } from '../../core/types';
 import { golferById } from '../../data/golfers';
 import { createCharacterView } from '../../render/character/character';
 import { loadHumanAsset } from '../../render/human/asset';
@@ -28,12 +30,23 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const studio = createHumanStudio(canvas, '#D9D6CE');
   const r = studio.renderer;
   const asset = await loadHumanAsset();
-  const base = golferById(params.get('golfer') ?? 'marcus');
+  let base = golferById(params.get('golfer') ?? 'marcus');
+  // &face=<JSON FaceTextureDef> tries other landmarks or another crop before they go into friends.ts.
+  const faceOverride = params.get('face');
+  if (faceOverride && base.appearance.face) {
+    base = { ...base, appearance: { ...base.appearance, face: { ...base.appearance.face, ...(JSON.parse(faceOverride) as Partial<FaceTextureDef>) } } };
+  }
   let def: GolferDef = base;
   if (params.get('bare') === '1') {
     def = { ...def, appearance: { ...def.appearance, headwear: { style: 'none', color: '#000', accent: '#000' }, eyewear: { style: 'none', color: '#000' } } };
   }
   if (params.get('hair')) def = { ...def, appearance: { ...def.appearance, hair: { ...def.appearance.hair, style: params.get('hair') as GolferDef['appearance']['hair']['style'] } } };
+  // &fh=style,length[,rrggbb] swaps the facial hair (a painted face's beard beside a photo's, say).
+  const fhParam = params.get('fh')?.split(',');
+  if (fhParam) {
+    const [style, len, col] = fhParam;
+    def = { ...def, appearance: { ...def.appearance, facialHair: { style: style as GolferDef['appearance']['facialHair']['style'], length: Number(len), color: col ? `#${col}` : def.appearance.facialHair.color } } };
+  }
   const humanDef: GolferDef = params.get('nophoto') === '1' ? { ...def, appearance: { ...def.appearance, face: undefined } } : def;
   if (params.get('bake') === '1') await preloadFaceBakes([humanDef]);
   let ctxSeen: PartContext | null = null;
@@ -45,19 +58,28 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     layers: [{
       stage: 'stubble',
       name: 'debugRuler',
-      pars: `uniform vec2 debugRulerO; uniform float debugRulerS;`,
+      pars: `uniform vec2 debugRulerO; uniform float debugRulerS, debugRulerFine;`,
       main: /* glsl */ `
+  if (debugRulerFine > 0.5) {
+    float fd = (debugRulerFine > 1.5 ? abs(p.uv.y - debugRulerO.y) : p.uv.x - debugRulerO.x) / debugRulerS * 10.0;
+    float gd = abs(fract(fd + 0.5) - 0.5) / fwidth(fd);
+    float k = floor(fd + 0.5);
+    float km = mod(k, 10.0);
+    vec3 cf = km == 0.0 ? vec3(1, 0, 0) : km == 2.0 ? vec3(1, 0.85, 0) : km == 4.0 ? vec3(0, 0.8, 0) : km == 6.0 ? vec3(0, 0.8, 1) : km == 8.0 ? vec3(1, 0, 1) : vec3(0.1, 0.1, 0.5);
+    s.color = mix(s.color, cf, (1.0 - min(gd, 1.0)) * 0.8);
+    return;
+  }
   vec2 f = (p.uv - debugRulerO) / debugRulerS * 2.0;
   vec2 g = abs(fract(f + 0.5) - 0.5) / fwidth(f);
   float line = 1.0 - min(min(g.x, g.y), 1.0);
   float whole = mod(floor(f.x + 0.5), 2.0) == 0.0 && g.x < g.y || mod(floor(f.y + 0.5), 2.0) == 0.0 && g.y <= g.x ? 1.0 : 0.45;
   vec3 c = floor(f.x + 0.5) == 12.0 && g.x < g.y ? vec3(1, 0, 0) : vec3(0.05, 0.2, 0.9);
   s.color = mix(s.color, c, line * whole * 0.9);`,
-      uniforms: { debugRulerO: { value: new THREE.Vector2(FACE_UV.eyeU, FACE_UV.eyeV) }, debugRulerS: { value: FACE_UV.cm } },
+      uniforms: { debugRulerO: { value: new THREE.Vector2(FACE_UV.eyeU, FACE_UV.eyeV) }, debugRulerS: { value: FACE_UV.cm }, debugRulerFine: { value: params.get('ruler') === 'fine' ? 1 : params.get('ruler') === 'across' ? 2 : 0 } },
     }],
     dispose() {},
   });
-  const human = createHumanView(asset, humanDef, { debugParts: params.get('ruler') === '1' ? [grab, rulerPart] : [grab] });
+  const human = createHumanView(asset, humanDef, { debugParts: params.get('ruler') ? [grab, rulerPart] : [grab] });
   human.setClipPose('idle', 0.4);
   studio.scene.add(human.object);
   (window as unknown as { __FF: unknown }).__FF = { human };
@@ -144,8 +166,19 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   } else r.setAnimationLoop(draw);
 
   const rep0 = ctxSeen ? faceReport(ctxSeen) : undefined;
-  if (params.get('tex') === '1' && rep0?.canvas) {
-    const c = rep0.canvas;
+  if ((params.get('tex') === '1' || params.get('tex') === 'alpha') && rep0?.canvas) {
+    let c = rep0.canvas;
+    // &tex=alpha: the photo's coverage alone, white where it shows and black where the skin does.
+    if (params.get('tex') === 'alpha') {
+      const a = document.createElement('canvas');
+      a.width = c.width;
+      a.height = c.height;
+      const g = a.getContext('2d')!;
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      for (let i = 0; i < d.data.length; i += 4) d.data[i] = d.data[i + 1] = d.data[i + 2] = d.data[i + 3], d.data[i + 3] = 255;
+      g.putImageData(d, 0, 0);
+      c = a;
+    }
     Object.assign(c.style, { position: 'absolute', right: '0', top: '0', height: '100%', background: '#888' });
     root.appendChild(c);
   }
@@ -186,7 +219,7 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
     };
     for (const p of [face.leftEye, face.rightEye, face.mouth, face.chin]) dot(p[0] * c.width, p[1] * c.height, '#E0201C', 5);
     for (const p of face.contour ?? []) dot(p[0] * c.width, p[1] * c.height, '#E0201C', 3);
-    for (const e of [h.eyeL, h.eyeR]) dot(...(P(e.x, e.y, e.z - 0.011) as [number, number]), '#32CD32', 5);
+    for (const e of [h.eyeL, h.eyeR]) dot(...(P(e.x, e.y, e.z) as [number, number]), '#32CD32', 5);
     dot(...(P(h.mouth.x, h.mouth.y, h.mouth.z) as [number, number]), '#32CD32', 5);
     dot(...(P(h.menton.x, h.menton.y, h.menton.z) as [number, number]), '#32CD32', 5);
     dot(...(P(h.noseTip.x, h.noseTip.y, h.noseTip.z) as [number, number]), '#32CD32', 3);
@@ -217,8 +250,9 @@ const scene: DebugScene = async ({ canvas, root, params, ready }) => {
   const rep = ctxSeen ? faceReport(ctxSeen) : undefined;
   const f = rep?.fit;
   const stats = f
-    ? ` Fit: error ${f.errorBefore.toFixed(3)} -> ${f.errorAfter.toFixed(3)} of the eye spacing; turn ${(f.pose.yaw * 57.3).toFixed(0)} deg, nod ${(f.pose.pitch * 57.3).toFixed(0)} deg; warp ${(f.warpMax * 1000).toFixed(1)} mm; photo covers ${(rep!.coverage * 100).toFixed(0)}% of the face, grain ${rep!.grain.toFixed(2)}; ${rep!.ms.toFixed(0)} ms.`
+    ? ` Fit: error ${f.errorBefore.toFixed(3)} -> ${f.errorAfter.toFixed(3)} of the eye spacing; turn ${(f.pose.yaw * 57.3).toFixed(0)} deg, nod ${(f.pose.pitch * 57.3).toFixed(0)} deg; warp ${(f.warpMax * 1000).toFixed(1)} mm; photo covers ${(rep!.coverage * 100).toFixed(0)}% of the face, grain ${rep!.grain.toFixed(2)}; mouth open ${rep!.mouthOpen === undefined ? 'unknown' : rep!.mouthOpen.toFixed(2)}, lips ${rep!.lipScale.toFixed(2)}; ${rep!.baked ? 'baked' : 'computed'} in ${rep!.ms.toFixed(0)} ms.`
     : '';
+  (window as unknown as { __faceMouth: unknown }).__faceMouth = rep?.mouthOpen ?? null;
   (window as unknown as { __faceFit: unknown }).__faceFit = f ? { ...f, weights: Object.fromEntries(Object.entries(f.weights).filter(([, v]) => v > 0.01)) } : null;
   humanCaption(root, `${base.name}. Bottom: five meters, new and first renderer.${stats}`, 'bl');
   requestAnimationFrame(() => requestAnimationFrame(ready));

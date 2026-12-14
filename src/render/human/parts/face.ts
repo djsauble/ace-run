@@ -66,6 +66,12 @@ export interface FaceReport {
   uv?: UvPhoto;
   /** True when the fit and the photo came from a bake. */
   baked: boolean;
+  /** How open the photographed mouth read (face-photo.ts), once known. */
+  mouthOpen?: number;
+  /** The drawn lips' height over the head's (face-photo.ts): 1 until the photo is warped, unless baked. */
+  lipScale: number;
+  /** lipScale once known (the facial hair grows to the drawn lips). */
+  lips: Promise<number>;
 }
 
 const REPORTS = new WeakMap<PartContext, FaceReport>();
@@ -128,7 +134,12 @@ export function buildFace(ctx: PartContext): PartResult {
   ctx.marks.eye.copy(h.eye);
   ctx.head.frame.eyeL.copy(h.eyeL);
   ctx.head.frame.eyeR.copy(h.eyeR);
-  const report: FaceReport = { fit, coverage: 0, grain: 0, ms: performance.now() - t0, baked: false };
+  let lipsKnown: (s: number) => void = () => {};
+  const report: FaceReport = {
+    fit, coverage: 0, grain: 0, ms: performance.now() - t0, baked: false,
+    mouthOpen: bake?.photo.mouthOpen, lipScale: bake?.photo.lipScale ?? 1, lips: new Promise((res) => (lipsKnown = res)),
+  };
+  if (bake) lipsKnown(report.lipScale);
   REPORTS.set(ctx, report);
 
   const uniforms = {
@@ -182,6 +193,9 @@ export function buildFace(ctx: PartContext): PartResult {
       }));
       report.coverage = uvp.coverage;
       report.grain = uvp.grain;
+      report.mouthOpen = uvp.mouthOpen;
+      report.lipScale = uvp.lipScale ?? 1;
+      lipsKnown(report.lipScale);
       report.canvas = uvp.canvas;
       report.uv = uvp;
       report.ms += performance.now() - t1;

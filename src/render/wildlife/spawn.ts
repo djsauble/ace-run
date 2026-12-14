@@ -3,13 +3,15 @@
  * many (Low drops the many-small kinds: sandpipers, juncos, lizards, and the fishing pelican).
  * Placement is deterministic for a hole and seed.
  */
-import type { GraphicsQuality, ThemeId } from '../../core/types';
+import { createRng, hashSeed } from '../../core/rng';
+import type { GraphicsQuality, ThemeId, TreeInstance } from '../../core/types';
 import {
   B_FOLD, B_HEADP, B_NECK, B_RETRACT, B_TUCK, makeAnimal, makeGroup, M_TAIL, POSE, setMode,
   type Animal, type Group,
 } from './animal';
 import { birdBrain, GROUND, HANG, LINE, nextLeg, P_FISH, P_FLOAT, P_LEAD, P_LINE, P_STAND, PERCH, SOAR, SWIM } from './birds';
-import { F_DEEP, F_DIRT, F_FAIR, F_FOREST, F_NEAR, F_OPEN, F_ROCK, F_ROUGH, F_SAND, F_SHORE, F_WET } from './habitat';
+import { D_GRAZE, D_LOOK, deerBrain, deerGround, ROLE_BUCK } from './deer';
+import { crownAt, F_DEEP, F_DIRT, F_DRY, F_FAIR, F_FOREST, F_NEAR, F_OPEN, F_ROCK, F_ROUGH, F_SAND, F_SEA, F_SHORE, F_WATER, F_WET } from './habitat';
 
 const F_OPEN_NEAR = F_OPEN | F_NEAR;
 import { floatY, KINDS, reach, standY, type KindId } from './kinds';
@@ -26,6 +28,7 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
     junco: [0, 3, 4, 4],
     crow: [2, 2, 2, 2],
     ducks: [1, 1, 1, 1],
+    deer: [1, 2, 3, 3],
   },
   links: {
     gull: [3, 4, 5, 6],
@@ -43,6 +46,7 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
     quail: [4, 5, 7, 8],
     lizard: [0, 1, 2, 2],
     jackrabbit: [1, 1, 1, 1],
+    muledeer: [1, 2, 3, 3],
   },
   // Placeholder: borrowed from forest until the urban look is built.
   get urban(): Partial<Record<string, Tier>> { return CAST.forest; },
@@ -51,6 +55,20 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
 };
 
 const TIER: Record<GraphicsQuality, number> = { low: 0, medium: 1, high: 2, ultra: 3 };
+
+/** Of a course's 18 holes, how many have deer. */
+const DEER_HOLES = 12;
+
+/**
+ * Whether a hole has deer: its hash ranked among the course's 18, so it is the same every time and
+ * exactly two holes in three have them (a plain coin per hole can leave a course nearly empty).
+ */
+export function deerHole(courseId: string, number: number): boolean {
+  const mine = createRng(hashSeed('deer', courseId, number)).next();
+  let below = 0;
+  for (let n = 1; n <= 18; n++) if (n !== number && createRng(hashSeed('deer', courseId, n)).next() < mine) below++;
+  return below < DEER_HOLES;
+}
 
 export function castFor(theme: ThemeId, quality: GraphicsQuality): Record<string, number> {
   const out: Record<string, number> = {};
@@ -73,7 +91,9 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
     a.rch = reach(k.spec) * a.s;
     a.yaw = a.rng.range(-Math.PI, Math.PI);
     sim.animals.push(a);
-    sim.brains.push(id === 'squirrel' ? squirrelBrain : id === 'rabbit' || id === 'jackrabbit' ? rabbitBrain : id === 'lizard' ? lizardBrain : birdBrain);
+    sim.brains.push(
+      id === 'squirrel' ? squirrelBrain : id === 'rabbit' || id === 'jackrabbit' ? rabbitBrain : id === 'lizard' ? lizardBrain : KINDS[id].wary ? deerBrain : birdBrain,
+    );
     return a;
   };
   const group = (): Group => {
@@ -87,6 +107,58 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
     a.y = sim.habitat.groundY(x, z) + standY(a.kind.spec, a.kind.standPitch) * a.s;
     a.hy = a.y;
     a.pitch = a.kind.standPitch;
+  };
+  /** One small group of deer on about two holes in three, chosen by the hole so it is the same every time. */
+  const deer = (id: 'deer' | 'muledeer') => {
+    const n = want(id);
+    if (n <= 0) return;
+    if (!deerHole(w.courseId, w.number)) return;
+    const pr = createRng(hashSeed('deer-group', w.courseId, w.number));
+    const size = sim.quality === 'high' ? (pr.next() < 0.5 ? 2 : 3) : n;
+    const buck = size >= 2 && (sim.quality === 'high' || sim.quality === 'ultra') && pr.next() < 0.5;
+    if (!spots.deer(rng)) return;
+    const g = group();
+    g.cx = spots.x;
+    g.cz = spots.z;
+    for (let i = 0; i < size; i++) {
+      const a = add(id);
+      let x = g.cx;
+      let z = g.cz;
+      if (i > 0) {
+        // A few meters from the others: far enough that their bodies stay 1.2 m apart however they turn.
+        let ok = false;
+        for (let t = 0; t < 40 && !ok; t++) {
+          const ang = a.rng.range(0, Math.PI * 2);
+          const r = a.rng.range(3.6, 6.5);
+          x = g.cx + Math.cos(ang) * r;
+          z = g.cz + Math.sin(ang) * r;
+          // Seen from where the group was placed to be seen, while that can be had.
+          ok = deerGround(sim, a.kind, x, z, 0.7) && g.members.every((b) => Math.hypot(b.x - x, b.z - z) > 3.4) && (t >= 30 || spots.inView(x, z));
+        }
+        if (!ok) {
+          sim.animals.pop();
+          sim.brains.pop();
+          continue;
+        }
+      }
+      a.group = g;
+      g.members.push(a);
+      if (buck && i === size - 1) {
+        a.role = ROLE_BUCK;
+        a.s *= 1.08;
+        a.rch = reach(a.kind.spec) * a.s;
+      }
+      onGround(a, x, z);
+      a.cx = x;
+      a.cz = z;
+      a.rank = -1;
+      // Its steering starts straight (the defaults are a bird's circling radius and height).
+      a.cr = 0;
+      a.ch = 0;
+      setMode(a, a.rng.next() < 0.7 ? D_GRAZE : D_LOOK, a.rng.range(2, 6));
+      if (a.mode === D_GRAZE) a.md = 1e9;
+      a.st = a.rng.range(0, 6);
+    }
   };
 
   if (w.theme === 'forest') {
@@ -176,6 +248,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
         setMode(a, SWIM, a.rng.range(20, 60));
       }
     }
+    deer('deer');
   } else if (w.theme === 'links') {
     const coast = sim.habitat.coast;
     for (let i = 0; i < want('gull'); i++) {
@@ -377,6 +450,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
       onGround(a, spots.x, spots.z);
       setMode(a, R_GRAZE, 1);
     }
+    deer('muledeer');
   }
 
   sim.allocate();
@@ -395,6 +469,8 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
       }
     } else if (a.kind.id === 'squirrel') {
       P[o + M_TAIL] = 2.1;
+    } else if (a.kind.id === 'jackrabbit') {
+      P[o + M_TAIL] = -1.1;
     }
   }
 }
@@ -403,7 +479,16 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
 class Spot {
   x = 0;
   z = 0;
+  /** The viewpoint the deer spot was chosen to be seen from, if any. */
+  view: View | null = null;
+  private readonly near: TreeInstance[] = [];
   constructor(private readonly sim: WildlifeSim) {}
+
+  /** Most of a deer at (x, z) shows from the chosen viewpoint (true when there is none). */
+  inView(x: number, z: number): boolean {
+    const v = this.view;
+    return !v || sightFrom(this.sim, v.x, v.y, v.z, x, z, this.near) >= 0.66;
+  }
 
   /** The fraction of the way down the fairway that is `m` meters from the tee, so nothing starts on top of it. */
   from(m: number): number {
@@ -540,6 +625,183 @@ class Spot {
     return null;
   }
 
+  /**
+   * Where a group of deer grazes: beside the fairway but off it, well clear of the tee (so the
+   * golfer there does not move them on) and of the basket, out of the line off the tee. In the
+   * forest the edge of the trees, a clearing, or the margin of a creek or pond; in the desert open
+   * flats and wash edges among the junipers. Deer are there to be seen: a spot 30 to 80 m from
+   * the aim camera on the tee or where a drive lands, in its view and with most of the body clear
+   * of trunks, crowns, and brush, wins over any that is not. The best of a few hundred tries.
+   */
+  deer(rng: WildlifeSim['rng']): boolean {
+    const sim = this.sim;
+    const h = sim.habitat;
+    const w = sim.world;
+    const forest = w.theme === 'forest';
+    const k = KINDS[forest ? 'deer' : 'muledeer'];
+    const tee = w.tees.pro;
+    const fx = Math.sin(tee.heading);
+    const fz = -Math.cos(tee.heading);
+    const bl = Math.hypot(w.basket.x - tee.x, w.basket.z - tee.z) || 1;
+    const bx = (w.basket.x - tee.x) / bl;
+    const bz = (w.basket.z - tee.z) / bl;
+    const views = deerViews(sim);
+    const near: TreeInstance[] = [];
+    // Each hole its own picture: how far off the group likes to be seen and on which side, so they
+    // are not in the same corner of the view hole after hole.
+    const look = rng.fork('look');
+    const dPref = look.range(46, 68);
+    const sidePref = look.next() < 0.5 ? -1 : 1;
+    const bend = bendOf(w.path);
+    let best = -Infinity;
+    let sx = 0;
+    let sz = 0;
+    let sv: View | null = null;
+    let tries = 700;
+    for (let n = 0; n < tries; n++) {
+      // Nothing in view yet: a clearing in sight may be a small target, so look harder for one.
+      if (n === 699 && best < VIEW_BONUS) tries = 1700;
+      let x: number;
+      let z: number;
+      let f: number;
+      if (n < 400 || n >= 700) {
+        // Most tries in a viewpoint's field: a clearing in sight is a small target.
+        const v = views[n & 1];
+        const ang = Math.atan2(v.dx, v.dz) + rng.range(-VIEW_HALF, VIEW_HALF);
+        const r = rng.range(VIEW_NEAR, VIEW_FAR);
+        x = v.x + Math.sin(ang) * r;
+        z = v.z + Math.cos(ang) * r;
+        f = h.at(x, z);
+      } else {
+        const i = rng.int(h.flags.length);
+        f = h.flags[i];
+        x = h.x0 + ((i % h.cols) + rng.range(0.2, 0.8)) * 2;
+        z = h.z0 + (Math.floor(i / h.cols) + rng.range(0.2, 0.8)) * 2;
+      }
+      if ((f & (F_DRY | F_OPEN)) !== (F_DRY | F_OPEN) || f & F_FAIR) continue;
+      const dTee = Math.min(Math.hypot(x - tee.x, z - tee.z), Math.hypot(x - w.tees.am.x, z - w.tees.am.z));
+      if (dTee < 42 || Math.hypot(x - w.basket.x, z - w.basket.z) < 30) continue;
+      // Room to run on every side: a group against the edge of the world has nowhere to go.
+      if (Math.min(x - w.bounds.minX, w.bounds.maxX - x, z - w.bounds.minZ, w.bounds.maxZ - z) < 14) continue;
+      // Not in the line off the tee, toward the basket or down the fairway.
+      const dx = x - tee.x;
+      const dz = z - tee.z;
+      let inLine = false;
+      for (const [ux, uz] of [[fx, fz], [bx, bz]]) {
+        const along = dx * ux + dz * uz;
+        if (along > 0 && along < 70 && Math.abs(dx * uz - dz * ux) < 4 + along * 0.25) inLine = true;
+      }
+      if (inLine) continue;
+      const pi = w.pathInfo(x, z);
+      const off = Math.abs(pi.offset) - pi.halfWidth;
+      if (off < 4 || off > (forest ? 26 : 40)) continue;
+      if (!deerGround(sim, k, x, z, 0.9)) continue;
+      const trees = w.treesNear(x, z, 12, near);
+      let tall = 0;
+      let low = 0;
+      for (const t of trees) {
+        if (t.archetype === 'shrub') low++;
+        else tall++;
+      }
+      let score = rng.next() * 0.6;
+      if (forest) {
+        // An edge: trees close by, the spot itself open.
+        score += Math.min(1, tall / 4) * (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) * 2;
+        if (f & (F_DEEP | F_ROUGH)) score += 0.4;
+        if (this.waterNear(x, z, 5)) score += 1.2;
+      } else {
+        // Among the junipers and the brush, by a sandy wash or a pond.
+        score += Math.min(1, (tall + low * 0.5) / 3) * 1.5;
+        if (this.flagNear(x, z, 3, F_SAND)) score += 0.6;
+        if (f & (F_DIRT | F_ROUGH)) score += 0.3;
+        if (this.waterNear(x, z, 5)) score += 1;
+      }
+      // The bend of a dogleg: where the eye goes on past the turn.
+      if (bend && Math.hypot(x - bend.x, z - bend.z) < 25) score += 1;
+      // Never behind the tee, even with nothing in view: a group there is never seen at all.
+      const ahead = dx * fx + dz * fz;
+      if (ahead < 25) score -= 2 + (25 - ahead) * 0.05;
+      // Not behind the green, and not far past where the player looks, even where nothing is in view:
+      // walking up, they come into sight.
+      const bx0 = x - w.basket.x;
+      const bz0 = z - w.basket.z;
+      if (bx0 * bx + bz0 * bz > 0) score -= 1.5;
+      score -= Math.max(0, Math.min(Math.hypot(x - views[0].x, z - views[0].z), Math.hypot(x - views[1].x, z - views[1].z)) - VIEW_FAR) * 0.03;
+      // In plain view from a viewpoint, far ahead of anything that is not. Sight lines cost, so
+      // only for a spot that could still win.
+      let from: View | null = null;
+      if (score + VIEW_BONUS + TEE_BONUS + 6 > best) {
+        let seen = 0;
+        let fromTee = 0;
+        let fromLand = 0;
+        let glimpse = 0;
+        for (const v of views) {
+          const ex = x - v.x;
+          const ez = z - v.z;
+          const d = Math.hypot(ex, ez);
+          if (d < VIEW_NEAR - 5 || d > VIEW_FAR + 20) continue;
+          if ((ex * v.dx + ez * v.dz) / d < Math.cos(VIEW_HALF)) continue;
+          // Far enough from the golfer there to graze on rather than walk off.
+          if (Math.hypot(x - v.gx, z - v.gz) < 40) continue;
+          // Not behind the green: on a short hole the view down it ends at the basket.
+          if (ex * v.bx + ez * v.bz > v.bd - 5) continue;
+          const vis = sightFrom(sim, v.x, v.y, v.z, x, z, near);
+          if (vis < 0.66 || d < VIEW_NEAR || d > VIEW_FAR) {
+            // Where no spot shows well, one that shows in part, or a little nearer or farther.
+            if (vis > 0.3) glimpse = Math.max(glimpse, vis);
+            continue;
+          }
+          // Near this hole's own distance, and on its own side of the view.
+          const right = ex * -v.dz + ez * v.dx > 0 ? 1 : -1;
+          const here = vis + 1 - Math.abs(d - dPref) / 40 + (right === sidePref ? 1 : 0);
+          if (v === views[0]) fromTee = here;
+          else fromLand = here;
+          if (here > seen) {
+            seen = here;
+            from = v;
+          }
+        }
+        if (seen <= 0 && glimpse > 0) score += VIEW_BONUS * 0.5 + glimpse;
+        if (seen > 0) {
+          // The tee's view first: every player has it, and for longest. Seen from both is better
+          // still; in the woods, out in the light at the very edge of the trees.
+          score += VIEW_BONUS + (fromTee > 0 ? TEE_BONUS + fromTee * 1.5 : 0) + fromLand + (fromTee > 0 && fromLand > 0 ? 0.5 : 0);
+          if (fromTee > 0) from = views[0];
+          if (forest) score += (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) + (off < 10 ? 0.6 : 0);
+        }
+      }
+      if (score > best) {
+        best = score;
+        sx = x;
+        sz = z;
+        sv = from;
+      }
+    }
+    if (best === -Infinity) return false;
+    this.x = sx;
+    this.z = sz;
+    this.view = sv;
+    return true;
+  }
+
+  /** A pond or creek (not the sea) within `cells` raster cells. */
+  private waterNear(x: number, z: number, cells: number): boolean {
+    const h = this.sim.habitat;
+    for (let r = -cells; r <= cells; r++) {
+      for (let c = -cells; c <= cells; c++) {
+        const f = h.at(x + c * 2, z + r * 2);
+        if (f & F_WATER && !(f & F_SEA)) return true;
+      }
+    }
+    return false;
+  }
+
+  private flagNear(x: number, z: number, cells: number, flag: number): boolean {
+    const h = this.sim.habitat;
+    for (let r = -cells; r <= cells; r++) for (let c = -cells; c <= cells; c++) if (h.at(x + c * 2, z + r * 2) & flag) return true;
+    return false;
+  }
+
   /** Bare slickrock beside a boulder, well down the hole. */
   lizardRock(rng: WildlifeSim['rng']): boolean {
     const rocks = this.sim.habitat.rocks;
@@ -560,4 +822,144 @@ class Spot {
     }
     return false;
   }
+}
+
+/** A deer spot counts as seen from 30 to 80 m off, inside 30 degrees of where the camera looks. */
+const VIEW_NEAR = 30;
+const VIEW_FAR = 80;
+const VIEW_HALF = 0.52;
+/** Being seen outweighs every other merit of a spot, and being seen from the tee more so. */
+const VIEW_BONUS = 8;
+const TEE_BONUS = 2.5;
+/** Where a drive usually comes to rest (m from the tee), or most of the way down a short hole. */
+const LAND_M = 80;
+
+export interface View {
+  /** The camera, and the unit direction it looks along the ground. */
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dz: number;
+  /** Where the golfer stands for that view. */
+  gx: number;
+  gz: number;
+  /** The unit direction to the basket and how far it is, so nothing counts as seen past it. */
+  bx: number;
+  bz: number;
+  bd: number;
+}
+
+/**
+ * The two places a player looks from on every hole: the aim camera behind the pro tee, and behind
+ * where a drive usually comes to rest (LAND_M out, or 60% of the way down a short hole), looking on
+ * down the fairway.
+ */
+export function deerViews(sim: WildlifeSim): View[] {
+  const w = sim.world;
+  const h = sim.habitat;
+  const tee = w.tees.pro;
+  const fx = Math.sin(tee.heading);
+  const fz = -Math.cos(tee.heading);
+  const view = (x: number, z: number, dx: number, dz: number, gx: number, gz: number): View => {
+    const bd = Math.hypot(w.basket.x - x, w.basket.z - z) || 1;
+    return { x, y: h.groundY(gx, gz) + 2.5, z, dx, dz, gx, gz, bx: (w.basket.x - x) / bd, bz: (w.basket.z - z) / bd, bd };
+  };
+  const out: View[] = [view(tee.x - fx * 7.6, tee.z - fz * 7.6, fx, fz, tee.x, tee.z)];
+  let li = w.path.findIndex((q) => Math.hypot(q.x - tee.x, q.z - tee.z) > LAND_M);
+  if (li < 0 || li > w.path.length * 0.6) li = Math.floor(w.path.length * 0.6);
+  const p = w.path[li];
+  const q = w.path[Math.min(w.path.length - 1, li + 25)];
+  const l = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+  const dx = (q.x - p.x) / l;
+  const dz = (q.z - p.z) / l;
+  out.push(view(p.x - dx * 7.6, p.z - dz * 7.6, dx, dz, p.x, p.z));
+  return out;
+}
+
+/** Sight lines to a standing deer: its rump, middle, and nose (m across the view) at its legs, body, and head (m up). */
+const SIGHT_X = [-0.6, 0, 0.6];
+const SIGHT_Y = [0.55, 0.95, 1.35];
+
+/**
+ * How much of a deer standing at (x, z) shows from the eye at (ex, ey, ez), 0..1: of nine sight
+ * lines (rump, middle, and nose; legs, body, and head), the share that no trunk, crown, shrub, or
+ * rise of the ground cuts. A trunk in front hides a strip of the deer, not all of it.
+ */
+export function sightFrom(sim: WildlifeSim, ex: number, ey: number, ez: number, x: number, z: number, near: TreeInstance[]): number {
+  const w = sim.world;
+  const gy = sim.habitat.groundY(x, z);
+  const lx = x - ex;
+  const lz = z - ez;
+  const L = Math.hypot(lx, lz) || 1;
+  // Across the view at the deer.
+  const px = -lz / L;
+  const pz = lx / L;
+  const cut = new Array<boolean>(9).fill(false);
+  let left = 9;
+  const seen = new Set<number>();
+  for (let s = 2; s < L + 4 && left > 0; s += 6) {
+    for (const t of w.treesNear(ex + (lx * s) / L, ez + (lz * s) / L, 8, near)) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      const along = ((t.x - ex) * lx + (t.z - ez) * lz) / L;
+      // Behind the deer it hides nothing.
+      if (along < 0.5 || along > L + 0.4) continue;
+      for (let i = 0; i < 3; i++) {
+        // This line's end, and the tree's distance from it.
+        const qx = lx + px * SIGHT_X[i];
+        const qz = lz + pz * SIGHT_X[i];
+        const ql = Math.hypot(qx, qz) || 1;
+        const off = Math.abs((t.x - ex) * qz - (t.z - ez) * qx) / ql;
+        for (let j = 0; j < 3; j++) {
+          const k = i * 3 + j;
+          if (cut[k]) continue;
+          const ry = ey + ((gy + SIGHT_Y[j] - ey) * along) / L - t.y;
+          // Brush is drawn a little fuller than its numbers, and a trunk flares at its foot.
+          if (ry < 0 || ry > t.height * (t.archetype === 'shrub' ? 1.15 : 1)) continue;
+          let hit: boolean;
+          if (t.archetype === 'shrub') hit = off < t.canopyRadius * 1.15;
+          else if (off < sim.habitat.trunkRadius(t, ry) + 0.05) hit = true;
+          else hit = off < crownAt(t, ry);
+          if (hit) {
+            cut[k] = true;
+            left--;
+          }
+        }
+      }
+    }
+  }
+  // The ground itself: a rise or the lip of a hollow between hides it as surely as a trunk.
+  // Every half meter: the lip of a wash is narrow.
+  for (let s = 1; s < L - 0.6 && left > 0; s += 0.5) {
+    const g = sim.habitat.groundY(ex + (lx * s) / L, ez + (lz * s) / L);
+    for (let j = 0; j < 3; j++) {
+      if (g <= ey + ((gy + SIGHT_Y[j] - ey) * s) / L) continue;
+      for (let i = 0; i < 3; i++) {
+        if (!cut[i * 3 + j]) {
+          cut[i * 3 + j] = true;
+          left--;
+        }
+      }
+    }
+  }
+  // Most of the body, and the middle of it at that: a deer seen only at nose and rump does not read.
+  return cut[4] ? Math.min(left / 9, 0.6) : left / 9;
+}
+
+/** Where the fairway turns most, when it turns enough to call it a dogleg. */
+function bendOf(path: readonly { x: number; z: number }[]): { x: number; z: number } | null {
+  let best = 0.35;
+  let at: { x: number; z: number } | null = null;
+  for (let i = 10; i + 10 < path.length; i++) {
+    const a = path[i - 10];
+    const b = path[i];
+    const c = path[i + 10];
+    const t = Math.abs(Math.atan2((b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x), (b.x - a.x) * (c.x - b.x) + (b.z - a.z) * (c.z - b.z)));
+    if (t > best) {
+      best = t;
+      at = b;
+    }
+  }
+  return at;
 }

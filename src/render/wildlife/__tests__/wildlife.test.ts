@@ -181,6 +181,10 @@ describe('quality tiers', () => {
       expect(sum('high')).toBeLessThanOrEqual(sum('ultra'));
       const low = castFor(theme, 'low');
       for (const costly of ['junco', 'sanderling', 'lizard', 'pelFish']) expect(low[costly] ?? 0).toBe(0);
+      // Deer: one at most on Low, a pair on Medium, two or three above; none on the links.
+      const deer = theme === 'forest' ? 'deer' : theme === 'desert' ? 'muledeer' : null;
+      if (deer) expect((['low', 'medium', 'high', 'ultra'] as const).map((q) => castFor(theme, q)[deer])).toEqual([1, 2, 3, 3]);
+      else expect(castFor(theme, 'ultra').deer ?? castFor(theme, 'ultra').muledeer ?? 0).toBe(0);
     }
     for (const [c, h] of HOLES) {
       const n = (q: GraphicsQuality) => make(c, h, q).animals.length;
@@ -191,7 +195,8 @@ describe('quality tiers', () => {
 });
 
 /** Flies a straight disc past one animal, aimed `miss` m to its side, `up` m above it. */
-function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, speed: number, heading: number): { minD: number; who: string; start: [number, number, number] } {
+/** A straight disc past `target`. `pace` plays it faster than the wildlife's own frames (a skip held, a bots' round). */
+function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, speed: number, heading: number, pace = 1): { minD: number; who: string; start: [number, number, number] } {
   const lead = 40;
   const dx = Math.cos(heading);
   const dz = Math.sin(heading);
@@ -208,7 +213,8 @@ function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, spe
   let minD = Infinity;
   let who = '';
   const p = { x: 0, y: 0, z: 0 };
-  for (let t = 0; t < (lead * 2) / speed; t += H) {
+  sim.setPace(pace);
+  for (let t = 0; t < (lead * 2) / speed; t += H * pace) {
     p.x = sx + dx * speed * t;
     p.y = sy;
     p.z = sz + dz * speed * t;
@@ -224,6 +230,7 @@ function flyPast(sim: WildlifeSim, target: Animal, miss: number, up: number, spe
     }
   }
   sim.setDisc(null);
+  sim.setPace(1);
   return { minD, who, start };
 }
 
@@ -251,6 +258,27 @@ describe('reactions', () => {
     }
     expect(tried).toBeGreaterThan(80);
   });
+
+  for (const pace of [4, 8]) {
+    it(`none is ever within half a meter of a disc played back at ${pace}x, nor shoved far in one frame`, { timeout: 120_000 }, () => {
+      let tried = 0;
+      for (const [c, h] of HOLES) {
+        const base = make(c, h, 'ultra');
+        for (let i = 0; i < base.animals.length; i++) {
+          const sim = make(c, h, 'ultra');
+          for (let k = 0; k < 120; k++) sim.update(H, WIND);
+          const a = sim.animals[i];
+          if (a.hidden || a.air) continue;
+          sim.nudgeMax = 0;
+          const { minD, who } = flyPast(sim, a, 0.6, 0.6, 24, 0.3, pace);
+          tried++;
+          expect(minD, `${c} ${h} disc past ${a.kind.id}#${i} at ${pace}x: closest ${who}`).toBeGreaterThan(0.5);
+          expect(sim.nudgeMax, `${c} ${h} disc past ${a.kind.id}#${i} at ${pace}x: shoved`).toBeLessThan(0.3);
+        }
+      }
+      expect(tried).toBeGreaterThan(40);
+    });
+  }
 
   it('a disc far overhead earns only a look', () => {
     const sim = make('cedar-hollow', 2);
@@ -337,7 +365,8 @@ describe('cost', () => {
     // closures are made per frame; what remains is V8 boxing doubles passed to or returned from
     // helpers it did not inline, 16 bytes each. A single object or array per animal per frame
     // would add 50 to 100 bytes per animal and fail this bound.
-    const sim = make('cedar-hollow', 16, 'ultra');
+    const sim = make('cedar-hollow', 2, 'ultra');
+    expect(sim.animals.some((a) => a.kind.id === 'deer'), 'the hole measured has deer').toBe(true);
     const p = { x: 0, y: 2, z: 0 };
     let k = 0;
     const step = () => {
@@ -362,6 +391,7 @@ describe('cost', () => {
   });
 
   it('updates a full hole in well under half a millisecond', { timeout: 60_000 }, () => {
+    expect(HOLES.filter(([c, h]) => make(c, h, 'ultra').animals.some((a) => a.kind.wary)).length, 'holes with deer among those timed').toBeGreaterThanOrEqual(2);
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
       for (let k = 0; k < 600; k++) sim.update(H, WIND);
@@ -377,7 +407,20 @@ describe('cost', () => {
   it('poses stay finite in every mode', { timeout: 120_000 }, () => {
     for (const [c, h] of HOLES) {
       const sim = make(c, h, 'ultra');
-      for (let k = 0; k < 60 * 90; k++) sim.update(H, WIND);
+      // A golfer walking down the hole and a disc now and then put the deer through every mode.
+      const w = sim.world;
+      const p = { x: 0, y: 0, z: 0 };
+      for (let k = 0; k < 60 * 90; k++) {
+        const at = w.path[Math.min(w.path.length - 1, Math.floor((k / (60 * 90)) * w.path.length))];
+        if (k % 600 === 0) sim.setGolfer({ x: at.x, y: at.y, z: at.z });
+        if (k % 900 < 120) {
+          p.x = at.x + (k % 900) * 0.4;
+          p.y = at.y + 2;
+          p.z = at.z;
+          sim.setDisc(p);
+        } else if (k % 900 === 120) sim.setDisc(null);
+        sim.update(H, WIND);
+      }
       for (let i = 0; i < sim.poses.length; i++) expect(Number.isFinite(sim.poses[i])).toBe(true);
       expect(sim.poses.length).toBe(sim.animals.length * POSE);
       for (const a of sim.animals) {

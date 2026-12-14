@@ -78,8 +78,8 @@ export const FRIENDS: GolferDef[] = [
     skinTone: '#E2B9A2',
     // Light brown: only the sideburns, nape, brows, and beard show.
     hair: { style: 'short', color: '#5C4430' },
-    // A short beard on the chin, and a thin strap along the jaw.
-    facialHair: { style: 'chinStrap', color: '#8A6A4C', length: 0.3 },
+    // A thin moustache joined around the mouth to a short chin beard.
+    facialHair: { style: 'goatee', color: '#8A6A4C', length: 0.3 },
     eyebrowColor: '#5E4832',
     eyeColor: '#56685F',
     headwear: { style: 'flatCap', color: '#4B525E', accent: '#424852' },
@@ -133,14 +133,14 @@ export const FRIENDS: GolferDef[] = [
     shoes: { style: 'canvas', color: '#1C1C1E', accent: '#2C2C2E', sole: '#F0EEE8' },
     face: {
       url: publicUrl('golfers/nathan/face.jpg'),
-      leftEye: [0.402, 0.3572],
-      rightEye: [0.617, 0.3572],
-      mouth: [0.5131, 0.6469],
-      chin: [0.4961, 0.8148],
+      leftEye: [0.378, 0.3574],
+      rightEye: [0.5884, 0.3574],
+      mouth: [0.5339, 0.6431],
+      chin: [0.5358, 0.814],
       contour: [
-        [0.7014, 0.3579], [0.6934, 0.4218], [0.6775, 0.4855], [0.6548, 0.5461], [0.6305, 0.6049], [0.6032, 0.6613],
-        [0.5746, 0.7182], [0.5416, 0.7714], [0.4865, 0.8002], [0.4029, 0.7920], [0.3288, 0.7537], [0.2638, 0.7005],
-        [0.2098, 0.6364], [0.1719, 0.5618], [0.1529, 0.4801], [0.1438, 0.3970], [0.1398, 0.3168],
+        [0.6929, 0.3466], [0.6886, 0.4108], [0.6764, 0.4753], [0.6571, 0.5371], [0.6363, 0.5972], [0.6123, 0.6551],
+        [0.5870, 0.7135], [0.5571, 0.7686], [0.5038, 0.8004], [0.4198, 0.7971], [0.3436, 0.7631], [0.2757, 0.7137],
+        [0.2181, 0.6529], [0.1760, 0.5806], [0.1524, 0.5001], [0.1385, 0.4176], [0.1299, 0.3378],
       ],
     },
   },

@@ -270,6 +270,25 @@ function patchFragment(shader: { fragmentShader: string }): void {
   float a = t.a * (1.0 + hairMip(vMapUv) * 0.22) * edge;
   a = (a - hairAlphaCut) / max(fwidth(a), 1e-4) + 0.5;
   diffuseColor.a = clamp(a, 0.0, 1.0);
+#ifdef USE_ALPHAHASH
+  // No multisampling (the game swaps coverage for hashed alpha there): a per-pixel random cut
+  // stipples every soft edge, so cut at a fixed threshold instead and leave the edge to SMAA. A
+  // little above half, so strands thinner than a pixel drop out rather than break into dots.
+  // A card seen edge-on is a strip of strands under a pixel wide, and the cut breaks it into a
+  // dotted line: dark where its strands are shaded or occluded, bright where they glint. Coverage
+  // would average those pixels; a cut cannot, so such a card takes the hair's plain, lit tone and
+  // its dots blend into the hair around them. Removing the card instead opened gaps.
+  vec3 hairV = normalize(vViewPosition);
+  vec3 hairFaceN = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+  float hairEdgeOn = 1.0 - smoothstep(0.1, 0.35, abs(dot(hairFaceN, hairV)));
+  // At the silhouette the cut also opens pixel gaps onto the inner, occluded cards: lift those too.
+  float hairRim = 1.0 - smoothstep(0.25, 0.5, abs(dot(normalize(vNormal), hairV)));
+  float hairAoLift = max(gHairAo, 0.8 * max(hairEdgeOn, hairRim));
+  diffuseColor.rgb *= mix(0.35, 1.0, hairAoLift) / mix(0.35, 1.0, gHairAo);
+  diffuseColor.rgb = mix(diffuseColor.rgb, hairColor * mix(1.0, shade * gHairDetail, 0.35) * mix(0.35, 1.0, hairAoLift), hairEdgeOn);
+  gHairAo = mix(gHairAo, 0.0, hairEdgeOn);
+  diffuseColor.a = step(0.6, diffuseColor.a);
+#endif
   if (diffuseColor.a < 0.02) discard;
 }`)
     // Hair's own highlights are the strand lobes; the standard specular only adds a gray haze.

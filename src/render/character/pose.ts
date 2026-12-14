@@ -397,7 +397,9 @@ export class PoseSolver {
     _v1.copy(b[ua]).sub(b[s3]).applyQuaternion(R[s3]).add(W[s3]);
     _v2.copy(tgt.p).sub(_v1).applyQuaternion(_q1.copy(R[s3]).invert()).normalize();
     const elev = Math.max(0, Math.min(26, (_v2.y - 0.25) * 34)) + extra[0];
-    const prot = Math.max(-16, Math.min(18, -_v2.z * 16 - Math.max(0, -_v2.x * sgn) * 8)) + extra[1];
+    // A reach across the body adds nothing: pulling the blade back is the wrong way round, and more
+    // forward reach balloons the skinned shoulder.
+    const prot = Math.max(-16, Math.min(18, -_v2.z * 16)) + extra[1];
     _q1.setFromAxisAngle(Y, sgn * prot * DEG);
     _q2.setFromAxisAngle(Z, sgn * elev * DEG);
     R[cl].copy(R[s3]).multiply(_q1).multiply(_q2);

@@ -18,15 +18,19 @@ import {
   Mesh,
   MeshStandardMaterial,
   Sphere,
+  Vector2,
   Vector3,
   type IUniform,
 } from 'three';
 import { createRng, hashSeed } from '../../core/rng';
 import type { HoleWorld, Vec2, WaterBody } from '../../core/types';
 import { THEME_GROUND, type ReedLook } from './layers';
+import { placeMarshTufts, type MarshField } from './marsh';
 import { meshHeightAt } from './splat';
 
 const STEMS = 12;
+/** Where half of each clump's stems have folded away (m): from the first distance to the second. */
+export const REED_FOLD: readonly [number, number] = [45, 80];
 const SEGMENTS = 5;
 /** Floats per clump: x, root y, z, height above the root; yaw, random, water depth at the root, 0. */
 export const REED_STRIDE = 8;
@@ -165,6 +169,8 @@ uniform vec4 uReed;      // leaf width, plume (0 spike, 1 plume), head share, de
 uniform vec3 uReedBase;
 uniform vec3 uReedTip;
 uniform vec3 uReedHead;
+uniform vec2 uReedArch;  // how far stems lean out of the clump: least, and spread above it
+uniform vec2 uReedFold;  // distances (m) over which half the stems fold away
 varying vec3 vReedColor;
 `;
 
@@ -181,14 +187,14 @@ vec3 aceReedPos;
 	float dist = length( vec3( bp.x, aClump.y + 0.5 * H, bp.y ) - cameraPosition );
 	// Far away half the stems fold away (zero-area triangles draw nothing) and the rest widen to
 	// cover for them: the band reads the same for half the fill.
-	float far = smoothstep( 45.0, 80.0, dist );
+	float far = smoothstep( uReedFold.x, uReedFold.y, dist );
 	H *= step( 0.5 * far, fract( aStem.w * 3.3 + aClump2.y * 1.7 ) );
 	float yaw = aStem.z + aClump2.x;
 	vec2 face = vec2( cos( yaw ), sin( yaw ) );
 	vec2 outv = length( off ) > 1e-4 ? normalize( off ) : face;
 	// Only the part above the water arches and sways.
 	float te = clamp( ( t * H - depth ) / max( H - depth, 1e-3 ), 0.0, 1.0 );
-	float lean = 0.06 + 0.2 * fract( aStem.w * 3.7 + aClump2.y );
+	float lean = uReedArch.x + uReedArch.y * fract( aStem.w * 3.7 + aClump2.y );
 	float gust = 0.55 + 0.45 * sin( uWindG.w * 1.3 + dot( bp, vec2( 0.21, 0.17 ) ) );
 	float sway = uWindG.z * 0.32 * gust + 0.035 * sin( uWindG.w * 2.1 + aStem.w * 6.28 + aClump2.y * 6.28 );
 	vec2 bend = ( outv * lean + uWindG.xy * sway ) * te * te;
@@ -217,33 +223,39 @@ export interface ReedsView {
   mesh: Mesh | null;
   /** Clumps placed. */
   count: number;
+  /** Stems drawn per clump, up to the clump's own (Low draws fewer). */
+  setStems?(n: number): void;
+  /** Distances (m) over which half of each clump's stems fold away (Low folds nearer). */
+  setFold?(near: number, far: number): void;
+  /** Whether stems take the sun's shadow maps (Low's marsh tussocks do not). */
+  setShadowed?(on: boolean): void;
   dispose(): void;
 }
 
-function stemGeometry(seed: number): InstancedBufferGeometry {
+function stemGeometry(seed: number, stems: number, segments: number, spread: number): InstancedBufferGeometry {
   const rng = createRng(seed);
-  const vertsPerStem = SEGMENTS * 2 + 1;
-  const pos = new Float32Array(STEMS * vertsPerStem * 3);
-  const stem = new Float32Array(STEMS * vertsPerStem * 4);
+  const vertsPerStem = segments * 2 + 1;
+  const pos = new Float32Array(stems * vertsPerStem * 3);
+  const stem = new Float32Array(stems * vertsPerStem * 4);
   const idx: number[] = [];
-  for (let s = 0; s < STEMS; s++) {
+  for (let s = 0; s < stems; s++) {
     const a = rng.next() * Math.PI * 2;
-    const r = Math.sqrt(rng.next()) * 0.24;
+    const r = Math.sqrt(rng.next()) * spread;
     const vals = [Math.cos(a) * r, Math.sin(a) * r, rng.next() * Math.PI * 2, rng.next()];
     const base = s * vertsPerStem;
-    for (let k = 0; k <= SEGMENTS; k++) {
-      const t = k / SEGMENTS;
-      const sides = k === SEGMENTS ? [0] : [-0.5, 0.5];
+    for (let k = 0; k <= segments; k++) {
+      const t = k / segments;
+      const sides = k === segments ? [0] : [-0.5, 0.5];
       sides.forEach((side, m) => {
-        const v = base + (k === SEGMENTS ? SEGMENTS * 2 : k * 2 + m);
+        const v = base + (k === segments ? segments * 2 : k * 2 + m);
         pos[v * 3] = side;
         pos[v * 3 + 1] = t;
         stem.set(vals, v * 4);
       });
     }
-    for (let k = 0; k < SEGMENTS; k++) {
+    for (let k = 0; k < segments; k++) {
       const a0 = base + k * 2;
-      if (k === SEGMENTS - 1) idx.push(a0, a0 + 1, base + SEGMENTS * 2);
+      if (k === segments - 1) idx.push(a0, a0 + 1, base + segments * 2);
       else idx.push(a0, a0 + 1, a0 + 2, a0 + 1, a0 + 3, a0 + 2);
     }
   }
@@ -257,11 +269,36 @@ function stemGeometry(seed: number): InstancedBufferGeometry {
 
 export function createReeds(world: HoleWorld, shared: Record<string, IUniform>): ReedsView {
   const look = THEME_GROUND[world.theme].reeds;
-  const data = placeReeds(world, look);
-  const count = data.length / REED_STRIDE;
-  if (count === 0) return { mesh: null, count: 0, dispose() {} };
+  return reedMesh('ace-reeds', placeReeds(world, look), look, stemGeometry(hashSeed('ace-reed-stems', world.theme), STEMS, SEGMENTS, 0.24), 0.022, [0.06, 0.2], shared);
+}
 
-  const geo = stemGeometry(hashSeed('ace-reed-stems', world.theme));
+/**
+ * Sedge and rush tussocks across a marsh hazard (see marsh.ts): the reeds' shader on a clump with
+ * fewer segments, since there are thousands of them and none stands tall. Narrow blades spring
+ * from a tight crown and arch out, a fountain rather than a bundle of spikes.
+ */
+export function createMarshTufts(world: HoleWorld, field: MarshField | null, shared: Record<string, IUniform>): ReedsView {
+  if (!field) return { mesh: null, count: 0, dispose() {} };
+  const look = THEME_GROUND[world.theme].marsh.tufts;
+  const geo = stemGeometry(hashSeed('ace-marsh-stems', world.theme), TUFT_STEMS, TUFT_SEGMENTS, 0.14);
+  const view = reedMesh('ace-marsh-tufts', placeMarshTufts(world, field, look), look, geo, 0.02, [0.25, 0.4], shared);
+  // Stems are laid out one after another in the index, so the first n of each clump are a range.
+  const perStem = (TUFT_SEGMENTS - 1) * 6 + 3;
+  view.setStems = (n) => geo.setDrawRange(0, Math.max(1, Math.min(TUFT_STEMS, n)) * perStem);
+  return view;
+}
+
+/** Stems in a marsh tussock, and segments in each: there are thousands of tussocks. */
+export const TUFT_STEMS = 12;
+const TUFT_SEGMENTS = 3;
+
+function reedMesh(name: string, data: Float32Array, look: ReedLook, geo: InstancedBufferGeometry, leaf: number, arch: [number, number], shared: Record<string, IUniform>): ReedsView {
+  const count = data.length / REED_STRIDE;
+  if (count === 0) {
+    geo.dispose();
+    return { mesh: null, count: 0, dispose() {} };
+  }
+
   const a = new Float32Array(count * 4);
   const b = new Float32Array(count * 4);
   const lo = new Vector3(Infinity, Infinity, Infinity);
@@ -283,13 +320,15 @@ export function createReeds(world: HoleWorld, shared: Record<string, IUniform>):
 
   const uniforms: Record<string, IUniform> = {
     uWindG: shared.uWindG,
-    uReed: { value: { x: 0.022, y: look.plume, z: look.headShare, w: look.dead } },
+    uReed: { value: { x: leaf, y: look.plume, z: look.headShare, w: look.dead } },
     uReedBase: { value: new Vector3(...look.base) },
     uReedTip: { value: new Vector3(...look.tip) },
     uReedHead: { value: new Vector3(...look.head) },
+    uReedArch: { value: new Vector2(...arch) },
+    uReedFold: { value: new Vector2(...REED_FOLD) },
   };
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0, side: DoubleSide });
-  material.name = 'ace-reeds';
+  material.name = name;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -304,13 +343,21 @@ export function createReeds(world: HoleWorld, shared: Record<string, IUniform>):
   };
   material.customProgramCacheKey = () => 'ace-reeds';
   const mesh = new Mesh(geo, material);
-  mesh.name = 'ace-reeds';
+  mesh.name = name;
   // Shadows from thin stems would cost a cascade pass each for a few dark specks.
   mesh.castShadow = false;
   mesh.receiveShadow = true;
   return {
     mesh,
     count,
+    setFold(near, far) {
+      (uniforms.uReedFold.value as Vector2).set(near, far);
+    },
+    setShadowed(on) {
+      if (mesh.receiveShadow === on) return;
+      mesh.receiveShadow = on;
+      material.needsUpdate = true;
+    },
     dispose() {
       geo.dispose();
       material.dispose();

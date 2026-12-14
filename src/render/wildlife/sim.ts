@@ -5,7 +5,9 @@
  *
  * The disc is known only as a position per frame (HoleView.setDisc). Its velocity is measured
  * from frame to frame and its path extrapolated about a second and a half ahead, so an animal
- * starts to move well before the disc arrives and is never touched by it.
+ * starts to move well before the disc arrives and is never touched by it. A flight played faster
+ * than real time (the skip held, a bots' round) plays the hole's life faster with it, at the pace
+ * the game tells (setPace).
  */
 import { createRng, hashSeed, type Rng } from '../../core/rng';
 import type { GraphicsQuality, HoleWorld, TreeInstance, Vec3, WindState } from '../../core/types';
@@ -20,6 +22,17 @@ import type { KindDef } from './kinds';
 const LOOKAHEAD = 1.6;
 /** Each second before the closest approach counts as this many meters of extra distance. */
 const LEAD_M = 4.5;
+/** How far ahead (s), in how many samples, the net looks for a large animal. */
+const EASE_T = 1.2;
+const EASE_N = 30;
+/** Faster than any real throw (m/s), in the hole's clock: a bounce or kick is no faster. */
+const V_MAX = 40;
+/** The longest step a brain takes; a faster clock takes several in one frame. */
+const STEP_MAX = 0.1;
+const SUBSTEPS = 4;
+/** A velocity taken at once (a kick) counts as this settled (s), and the bend is read from this on. */
+const SETTLE_T = 0.05;
+const BEND_T = 0.115;
 
 export interface WildlifeSound {
   id: string;
@@ -62,14 +75,39 @@ export class WildlifeSim {
   dvx = 0;
   dvy = 0;
   dvz = 0;
+  /** Its measured sideways and along-track acceleration on the ground plane: how its path is curving. */
+  dax = 0;
+  daz = 0;
+  /** Vertical too, for the net's look ahead: a disc dropping onto an animal. */
+  private day = 0;
+  /** From the last discMiss: when the curving path comes nearest, and where the disc is then. */
+  missT = 0;
+  missX = 0;
+  missZ = 0;
+  private velFrames = 0;
+  /** Seconds of the hole's own clock since the velocity was trusted: the bend is read after a settle in that time, whatever the playback speed. */
+  private velT = 0;
+  /** How fast the game clock runs against real time, as the game last said. */
+  private paceSet = 1;
+  /** A jump not yet trusted as motion: the next frame must agree with it. */
+  private candOn = false;
+  private cvx = 0;
+  private cvy = 0;
+  private cvz = 0;
   private hasPrev = false;
   private px = 0;
   private py = 0;
   private pz = 0;
-  /** A disc lying on the ground: animals keep a step away from it. */
+  /** A disc lying on the ground: animals keep a step away from it. Bumped each time one comes down. */
   restOn = false;
   restX = 0;
   restZ = 0;
+  restStamp = 0;
+  /**
+   * From the last assess: the disc's effective distance (its closest approach, plus LEAD_M for each
+   * second until then), or Infinity when no disc is in reach.
+   */
+  lastEff = Infinity;
 
   golferOn = false;
   gx = 0;
@@ -93,10 +131,15 @@ export class WildlifeSim {
 
   /** Frames since spawn, to spread occasional checks over animals. */
   frame = 0;
-  /** How often, and how far in all, the never-touch net had to move an animal (for tests and debug). */
+  /**
+   * How often, and how far in all, the never-touch net had to move an animal, and the most it moved
+   * one in a single update (for tests and debug).
+   */
   nudges = 0;
   nudged = 0;
   nudgeMax = 0;
+  /** The same for the wary kinds (deer) alone. */
+  nudgeMaxWary = 0;
 
   private readonly queue: WildlifeSound[] = [];
   private qHead = 0;
@@ -122,10 +165,15 @@ export class WildlifeSim {
         this.restOn = true;
         this.restX = this.dx;
         this.restZ = this.dz;
+        this.restStamp++;
       }
       this.discOn = false;
       this.hasPrev = false;
       this.dvx = this.dvy = this.dvz = 0;
+      this.dax = this.daz = this.day = 0;
+      this.velFrames = 0;
+      this.velT = 0;
+      this.candOn = false;
       return;
     }
     if (!this.discOn) this.restOn = false;
@@ -184,47 +232,175 @@ export class WildlifeSim {
     return dx * dx + dy * dy + dz * dz > beyond * beyond;
   }
 
+  /** How fast the game clock runs (the skip held, a bots' round). The hole's life keeps to it. */
+  setPace(k: number): void {
+    const p = k > 0 && Number.isFinite(k) ? k : 1;
+    // The seen velocity and bend are per real second: a new pace changes them along the same path.
+    if (p !== this.paceSet && this.velFrames > 0) {
+      const q = p / this.paceSet;
+      this.dvx *= q;
+      this.dvy *= q;
+      this.dvz *= q;
+      this.dax *= q * q;
+      this.daz *= q * q;
+      this.day *= q * q;
+    }
+    this.paceSet = p;
+  }
+
   update(dt: number, wind: WindState): void {
     if (!(dt > 0)) return;
-    const step = Math.min(dt, 0.1);
-    this.time += step;
     this.windHeading = wind.heading;
     this.windSpeed = wind.speed;
     this.gust = wind.gust;
     this.windX = Math.sin(wind.heading) * wind.speed;
     this.windZ = -Math.cos(wind.heading) * wind.speed;
+    const x1 = this.dx;
+    const y1 = this.dy;
+    const z1 = this.dz;
+    let x0 = x1;
+    let y0 = y1;
+    let z0 = z1;
     if (this.discOn) {
+      // Rates over the real frame: a long frame read against a capped step would look like a jump.
       if (this.hasPrev) {
-        const jx = this.dx - this.px;
-        const jy = this.dy - this.py;
-        const jz = this.dz - this.pz;
-        // A jump of more than 60 m is a new throw, not motion.
-        if (jx * jx + jy * jy + jz * jz < 3600) {
-          const k = 0.6;
-          this.dvx += (jx / step - this.dvx) * k;
-          this.dvy += (jy / step - this.dvy) * k;
-          this.dvz += (jz / step - this.dvz) * k;
-        } else {
-          this.dvx = this.dvy = this.dvz = 0;
-        }
+        x0 = this.px;
+        y0 = this.py;
+        z0 = this.pz;
+        this.track(dt);
       }
       this.hasPrev = true;
-      this.px = this.dx;
-      this.py = this.dy;
-      this.pz = this.dz;
+      this.px = x1;
+      this.py = y1;
+      this.pz = z1;
     }
+    // A fast-forwarded flight fast-forwards the hole's life with it, so every animal has the same
+    // time to get clear as it would at full speed: several steps in one frame, the disc moving
+    // along its line between them. The disc's motion is read in that clock.
+    const k = this.paceSet;
+    const n = Math.min(SUBSTEPS, Math.max(1, Math.ceil((dt * k) / STEP_MAX - 1e-6)));
+    const step = Math.min(dt * k, STEP_MAX * n) / n;
+    const kk = (step * n) / dt;
+    // Only a move it trusts as flight is filled in; a jump is not a path.
+    const lerp = n > 1 && this.discOn && this.velFrames > 0;
+    if (kk !== 1) this.scaleDisc(1 / kk);
     const list = this.animals;
-    this.frame++;
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i];
-      this.brains[i](this, a, step);
+    for (let i = 0; i < list.length; i++) list[i].nudge = 0;
+    for (let s = 1; s <= n; s++) {
+      if (lerp) {
+        const u = s / n;
+        this.dx = x0 + (x1 - x0) * u;
+        this.dy = y0 + (y1 - y0) * u;
+        this.dz = z0 + (z1 - z0) * u;
+      }
+      this.time += step;
+      this.frame++;
+      for (let i = 0; i < list.length; i++) this.brains[i](this, list[i], step);
+      if (this.discOn) this.keepClear(step);
+      for (let i = 0; i < this.groups.length; i++) {
+        const g = this.groups[i];
+        g.alarm = Math.max(0, g.alarm - step * 0.05);
+        if (g.alarm < 0.02) g.sounded = false;
+      }
     }
-    if (this.discOn) this.keepClear();
-    for (let i = 0; i < this.groups.length; i++) {
-      const g = this.groups[i];
-      g.alarm = Math.max(0, g.alarm - step * 0.05);
-      if (g.alarm < 0.02) g.sounded = false;
+    this.dx = x1;
+    this.dy = y1;
+    this.dz = z1;
+    if (kk !== 1) this.scaleDisc(kk);
+  }
+
+  /** The disc's velocity and bend into another clock: k per second of it. */
+  private scaleDisc(k: number): void {
+    this.dvx *= k;
+    this.dvy *= k;
+    this.dvz *= k;
+    const k2 = k * k;
+    this.dax *= k2;
+    this.day *= k2;
+    this.daz *= k2;
+  }
+
+  /**
+   * The disc's velocity from this frame's move. The flight may be played faster than real time (a
+   * skip held, a bots' round), so a speed limit cannot tell a jump from motion; continuity can. A
+   * move that agrees with the last is flight. One no faster than the flight has gone is a bounce
+   * or a kick, taken at once. Anything else is a jump (a new throw, the disc back in a hand): no
+   * velocity until the next move agrees with it.
+   */
+  private track(step: number): void {
+    const rx = (this.dx - this.px) / step;
+    const ry = (this.dy - this.py) / step;
+    const rz = (this.dz - this.pz) / step;
+    const r = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    if (this.velFrames > 0) {
+      // Against where its bend was taking it: a hard-curving flight played fast turns a lot in a frame.
+      const ex = rx - this.dvx - this.dax * step;
+      const ey = ry - this.dvy - this.day * step;
+      const ez = rz - this.dvz - this.daz * step;
+      const v = Math.sqrt(this.dvx * this.dvx + this.dvy * this.dvy + this.dvz * this.dvz);
+      const tol = 0.3 * Math.max(r, v) + 2;
+      if (ex * ex + ey * ey + ez * ez <= tol * tol) {
+        // Smoothing per step of the hole's clock, so a fast-forwarded flight is not read late.
+        const pk = this.paceSet;
+        const k = 1 - Math.pow(0.4, pk);
+        const ox = this.dvx;
+        const oy = this.dvy;
+        const oz = this.dvz;
+        this.dvx = rx - ex * (1 - k);
+        this.dvy = ry - ey * (1 - k);
+        this.dvz = rz - ez * (1 - k);
+        this.velFrames++;
+        this.velT += step * pk;
+        // The first moments of a new flight are the velocity settling, not the path bending.
+        if (this.velT > BEND_T) {
+          // A disc's turn grows with the square of its speed as seen, so a fast-forwarded one may bend harder.
+          const lim = 40 * this.bendScale();
+          const ka = 1 - Math.pow(0.7, pk);
+          this.dax += (clamp((this.dvx - ox) / step, -lim, lim) - this.dax) * ka;
+          this.daz += (clamp((this.dvz - oz) / step, -lim, lim) - this.daz) * ka;
+          this.day += (clamp((this.dvy - oy) / step, -lim, lim) - this.day) * ka;
+        }
+        return;
+      }
+      if (r <= 1.25 * Math.max(v, V_MAX * this.paceSet) + 2) {
+        this.dvx = rx;
+        this.dvy = ry;
+        this.dvz = rz;
+        this.dax = this.daz = this.day = 0;
+        this.velFrames = 3;
+        this.velT = SETTLE_T;
+        return;
+      }
+    } else if (this.candOn) {
+      const ex = rx - this.cvx;
+      const ey = ry - this.cvy;
+      const ez = rz - this.cvz;
+      const tol = 0.3 * Math.max(r, Math.sqrt(this.cvx * this.cvx + this.cvy * this.cvy + this.cvz * this.cvz)) + 2;
+      if (ex * ex + ey * ey + ez * ez <= tol * tol) {
+        this.dvx = rx;
+        this.dvy = ry;
+        this.dvz = rz;
+        this.dax = this.daz = this.day = 0;
+        this.velFrames = 3;
+        this.velT = SETTLE_T;
+        this.candOn = false;
+        return;
+      }
     }
+    this.dvx = this.dvy = this.dvz = 0;
+    this.dax = this.daz = this.day = 0;
+    this.velFrames = 0;
+    this.velT = 0;
+    this.candOn = true;
+    this.cvx = rx;
+    this.cvy = ry;
+    this.cvz = rz;
+  }
+
+  /** 1 up to 30 m/s as seen, then the square of the excess: how much harder a faster disc's path may bend. */
+  private bendScale(): number {
+    const v2 = this.dvx * this.dvx + this.dvy * this.dvy + this.dvz * this.dvz;
+    return v2 > 900 ? v2 / 900 : 1;
   }
 
   /* ───────────────────────────── Threats ───────────────────────────── */
@@ -232,14 +408,17 @@ export class WildlifeSim {
   /**
    * The last guarantee that a disc never touches an animal: anything the disc is about to pass
    * through is nudged off its line this frame. Reactions start a second or more earlier, so this
-   * only ever moves an animal a few centimeters.
+   * rarely moves an animal more than a few centimeters (a disc kicked off a tree straight at one
+   * from a few meters away is the exception: nothing can get clear in that time).
    */
-  private keepClear(): void {
+  private keepClear(step: number): void {
     const list = this.animals;
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
       if (a.hidden) continue;
-      const clear = 0.62 + 0.25 * a.rch;
+      // A deer is big and must never be near a disc: its margin covers its whole body and more.
+      const clear = a.kind.wary ? 2.3 + a.rch : 0.62 + 0.25 * a.rch;
+      if (a.kind.wary) this.easeClear(a, clear, step);
       let rx = a.x - this.dx;
       const ry = a.y - this.dy;
       let rz = a.z - this.dz;
@@ -258,8 +437,125 @@ export class WildlifeSim {
       a.z += (rz / h) * need;
       this.nudges++;
       this.nudged += need;
-      if (need > this.nudgeMax) this.nudgeMax = need;
+      a.nudge += need;
+      if (a.nudge > this.nudgeMax) this.nudgeMax = a.nudge;
+      if (a.kind.wary && a.nudge > this.nudgeMaxWary) this.nudgeMaxWary = a.nudge;
     }
+  }
+
+  /**
+   * Before the plain net, a large animal's looks ahead along the disc's line: whatever shove it
+   * will need when the disc arrives is spread over the frames until then, so a disc kicked straight
+   * at a deer moves it in small steps rather than one sideways pop. Only once the velocity has
+   * settled: a kick's first frames would aim it anywhere.
+   */
+  private easeClear(a: Animal, clear: number, step: number): void {
+    if (this.velFrames < 3) return;
+    const vx = this.dvx;
+    const vy = this.dvy;
+    const vz = this.dvz;
+    // The path's bend once it has settled, no more than a disc really turns.
+    const sc = this.bendScale();
+    const bent = this.velT > BEND_T;
+    const ax = bent ? clamp(this.dax, -12 * sc, 12 * sc) : 0;
+    const az = bent ? clamp(this.daz, -12 * sc, 12 * sc) : 0;
+    const ay = bent ? clamp(this.day, -12 * sc, 6 * sc) : 0;
+    const spd = Math.sqrt(vx * vx + vy * vy + vz * vz);
+    const fx = Math.sin(a.yaw);
+    const fz = Math.cos(a.yaw);
+    const ox = a.x - this.dx;
+    const oz = a.z - this.dz;
+    const reach = clear + spd * EASE_T + 1;
+    if (ox * ox + oz * oz > reach * reach) return;
+    let push = 0;
+    let px = 0;
+    let pz = 0;
+    const dt = EASE_T / EASE_N;
+    for (let i = 1; i <= EASE_N; i++) {
+      // The nearest point of this stretch of the path: a fast disc covers meters between samples.
+      const t0 = (i - 1) * dt;
+      const t1 = i * dt;
+      const x0 = this.dx + vx * t0 + 0.5 * ax * t0 * t0;
+      const z0 = this.dz + vz * t0 + 0.5 * az * t0 * t0;
+      const sx = vx * dt + 0.5 * ax * (t1 * t1 - t0 * t0);
+      const sz = vz * dt + 0.5 * az * (t1 * t1 - t0 * t0);
+      const s2 = sx * sx + sz * sz;
+      const u = s2 > 1e-9 ? clamp(((a.x - x0) * sx + (a.z - z0) * sz) / s2, 0, 1) : 1;
+      const t = t0 + u * dt;
+      const ry = a.y - (this.dy + vy * t + 0.5 * ay * t * t);
+      if (ry * ry >= clear * clear) continue;
+      const rx = a.x - (x0 + sx * u);
+      const rz = a.z - (z0 + sz * u);
+      const h = Math.sqrt(rx * rx + rz * rz);
+      const ux = h < 0.05 ? a.ex : rx / h;
+      const uz = h < 0.05 ? a.ez : rz / h;
+      // Sideways only, far enough that even straight below the disc it is clear; and only what
+      // its own run will not cover by then: as fast as it is going that way now, or, bolting,
+      // at a run once it has turned and got going.
+      const across = a.spd * (fx * ux + fz * uz);
+      let cover = Math.max(0, across) * t;
+      if (a.react >= R_STRONG && a.kind.ground) {
+        const rl = len2(a.tx - a.x, a.tz - a.z);
+        if (rl > 0.5) cover = Math.max(cover, Math.min(rl, a.kind.ground.run * Math.max(0, t - 0.3)) * (((a.tx - a.x) * ux + (a.tz - a.z) * uz) / rl));
+      }
+      const reachY = Math.sqrt(clear * clear - ry * ry) + 0.02;
+      let need = reachY - h - cover;
+      let sg = 1;
+      // Running for the far side of the line: help it across rather than shove it back against its run.
+      const far = reachY + h + Math.min(0, across) * t;
+      if (far < need) {
+        need = far;
+        sg = -1;
+      }
+      if (need <= 0) continue;
+      const now = need * Math.min(1, step / Math.max(t, step));
+      if (now > push) {
+        push = now;
+        px = ux * sg;
+        pz = uz * sg;
+      }
+    }
+    if (push <= 0) return;
+    a.x += px * push;
+    a.z += pz * push;
+    this.nudges++;
+    this.nudged += push;
+    a.nudge += push;
+    if (a.nudge > this.nudgeMax) this.nudgeMax = a.nudge;
+    if (a.kind.wary && a.nudge > this.nudgeMaxWary) this.nudgeMaxWary = a.nudge;
+  }
+
+  /**
+   * The nearest the disc will come to (x, z) on the ground plane within `horizon` seconds, on a
+   * path that keeps curving and slowing as it is now (a straight-line guess misses a disc that is
+   * turning or fading into something). Sets missT, missX, missZ. Infinity with no disc in flight.
+   */
+  discMiss(x: number, z: number, horizon: number): number {
+    if (!this.discOn) return Infinity;
+    let best = Infinity;
+    let qx = this.dx;
+    let qz = this.dz;
+    // Nearest point on each stretch between samples, so a fast-forwarded disc is not missed between them.
+    for (let t = 0.08; t <= horizon + 0.08 - 1e-6; t += 0.08) {
+      const px = this.dx + this.dvx * t + 0.5 * this.dax * t * t;
+      const pz = this.dz + this.dvz * t + 0.5 * this.daz * t * t;
+      const sx = px - qx;
+      const sz = pz - qz;
+      const s2 = sx * sx + sz * sz;
+      const u = s2 > 1e-9 ? clamp(((x - qx) * sx + (z - qz) * sz) / s2, 0, 1) : 0;
+      const cx = qx + sx * u;
+      const cz = qz + sz * u;
+      const d = len2(x - cx, z - cz);
+      if (d < best) {
+        best = d;
+        this.missT = t - 0.08 * (1 - u);
+        this.missX = cx;
+        this.missZ = cz;
+      }
+      qx = px;
+      qz = pz;
+    }
+    return best;
   }
 
   /**
@@ -272,6 +568,7 @@ export class WildlifeSim {
     a.lookT = Math.max(0, a.lookT - dt);
     a.alarm = Math.max(0, a.alarm - dt * (a.calm > 4 ? 0.12 : 0.03));
     if (a.alarm < 0.03 && a.calm > 6) a.react = R_NONE;
+    this.lastEff = Infinity;
     if (!this.discOn) return R_NONE;
     const rx = a.x - this.dx;
     const ry = a.y - this.dy;
@@ -292,6 +589,7 @@ export class WildlifeSim {
     const cz = rz - vz * tca;
     const dca = Math.sqrt(cx * cx + cy * cy + cz * cz);
     const eff = Math.min(d, dca + tca * LEAD_M);
+    this.lastEff = eff;
     let s = clamp((k.react * 1.3 - eff) / (k.react * 0.9), 0, 1);
     const spd = Math.sqrt(v2);
     s *= 0.72 + 0.28 * clamp(spd / 15, 0, 1);

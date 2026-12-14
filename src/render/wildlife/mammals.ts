@@ -39,7 +39,7 @@ export const L_EMERGE = 5;
 const sw = { x: -0, z: -0 };
 
 /** Ground pitch along the heading, and the body set on it. */
-function placeOnGround(sim: WildlifeSim, a: Animal, bounce: number, extraPitch: number, dt: number): void {
+export function placeOnGround(sim: WildlifeSim, a: Animal, bounce: number, extraPitch: number, dt: number): void {
   sim.ground(a, 0.2);
   const want = -Math.atan(a.gsl) * 0.85 + extraPitch;
   a.pitch += (want - a.pitch) * (1 - Math.exp(-8 * dt));
@@ -174,8 +174,8 @@ export function squirrelBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       }
       break;
     case S_FREEZE:
-      // Dead still but for the tail, which flicks.
-      placeOnGround(sim, a, 0, a.sub === 1 ? -0.9 : 0, dt);
+      // Dead still but for the tail, which flicks; sitting up, on its haunches.
+      placeOnGround(sim, a, a.sub === 1 ? 0.03 * a.s : 0, a.sub === 1 ? -0.9 : 0, dt);
       ease(P, o + M_SIT, a.sub === 1 ? 1 : 0, 8, dt);
       ease(P, o + M_GAITA, 0, 12, dt);
       P[o + M_TAIL] = 1.7 + 0.5 * Math.max(0, Math.sin(sim.time * 14 + a.id));
@@ -381,6 +381,8 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
   a.mt += dt;
   a.st -= dt;
   const need = k.id === 'rabbit' ? F_DEEP | F_ROUGH : F_DIRT | F_ROUGH;
+  // A jackrabbit at rest holds its tail down against the rump, its black top to the world.
+  const jack = k.id === 'jackrabbit';
   switch (a.mode) {
     case R_GRAZE:
       if (a.sub === 1) {
@@ -406,12 +408,14 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
         }
       }
       ease(P, o + M_SIT, 0, 6, dt);
-      ease(P, o + M_TAIL, 0.6, 4, dt);
+      ease(P, o + M_TAIL, jack ? -1.1 : 0.6, 4, dt);
       break;
     case R_SITUP:
       // Up on the haunches, ears tall, looking about.
-      placeOnGround(sim, a, 0.02 * a.s, -0.65, dt);
+      placeOnGround(sim, a, (k.id === 'jackrabbit' ? 0.03 : 0.02) * a.s, -0.65, dt);
       ease(P, o + M_SIT, 0.8, 6, dt);
+      // Sat up, the tail still pressed down: from behind, its black top shows, not the white under it.
+      if (jack) ease(P, o + M_TAIL, -1.1, 4, dt);
       ease(P, o + M_EARS, -0.1, 6, dt);
       head(sim, a, dt, 0.35);
       if (a.mt > a.md && a.alarm < 0.2) setMode(a, R_GRAZE, 1);
@@ -422,6 +426,7 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       ease(P, o + M_EARS, 1.1, 8, dt);
       ease(P, o + M_SIT, 0, 8, dt);
       ease(P, o + M_GAITA, 0, 12, dt);
+      if (jack) ease(P, o + M_TAIL, -1.1, 6, dt);
       head(sim, a, dt, 0.1);
       if (a.mt > a.md) {
         if (a.sub === 1) bolt(sim, a);
@@ -463,6 +468,7 @@ export function rabbitBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       placeOnGround(sim, a, -0.015 * a.s, 0.05, dt);
       ease(P, o + M_EARS, 0.9, 4, dt);
       ease(P, o + M_GAITA, 0, 10, dt);
+      if (jack) ease(P, o + M_TAIL, -1.1, 4, dt);
       head(sim, a, dt, 0.1);
       if (a.mt > a.md && a.alarm < 0.1) {
         a.hx = a.x;

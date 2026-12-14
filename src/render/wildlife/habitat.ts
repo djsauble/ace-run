@@ -29,6 +29,9 @@ export const F_SHORE = 4096;
 export const F_WET = 8192;
 
 const CELL = 2;
+/** A crown whose base is under this (m) is brush to a deer, measured at its body's height (m). */
+const LOW_CROWN = 1.2;
+const BODY_Y = 1.0;
 
 export interface Perch {
   x: number;
@@ -512,6 +515,26 @@ export class Habitat {
     return true;
   }
 
+  /**
+   * Clear of the brush by `pad` m: every shrub's crown, and any crown low enough to reach a deer's
+   * body (a juniper's, say), as wide as it is at that height. A deer may not stand or walk in it.
+   */
+  clearOfBrush(x: number, z: number, pad: number): boolean {
+    // A pinyon's low crown reaches 4 m.
+    const near = this.world.treesNear(x, z, 5, this.near);
+    for (let i = 0; i < near.length; i++) {
+      const t = near[i];
+      let r: number;
+      if (t.archetype === 'shrub') r = t.canopyRadius + pad;
+      else if (t.canopyBottom < LOW_CROWN) r = crownAt(t, BODY_Y) + pad;
+      else continue;
+      const dx = x - t.x;
+      const dz = z - t.z;
+      if (dx * dx + dz * dz < r * r) return false;
+    }
+    return true;
+  }
+
   /** Trunk radius of a tree at a height above its base, as physics and the drawn tree have it. */
   trunkRadius(t: TreeInstance, h: number): number {
     return trunkRadiusAt(t, h);
@@ -540,6 +563,21 @@ function inside(poly: Vec2[], x: number, z: number): boolean {
     if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) hit = !hit;
   }
   return hit;
+}
+
+/**
+ * How far a tree's crown reaches out at `ry` m above its foot, as drawn: a tall conifer a cone
+ * widest at the bottom, a juniper or a broadleaf rounded and full below its middle, and every
+ * crown's lowest boughs hanging a little under its numbers' bottom.
+ */
+export function crownAt(t: TreeInstance, ry: number): number {
+  if (t.archetype === 'snag') return 0;
+  const span = Math.max(0.5, t.height - t.canopyBottom);
+  if (ry < t.canopyBottom) return ry > t.canopyBottom - Math.min(1.5, 0.2 * span) ? t.canopyRadius * 0.8 : 0;
+  const u = (ry - t.canopyBottom) / span;
+  const round = Math.sqrt(Math.max(0, 1 - (2 * u - 1) * (2 * u - 1)));
+  if (t.archetype === 'conifer') return t.canopyRadius * (t.height < 9 ? Math.max(1 - u, round) : 1 - u);
+  return t.canopyRadius * (u < 0.5 ? Math.max(0.75, round) : round);
 }
 
 function frac(x: number): number {

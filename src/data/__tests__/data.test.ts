@@ -269,7 +269,7 @@ describe('photo golfers', () => {
     expect(a('marcus')).toMatchObject({
       headwear: { style: 'flatCap' },
       eyewear: { style: 'glasses', frame: 'halfRim' },
-      facialHair: { style: 'chinStrap' },
+      facialHair: { style: 'goatee' },
       top: { style: 'buttonUp', pattern: 'plaid' },
       bottom: { style: 'pants' },
       shoes: { style: 'runner' },

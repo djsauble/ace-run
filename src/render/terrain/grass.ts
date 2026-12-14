@@ -67,6 +67,12 @@ uniform float uBladeH[ 5 ];
 uniform float uBladeD[ 5 ];
 uniform vec3 uBladeBase[ 5 ];
 uniform vec3 uBladeTip[ 5 ];
+#ifdef ACE_MARSH
+uniform sampler2D tMarsh;
+uniform vec2 uMarshBlade;  // height, density
+uniform vec3 uMarshBase;
+uniform vec3 uMarshTip;
+#endif
 varying vec3 vGrassColor;
 
 float aceGroundHeight( vec2 xz ) {
@@ -130,8 +136,24 @@ vec3 aceGrassPos;
 		cBase += uBladeBase[ i ] * wts[ i ];
 		cTip += uBladeTip[ i ] * wts[ i ];
 	}
+	float marshBare = 0.0;
+	#ifdef ACE_MARSH
+	{
+		// Marsh sward in place of the rough's own blades, and none standing in its pools.
+		vec2 mk = texture( tMarsh, suv ).rg;
+		// The ground's own patches (groundShader.ts), so the blades turn where the sward does.
+		float nzP = texture( tGroundNoise, bp * ( 1.0 / 6.1 ) + vec2( 0.41, 0.17 ) ).g;
+		float edgeT = 0.5 + 0.8 * ( nzP - 0.5 ) + 0.35 * ( nzF.g - 0.5 );
+		float m = smoothstep( edgeT - 0.12, edgeT + 0.12, mk.r ) * ( 0.45 + 0.55 * smoothstep( 0.2, 0.85, mk.r ) );
+		hgt = mix( hgt, uMarshBlade.x, m );
+		dens = mix( dens, uMarshBlade.y, m );
+		cBase = mix( cBase, uMarshBase, m );
+		cTip = mix( cTip, uMarshTip, m );
+		marshBare = smoothstep( 0.36, 0.5, mk.g + 0.2 * ( nzF.g - 0.5 ) ) * m;
+	}
+	#endif
 	// No blades on sand, rock, dirt, tee pads, in water, or past the bounds.
-	float bare = max( max( sB.r, sB.g ), sB.b );
+	float bare = max( max( max( sB.r, sB.g ), sB.b ), marshBare );
 	bare = max( bare, smoothstep( 0.35, 0.6, sA.a ) );
 	vec2 ob = max( uBounds.xy - bp, bp - uBounds.zw );
 	bare = max( bare, step( 0.0, max( ob.x, ob.y ) ) );
@@ -193,8 +215,10 @@ export interface GrassInputs {
   world: HoleWorld;
   splat: SplatData;
   noise: DataTexture;
-  /** Uniform values shared with the ground: tees, green, look. */
+  /** Uniform values shared with the ground: tees, green, look, and the marsh texture. */
   shared: Record<string, IUniform>;
+  /** The hole has a marsh hazard (the ground's tMarsh is set). */
+  marsh?: boolean;
 }
 
 export interface GrassView {
@@ -299,7 +323,12 @@ export function createGrass(inp: GrassInputs): GrassView {
     uWindG: inp.shared.uWindG,
     uClump: { value: new Vector4(...look.clump) },
     uTuft: { value: { x: look.tuftWidth, y: world.theme === 'links' ? 1 : 0 } },
+    tMarsh: inp.shared.tMarsh ?? { value: null },
+    uMarshBlade: { value: { x: look.marsh.blades.height, y: look.marsh.blades.density } },
+    uMarshBase: { value: new Vector3(...look.marsh.blades.base) },
+    uMarshTip: { value: new Vector3(...look.marsh.blades.tip) },
   };
+  const marsh = inp.marsh === true && inp.shared.tMarsh?.value != null;
 
   const meshes: Mesh[] = [];
   const geos: InstancedBufferGeometry[] = [];
@@ -313,6 +342,7 @@ export function createGrass(inp: GrassInputs): GrassView {
     };
     const mat = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0, side: DoubleSide });
     mat.name = `ace-grass-${li}`;
+    if (marsh) mat.defines = { ACE_MARSH: '' };
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader
@@ -327,7 +357,7 @@ export function createGrass(inp: GrassInputs): GrassView {
         // Both faces light from the same sky-leaning normal.
         .replace('#include <normal_fragment_maps>', 'normal = normalize( vNormal );\n#include <normal_fragment_maps>');
     };
-    mat.customProgramCacheKey = () => 'ace-grass';
+    mat.customProgramCacheKey = () => (marsh ? 'ace-grass-marsh' : 'ace-grass');
     const mesh = new Mesh(geo, mat);
     mesh.name = `ace-grass-${li}`;
     mesh.frustumCulled = false;

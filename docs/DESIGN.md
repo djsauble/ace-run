@@ -482,6 +482,7 @@ The bar: a still frame should read as a photo of a real course at a glance. Flat
 - `WebGLRenderer`, sRGB output, ACES or AgX tone mapping, physically based materials, exposure set per environment.
 - **Sky and light.** A CC0 sky-only HDRI from Poly Haven per theme and time of day lights the scene through PMREM and shows as the backdrop. A directional sun matched to the HDRI's sun casts cascaded shadow maps. Height fog tinted from the HDRI's horizon hides the far edge. If an HDRI is missing, fall back to the `Sky` shader.
 - **Post.** From three's own addons: ambient occlusion (GTAO), bloom held low, SMAA, tone map, and a faint vignette. Camera shake and depth of field belong to the camera director.
+- **Hair and beards.** Hair is strand cards whose soft edges come from alpha to coverage, which needs the multisampled scene target (High and Ultra); below that the cards fall back to a cutout. Beards are blended shells on every tier, drawn inner layer to outer, and they write no depth, so ambient occlusion reads the skin under them and not a speckle of strands.
 - **Quality tiers.**
 
 | | Low | Medium | High (default) | Ultra |
@@ -490,9 +491,10 @@ The bar: a still frame should read as a photo of a real course at a glance. Flat
 | Shadow cascades | 1 × 1024 | 2 × 1536 | 3 × 2048 | 4 × 2048 |
 | Ambient occlusion | off | off | half-res | full |
 | Bloom | off | on | on | on |
+| Multisampling (scene target) | off | off | 4× | 4× |
 | Grass blades | none | 20k | 60k | 120k |
 | Full-detail tree range | 30 m | 50 m | 80 m | 120 m |
-| Water reflection | sky only | sky only | planar 512 | planar 1024 |
+| Water reflection | horizon map | horizon map | planar 512 | planar 1024 |
 
 - **Budget.** 60 fps at 1440p on High on a recent laptop GPU. Instancing for anything repeated. Frustum culling on. Dispose on unload.
 
@@ -505,7 +507,7 @@ CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need
 - One mesh from `world.grid` at 1 m, plus a coarse skirt out to about 700 m from `world.heightAt`, so the world never ends in a cliff.
 - A splat shader blends photo-scanned ground by surface type: mown grass on fairway and green, long grass in rough, forest floor, dirt, sand, rock, and a concrete tee pad. Use albedo, normal, and roughness. Soften the seams. Break up tiling with a second scale and slow color drift. Darken and wet the ground at the water's edge.
 - Instanced grass blades near the camera, tall in the rough and short on the fairway, swaying with the wind.
-- Water: reflective, with moving normals, a depth tint, and soft banks. The sea gets a far plane to the horizon.
+- Water: reflective, with moving normals, a depth tint, and soft banks. The sea gets a far plane to the horizon. Water must read as water on every tier. High and Ultra mirror the scene. Low and Medium have no extra pass: they reflect the sky over a horizon map built once a hole (how high the bank, the nearest crowns, and the tree line stand in 32 directions around each pond and creek), so a forest pond shows dark trunks and sky, not a green patch. Water is as calm on Low as on High: no hard-edged glints, nothing that flickers from frame to frame. A creek runs on past the hole's ground grid, so its horizon map keeps reading the world's own ground out there; in the open its banks reflect lit and its ripples break the bank's reflection with patches of sky, as the mirror does, and under trees it stays calm. The sea reflects only its sky.
 - OB lines: painted lines or rope with stakes along OB polygons. They must be easy to see.
 - Hazards look like what their label says. A hazard labelled as a marsh is drawn as one: dark wet mud, shallow pools that reflect the sky, and sedge tussocks, inside the painted line. It is drawn from the region and its label, never from a hole number, and it changes nothing the rules or physics read. The hole map and mini map give a hazard its own fill.
 - Backdrop, by theme: far ridgelines; a tree line; sea and headlands; a city's roofs, a works chimney, and a spire over the park's own trees; bare mountains with scree, a snow patch or two, and a far loch.
@@ -516,10 +518,21 @@ CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need
 - Trees from `ez-tree`, a few variants per species, drawn with `InstancedMesh` at two or three levels of detail. Trunk radius, height, and canopy must match the `TreeInstance` so collisions look right. Leaves need alpha-tested shadows and a little translucency. Sway in the wind.
 - Shrubs, ferns, and sage as cheap instanced clusters.
 - Rocks from displaced icospheres with a rock material.
+- **Walls.** Drawn from `world.walls`, box for box, so what stops a disc is what shows and an opening looks as wide as it plays. Brick: coursed red brick under a stone coping, ragged where a ruin ends. Stone: dry-stone, laid courses with a row of upright copes; a one-point stone wall is a standing stone, taller than it is wide and never square. Railings: black iron bars on a low kerb, thin enough to see the street through. Posts: cast-iron lamp posts, lit at golden hour and under cloud. Instanced per hole, with shadows.
 - **Basket.** Built to the `BASKET` dimensions: galvanized pole, wire tray, two tiers of chain links, a yellow band with the hole number. Chains swing and settle when `hit` is called.
 - **Disc.** A lathe profile per class: tall blunt putter, wide sharp driver. Slightly translucent plastic with a foil stamp. Every catalog disc is distinct at a glance by color.
-- **Walls.** Drawn from `world.walls`, box for box, so what stops a disc is what shows and an opening looks as wide as it plays. Brick: coursed red brick under a stone coping, ragged where a ruin ends. Stone: dry-stone, laid courses with a row of upright copes; a one-point stone wall is a standing stone, taller than it is wide and never square. Railings: black iron bars on a low kerb, thin enough to see the street through. Posts: cast-iron lamp posts, lit at golden hour and under cloud. Instanced per hole, with shadows.
 - **Tee.** A concrete pad, a tee sign with the hole number, par, and length, and a bench or post nearby.
+
+### Wildlife
+
+Each hole has animals that live their own lives and notice the golfer and the disc (`src/render/wildlife`). They are scenery: nothing living stops a disc, and physics and rules never read them.
+
+- **Cast by theme.** Forest: squirrels, robins, juncos, crows, mallards on a pond, black-tailed deer. Links: gulls, rabbits, sanderlings, and pelicans in lines over the sea, afloat, standing, and fishing. Desert: a hawk, ravens, quail, lizards, a jackrabbit, mule deer. The park: squirrels, robins, sparrows, crows, mallards on the pond, a rabbit at the lawn's edge, and no deer; park animals are tame and let a golfer come closer. The moor: red deer (stags and hinds), a mountain hare, red grouse in the heather, ravens, a buzzard overhead. The new themes re-dress the kinds that exist; they add no new models.
+- **How many.** Counts rise with the quality tier, 36 animals a hole at most; Low drops the many-small kinds. Deer stand on twelve holes in eighteen, the same twelve every time.
+- **Noticing.** Each kind looks up, then moves off, at its own distances from the golfer and from a flying disc. Nothing is ever within half a meter of a disc in the air, and no deer within two: an animal gets clear in time, without a shove of more than 0.3 m in a frame at normal speed.
+- **Deer** are wary. They watch a golfer from 35 m and leave at 20. A group is placed where it can be seen from the tee or the landing area, 40 m or more from the golfer. No two that are not fleeing stand within 1.2 m of each other: one walks clear at once. To a deer, a shrub or any crown that starts under 1.2 m is brush, and it never stands, grazes, or walks inside one.
+- **The game clock.** The director tells the hole how fast the clock runs (`HoleView.setPace`): 1 in normal play, 4 while a flight is hurried. Wildlife keeps to that clock and never guesses it from how the disc moves.
+- **Cost.** Instanced, a few draws a kind. Deer cast shadows out to 90 m, where they are placed to be seen; other animals by their size. The sim's step stays under half a millisecond.
 
 ## 12. Characters
 
@@ -530,9 +543,12 @@ Two renderers share one rig and one motion system. The game uses the realistic o
 - **Body.** One skinned mesh, shaped by `GolferAppearance`: height, build, muscle, shoulders, hips, chest. Real human proportions. Smooth joints. Hands that can hold a disc.
 - **Clothes.** Layered geometry or painted regions for each `TopStyle` and `BottomStyle`, with cloth-like shading. Shoes and socks.
 - **Head.** A shaped head with ears, nose, brow, and jaw. Hair meshes for each `HairStyle`, facial hair, headwear, and eyewear. Without a photo, paint the eyes, brows, and mouth onto a face texture in the golfer's colors.
-- **Photo faces.** With `appearance.face`, first shape the head to the person: solve the face-shape targets so the mesh's eyes, mouth, chin, and jaw sit where the photo's landmarks and contour put them. Then lay the photo on it, masked to the jaw contour, feathered into the skin, and tinted to `skinTone`. The photo's own colors are never trusted. This must hold up in the portrait and in the behind-the-back camera.
+- **Photo faces.** With `appearance.face`, first shape the head to the person: solve the face-shape targets so the mesh's eyes, mouth, chin, and jaw sit where the photo's landmarks and contour put them. Then lay the photo on it, masked to the jaw contour, feathered into the skin, and tinted to `skinTone`. The photo's own colors are never trusted. Nor is its light: plain skin keeps the photo's fine grain but little of its blotches (stubble, creases, the shade of a brim). Where a facial-hair style grows, the photo's own beard is flattened to skin, because the beard part draws it there, right up to the lips: a beard closes round the mouth it is drawn on, with no ring of bare skin, and a friend's style is the one that matches their photo (a moustache joined to a chin beard is a goatee). The head's mouth is closed, so a photographed grin is rebuilt as closed lips in the photo's own lip color, relaxed, with the corners level and no crease turning them down. This must hold up in the portrait and in the behind-the-back camera.
 - **Reactions.** Each golfer has a personal set of celebrations and frustrations (`GolferDef.reactions`), drawn from a shared library, with one signature move nobody else has. After a made putt the camera shows the chains, then the golfer.
 - **Motion.** Keyframed in code and scrubbed by `setThrowPose`: a backhand with an x-step and reach-back, a standstill approach, a forehand, an overhand, and a staggered-stance putt. Each has an address pose, a backswing that follows the swing meter, and a forward phase with a clear release at `THROW_TIMING[...].releaseT`. Clips: idle, celebrate, fist pump, dejected, shrug, wave. Left-handers mirror.
+  - *The backhand.* The off arm stays compact from address to finish: elbow bent, the hand loose in front of the hip and below the ribs, turning with the torso, never out to the side. The disc comes round the body and joins the throw line a few frames before release, and the hand pulls along that line through release. After release the throwing arm carries on out to the side and settles low with the elbow soft. Nobody finishes with both arms spread.
+  - *Short backswings.* Most throws are under full power, so their backswing stops early. The forward motion blends from that pose into the full motion over the first third of the forward phase, with no jump at either end, and the hand is at the release socket at the release time whatever the power.
+  - *Tests keep it honest.* Hands stay clear of the other arm, the disc, and each golfer's own hips and waist as built and clothed; joints do not snap; the release socket does not move when a motion is retouched.
 - **Portraits.** `renderPortrait` draws a head-and-shoulders shot on a plain backdrop for menus. A golfer with `portrait` set shows that photo instead.
 
 ### Custom golfers
@@ -763,6 +779,17 @@ Score to par over 18 holes, Bo Whitaker, 3-click, the course's default wind, ave
 | Pro | expert | −10 to −3 |
 | Tour | expert | −5 to +3 |
 
+The easiest and the hardest course each have their own bands, same golfer, mechanic, and default wind:
+
+| Course | Difficulty | Persona | Mean score to par |
+| --- | --- | --- | --- |
+| Foundry Park | Rookie | novice | −6 to +2 |
+| Foundry Park | Amateur | novice | −2 to +8 |
+| Foundry Park | Amateur | casual | −9 to −2 |
+| Stag Moor | Amateur | casual | +3 to +12 |
+| Stag Moor | Pro | skilled | 0 to +9 |
+| Stag Moor | Tour | expert | −3 to +7 |
+
 Also:
 
 - **Holes.** On Amateur with the casual persona, no hole on any course averages worse than par plus one. Holes at par plus four or worse stay under 3%. No hole needs a carry the shortest-armed golfer cannot make or avoid. The hardest course is hard in sum, never in one hole.
@@ -775,14 +802,3 @@ Also:
 - **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa.
 
 Tune `TUNING` first. Change course data when a single hole is the outlier. Change physics only when the physics is wrong.
-The easiest and the hardest course each have their own bands, same golfer, mechanic, and default wind:
-
-| Course | Difficulty | Persona | Mean score to par |
-| --- | --- | --- | --- |
-| Foundry Park | Rookie | novice | −6 to +2 |
-| Foundry Park | Amateur | novice | −2 to +8 |
-| Foundry Park | Amateur | casual | −9 to −2 |
-| Stag Moor | Amateur | casual | +3 to +12 |
-| Stag Moor | Pro | skilled | 0 to +9 |
-| Stag Moor | Tour | expert | −3 to +7 |
-

@@ -1586,6 +1586,7 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     const r = this.result!;
     const hurry = heldNext(this.deps.input.any()) ? PACE.hurry : 1;
+    scene.hole?.setPace?.(this.timeScale * hurry);
     const step = dt * this.timeScale * hurry;
     this.golferT += step;
     this.poseForward();
@@ -1690,6 +1691,7 @@ class RoundDirector implements Director {
     for (const line of beat.lines) ui.callout(line.text, line.tone);
     if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
     const g = scene.golfer(seat.golfer.id);
+    scene.hole?.setPace?.(1);
     // The golfer's own reaction. After a make it waits for the cut from the chains (tickOutcome).
     const mood = reactionMood(o, { startLeftM: this.lie?.distanceToBasket, putt: this.thrownSetup?.shot === 'putt' });
     const clip = mood ? this.reactions.next(seat.golfer, mood) : null;

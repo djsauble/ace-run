@@ -53,7 +53,7 @@ const scene: DebugScene = async ({ root, params, ready }) => {
         format: FACE_BAKE_FORMAT,
         key: faceBakeKey(def, asset),
         fit: rep.fit,
-        photo: { file: FACE_BAKE_PNG, width: uv.width, height: uv.height, box: uv.box, coverage: rep.coverage, grain: rep.grain },
+        photo: { file: FACE_BAKE_PNG, width: uv.width, height: uv.height, box: uv.box, coverage: rep.coverage, grain: rep.grain, mouthOpen: uv.mouthOpen ?? 0, lipScale: uv.lipScale ?? 1 },
       },
       rgba: base64(uv.rgba),
     };

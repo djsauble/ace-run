@@ -92,7 +92,7 @@ export const QUALITY: Readonly<Record<GraphicsQuality, Readonly<QualitySettings>
     bloom: true,
     bloomMaxPixels: 0.55e6,
     smaa: true,
-    msaa: 0,
+    msaa: 4,
     grassBlades: 60000,
     treeFullDetailM: 80,
     water: { reflection: 'planar', size: 512 },

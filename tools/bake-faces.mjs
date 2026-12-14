@@ -13,8 +13,9 @@
  *   public/golfers/<id>/face-bake.png   the warped photo in the head's UV space (RGBA, unpremultiplied)
  *
  * --check compares instead of writing, and fails if any file would change. Run it again whenever a
- * friend's face data, skin tone, or body changes, or src/render/human/parts/face-shape.ts or
- * face-photo.ts does (src/render/human/__tests__/face-bake.test.ts fails until then).
+ * friend's face data, skin tone, body, or facial hair changes, or the fit and warp code does
+ * (FACE_BAKE_SOURCES in src/render/human/face-bake.ts; src/render/human/__tests__/face-bake.test.ts
+ * fails until then).
  *
  * The photos are of private people: nothing leaves this machine, and the page's data passes through
  * one temp file that is removed when the tool ends.

@@ -31,7 +31,7 @@ describe.skipIf(photoGolfers.length === 0)('baked photo faces', () => {
       const path = local(besidePhoto(def.appearance.face!, FACE_BAKE_JSON));
       expect(existsSync(path), `${path} is missing; ${AGAIN}`).toBe(true);
       const bake = JSON.parse(readFileSync(path, 'utf8')) as FaceBake;
-      expect(bake.sources, `face-shape.ts or face-photo.ts changed since the bake; ${AGAIN}`).toBe(sourcesHash());
+      expect(bake.sources, `the face fit or warp code (FACE_BAKE_SOURCES) changed since the bake; ${AGAIN}`).toBe(sourcesHash());
       expect(bake.key, `${def.id}'s face data, skin tone, or body changed since the bake; ${AGAIN}`).toBe(faceBakeKey(def, assetCounts()));
       const png = readFileSync(local(besidePhoto(def.appearance.face!, bake.photo.file)));
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([bake.photo.width, bake.photo.height]);

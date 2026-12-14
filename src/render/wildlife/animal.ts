@@ -179,6 +179,8 @@ export interface Animal {
   hw: number;
   /** Reach from the body center (m), for the never-touch margin. */
   rch: number;
+  /** How far the never-touch net moved it this update (m). */
+  nudge: number;
 }
 
 export function makeAnimal(id: number, kind: KindDef, rng: Rng, o: number): Animal {
@@ -197,7 +199,7 @@ export function makeAnimal(id: number, kind: KindDef, rng: Rng, o: number): Anim
     basis: false, fx: f, fy: f, fz: 1.5, ux: f, uy: 1.5, uz: f,
     group: null, rank: 0, role: 0, callT: -999.5, air: false, dest: 0,
     cx: f, cz: f, cr: 20.5, ch: 10.5, gs: -1, t2: f, gt: f, gyaw: f, gpitch: f,
-    gx0: 1e9, gz0: 1e9, gyaw0: f, gy0: f, gsl: f, sy0: f, sp0: 1e9, hw: f, rch: 0.5,
+    gx0: 1e9, gz0: 1e9, gyaw0: f, gy0: f, gsl: f, sy0: f, sp0: 1e9, hw: f, rch: 0.5, nudge: f,
   };
 }
 

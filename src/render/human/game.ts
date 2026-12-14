@@ -8,10 +8,11 @@
  * loading screen is still up (folded into `ready`), because the round shows one golfer at a time
  * and a program compiled on a golfer's first turn would stall that frame.
  *
- * Hair cards and beard shells draw their soft edges with alpha to coverage, which needs a
- * multisampled target. The game's scene target has none below the Ultra tier, where those
- * materials would write partial alpha into an opaque pass (beards turned gray, hair speckled); there
- * they dither by hashed alpha instead, and switch back whenever the tier changes.
+ * Hair cards draw their soft edges with alpha to coverage, which needs a multisampled target: the
+ * game's scene target has one on High and Ultra. On Low and Medium applyCoverage switches them to
+ * the hashed-alpha path, which the hair material reads as a plain cutout at a fixed threshold, with
+ * cards seen edge-on drawn in the hair's plain lit tone so the cut does not dot the silhouette, and
+ * switches back whenever the tier changes. Beards are blended shells on every tier and need neither.
  */
 import * as THREE from 'three';
 import type { GameRenderer, GolferDef } from '../../core/types';

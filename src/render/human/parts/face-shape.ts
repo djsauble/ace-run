@@ -127,9 +127,18 @@ interface Model {
   pupilL: THREE.Vector3;
   mouthV: [number, number];
   chinV: number;
+  /** The chin's surface around chinV: the photo's chin is the lowest point of its outline. */
+  chinRing: Int32Array;
 }
 
 const MOUTH_V: [number, number] = [474, 523];
+/**
+ * How far in front of the eyeball's center the fit takes the photographed pupil (meters, toward
+ * the camera). None: people look into the lens, so a pupil lies on the line from its eyeball's
+ * center to the camera and projects onto that center. Taking a forward-looking pupil instead put a
+ * turned head's eyes a few millimeters toward the nose, and the fit undid half the turn to match.
+ */
+const PUPIL_FWD = 0;
 const CHIN_V = 747;
 
 export interface FaceFit {
@@ -226,10 +235,11 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
   const model: Model = {
     pivot: h.eye.clone(),
     cand: Int32Array.from(cand),
-    pupilR: h.eyeR.clone().add(new THREE.Vector3(0, 0, -0.011)),
-    pupilL: h.eyeL.clone().add(new THREE.Vector3(0, 0, -0.011)),
+    pupilR: h.eyeR.clone().add(new THREE.Vector3(0, 0, -PUPIL_FWD)),
+    pupilL: h.eyeL.clone().add(new THREE.Vector3(0, 0, -PUPIL_FWD)),
     mouthV: MOUTH_V,
     chinV: CHIN_V,
+    chinRing: chinRing(h, pos),
   };
 
   // The pupils move as the eyeball's own vertices do: the mean of the eye proxy's references, by side.
@@ -240,7 +250,7 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
     eyeRefs[pos[v * 3] >= h.eye.x ? 0 : 1].add(v);
   }
   // Variables: each face target's delta at the points the fit reads.
-  const reads = new Set<number>([...cand, ...MOUTH_V, CHIN_V, ...eyeRefs[0], ...eyeRefs[1]]);
+  const reads = new Set<number>([...cand, ...MOUTH_V, CHIN_V, ...model.chinRing, ...eyeRefs[0], ...eyeRefs[1]]);
   const built = new Map(targetWeights(ctx.params));
   const vars: Variable[] = [];
   for (const s of STEMS) {
@@ -283,8 +293,8 @@ export function fitFaceShape(ctx: PartContext, face: FaceTextureDef, aspect: num
   applyWeights(ctx, weights, built, sRest);
   // The eyes moved with their targets: measure them again for the warp and the final pose.
   const h2 = refreshHeadShape(ctx);
-  model.pupilR.copy(h2.eyeR).z -= 0.011;
-  model.pupilL.copy(h2.eyeL).z -= 0.011;
+  model.pupilR.copy(h2.eyeR).z -= PUPIL_FWD;
+  model.pupilL.copy(h2.eyeL).z -= PUPIL_FWD;
   let warpMax = 0;
   let warp: FaceWarp | null = null;
   const warpAsk: FaceFit['warpAsk'] = [];
@@ -325,7 +335,9 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
   const weightsOf = new Float64Array(count);
   weightsOf.fill(1, 0, 4);
   weightsOf[4] = weightsOf[5] = 1.2;
-  weightsOf[6] = 0.8; weightsOf[7] = 1.6;
+  // The chin's outline is nearly level at its bottom, so where along it the lowest point lies is
+  // poorly seen, and on a turned or nodding head it is not the midline: it says little about a turn.
+  weightsOf[6] = 0.2; weightsOf[7] = 1.6;
   for (let k = 0; k < nC; k++) {
     // The outline's ends sit at the temples, where hair and ears make them least sure.
     const t = nC > 1 ? k / (nC - 1) : 0.5;
@@ -359,6 +371,24 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
       }
     }
     return pupilP;
+  };
+  // Down in the photo, across its eye line.
+  const ex = m.eyeB[0] - m.eyeA[0], ey = m.eyeB[1] - m.eyeA[1];
+  const downX = -ey / m.ipd, downY = ex / m.ipd;
+  const chinP = new THREE.Vector3();
+  /**
+   * The chin as the photo shows it: the point of the chin lowest in the picture. On a frontal face
+   * that is the menton; on a turned or nodding one it moves off the midline along the chin's curve.
+   */
+  const lowestChin = (pose: FacePose, wd: WeightDelta | null) => {
+    let best = -Infinity;
+    for (let i = 0; i < model.chinRing.length; i++) {
+      at(model.chinRing[i], wd, tmp);
+      projectPoint(pose, model.pivot, tmp.x, tmp.y, tmp.z, pt);
+      const d = pt[0] * downX + pt[1] * downY;
+      if (d > best) { best = d; chinP.copy(tmp); }
+    }
+    return chinP;
   };
   const centerOf = (pose: FacePose, wd: WeightDelta | null): [number, number] => {
     const e = projectPoint(pose, model.pivot, model.pivot.x, model.pivot.y, model.pivot.z, [0, 0]);
@@ -409,7 +439,7 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
     put(2, pupil(PUPIL_L, wd), m.eyeB);
     const ma = at(model.mouthV[0], wd, new THREE.Vector3()).add(at(model.mouthV[1], wd, tmp)).multiplyScalar(0.5);
     put(4, ma, m.mouth);
-    put(6, at(model.chinV, wd, new THREE.Vector3()), m.chin);
+    put(6, lowestChin(pose, wd), m.chin);
     const c = centerOf(pose, wd);
     silhouette(pose, wd, c);
     for (let k = 0; k < nC; k++) {
@@ -434,6 +464,20 @@ function createEvaluator(model: Model, m: PhotoMarks, pos: Float32Array): Evalua
       return Math.sqrt(e / ww);
     },
   };
+}
+
+/** Head vertices on the chin's curve: within a few centimeters of the menton, below the lips. */
+function chinRing(h: HeadShape, pos: Float32Array): Int32Array {
+  const cx = pos[CHIN_V * 3], cy = pos[CHIN_V * 3 + 1], cz = pos[CHIN_V * 3 + 2];
+  const R = 0.03 * h.k;
+  const out: number[] = [CHIN_V];
+  for (const v of h.headVerts) {
+    if (v === CHIN_V || h.isEar[v]) continue;
+    const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+    if (y > h.mouth.y - 0.015 * h.k) continue;
+    if (Math.hypot(x - cx, y - cy, z - cz) < R) out.push(v);
+  }
+  return Int32Array.from(out);
 }
 
 /* ───────────────────────────── Pose solve ───────────────────────────── */
@@ -616,8 +660,8 @@ function warpControls(h: HeadShape, pivot: THREE.Vector3, pose: FacePose, m: Pho
     const a = here(p), b = toPlane(q);
     ctrl.push({ x: p.x - pivot.x, y: p.y - pivot.y, dx: keepX ? 0 : b[0] - a[0], dy: keepY ? 0 : b[1] - a[1], r });
   };
-  const pR = h.eyeR.clone().add(new THREE.Vector3(0, 0, -0.011));
-  const pL = h.eyeL.clone().add(new THREE.Vector3(0, 0, -0.011));
+  const pR = h.eyeR.clone().add(new THREE.Vector3(0, 0, -PUPIL_FWD));
+  const pL = h.eyeL.clone().add(new THREE.Vector3(0, 0, -PUPIL_FWD));
   // Eye spacing only: the eye line's height is the pose's to fit.
   add(pR, m.eyeA, 0.022, false, true);
   add(pL, m.eyeB, 0.022, false, true);

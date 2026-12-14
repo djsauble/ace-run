@@ -66,6 +66,9 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
     setGolfer(position: Vec3 | null) {
       wildlife?.setGolfer(position);
     },
+    setPace(k: number) {
+      wildlife?.setPace(k);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

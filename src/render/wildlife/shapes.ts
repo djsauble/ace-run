@@ -7,7 +7,9 @@
 export type V3 = readonly [number, number, number];
 
 /** Which surface a painted vertex is on, for the paint functions. */
-export type Part = 'body' | 'neck' | 'head' | 'bill' | 'pouch' | 'wingTop' | 'wingBottom' | 'tail' | 'leg' | 'eye' | 'ear' | 'crest' | 'snout';
+export type Part =
+  | 'body' | 'neck' | 'head' | 'bill' | 'pouch' | 'wingTop' | 'wingBottom' | 'tail' | 'leg' | 'eye' | 'ear' | 'crest' | 'snout'
+  | 'nose' | 'eyeShine' | 'antler';
 
 /**
  * Paints a vertex. `u` runs along the part (body: rear 0 to front 1; wing: shoulder 0 to tip 1;
@@ -46,6 +48,67 @@ export interface MammalSpec {
   legs: { front: V3; frontLen: number; hind: V3; hindLen: number; r: number; foot: number; hindFoot: number; sprawl: number };
   eye: { r: number; color: string };
   paint: Paint;
+  /** The detailed body plan the rebuilt mammals are made from; the fields above are derived from it. */
+  form?: MammalForm;
+  /** Bounding (rabbits, squirrels) or walking and stotting on two-jointed legs (deer). */
+  gait?: 'bound' | 'walk';
+}
+
+/** [half width, half height above the center line, half height below it] (m). */
+export type R3 = readonly [number, number, number];
+/** [half width, half depth] (m). */
+export type R2 = readonly [number, number];
+
+/**
+ * A mammal as lofted parts in model space (left side for paired parts). Paint gets `u` along each
+ * part and `v` around it: 0 on top (or the front of a leg, the hollow of an ear), 0.25 on the
+ * outside, 0.5 underneath, 0.75 on the inside.
+ */
+export interface MammalForm {
+  /** Ring segments around the torso. */
+  seg: number;
+  /** Ground under the feet, relative to the body center (negative). */
+  ground: number;
+  /** Fur: how much the torso's and the tail's rings are roughened, as a fraction of their radius. */
+  fur: number;
+  tailFur: number;
+  /** The tail is grizzled hair by hair, which the far shape paints as one average per ring. */
+  tailGrizzle?: boolean;
+  /** Torso rings, rump to chest: [z, center y, half width, half height above, half height below]. */
+  torso: readonly (readonly [number, number, number, number, number])[];
+  /** Neck from inside the chest to the back of the skull, its [half width, half depth], and where it turns. */
+  neck: { pts: readonly V3[]; r: readonly R2[]; pivot: V3 };
+  /** Head from the back of the skull to the nose. */
+  head: { pts: readonly V3[]; r: readonly R3[] };
+  nose: { c: V3; r: V3 };
+  eye: { c: V3; r: number };
+  /** Ear root, the way it points, the way its hollow faces, length, width, and how deep it cups. */
+  ear: { base: V3; dir: V3; open: V3; len: number; w: number; cup: number };
+  tail: { pts: readonly V3[]; r: readonly R2[] };
+  /** Legs from the shoulder or hip to the toe; the lower leg folds at point `joint`. */
+  front: { pts: readonly V3[]; r: readonly R2[]; joint: number };
+  hind: { pts: readonly V3[]; r: readonly R2[]; joint: number };
+  /** Thigh and shoulder muscle, moving with the tops of the legs. */
+  haunch: { c: V3; r: V3 };
+  shoulder: { c: V3; r: V3 };
+  /** The head's nodding joint (deer). */
+  atlas?: V3;
+  /** Branches from the skull, as polylines (left side), drawn only on an antlered animal. */
+  antlers?: { pts: readonly (readonly V3[])[]; r0: number; r1: number; root: V3 };
+  /**
+   * How the lower legs fold with the bounding stride: front with the swing and the lift, hind with
+   * the swing, hind with the lift, and how far each folds when sitting up.
+   */
+  fold: { front: R2; hind: R2; sit: R2 };
+  /** How far the legs turn when it sits up, front and hind (rad, positive back). */
+  sitAngle: R2;
+  /** How much of a leg's swing its thigh or shoulder muscle follows. */
+  muscle: number;
+  /**
+   * Where a part lies almost on the torso, it takes the torso's own drawn color and shading, so the
+   * two surfaces crossing each other show no seam.
+   */
+  seamless?: boolean;
 }
 
 export type Spec = BirdSpec | MammalSpec;
@@ -417,94 +480,7 @@ export const QUAIL: BirdSpec = {
 
 /* ────────────────────────────── Mammals ─────────────────────────────── */
 
-export const SQUIRREL: MammalSpec = {
-  rig: 'mammal',
-  body: { z0: -0.105, z1: 0.07, w: 0.082, h: 0.085, hump: 0.012, rumpLift: 0.005 },
-  spine: [0, 0.01, -0.01],
-  head: { neck: [0, 0.015, 0.06], c: [0, 0.03, 0.105], r: [0.029, 0.029, 0.037], snout: 0.03, snoutR: 0.016 },
-  ears: { base: [0.016, 0.052, 0.094], len: 0.024, w: 0.016 },
-  tail: { base: [0, 0.02, -0.1], len: 0.26, r0: 0.024, r1: 0.05, r2: 0.03, lift: 0.25 },
-  legs: { front: [0.024, -0.02, 0.045], frontLen: 0.048, hind: [0.03, -0.015, -0.062], hindLen: 0.053, r: 0.011, foot: 0.018, hindFoot: 0.05, sprawl: 0 },
-  eye: { r: 0.0065, color: '#0a0a0a' },
-  paint(part, u, v) {
-    switch (part) {
-      case 'body':
-        return v > 0.34 && v < 0.66 ? '#cfc8ba' : u > 0.5 ? '#6e675d' : '#655f56';
-      case 'head':
-        return v > 0.4 && v < 0.6 ? '#c4bdaf' : '#6e675d';
-      case 'snout':
-        return '#6a6359';
-      case 'ear':
-        return '#7a7268';
-      case 'tail':
-        // Grizzled gray-brown with a frosted fringe on the outer hairs of the plume.
-        return u < 0.12 ? '#625c53' : (v > 0.18 && v < 0.32) || (v > 0.68 && v < 0.82) ? '#a39d92' : '#6f695f';
-      case 'leg':
-        return '#5f594f';
-      default:
-        return '#0a0a0a';
-    }
-  },
-};
-
-export const RABBIT: MammalSpec = {
-  rig: 'mammal',
-  body: { z0: -0.17, z1: 0.1, w: 0.13, h: 0.13, hump: 0.02, rumpLift: 0.015 },
-  spine: [0, 0.02, -0.03],
-  head: { neck: [0, 0.035, 0.08], c: [0, 0.052, 0.14], r: [0.043, 0.044, 0.055], snout: 0.03, snoutR: 0.027 },
-  ears: { base: [0.017, 0.088, 0.12], len: 0.072, w: 0.034 },
-  tail: { base: [0, 0.035, -0.17], len: 0.05, r0: 0.026, r1: 0.032, r2: 0.012, lift: 0.9 },
-  legs: { front: [0.03, -0.035, 0.065], frontLen: 0.06, hind: [0.045, -0.03, -0.09], hindLen: 0.065, r: 0.012, foot: 0.022, hindFoot: 0.08, sprawl: 0 },
-  eye: { r: 0.009, color: '#120c08' },
-  paint(part, u, v) {
-    switch (part) {
-      case 'body':
-        // The cottontail's rufous patch is on the nape, not the chest.
-        return v > 0.34 && v < 0.66 ? '#ebe6da' : u > 0.8 && (v < 0.15 || v > 0.85) ? '#9a6c44' : '#8b7659';
-      case 'head':
-        return v > 0.4 && v < 0.6 ? '#d9cfbe' : '#867055';
-      case 'snout':
-        return '#9a8466';
-      case 'ear':
-        return u > 0.86 ? '#3a3028' : v > 0.3 && v < 0.7 ? '#b89478' : '#7e6a52';
-      case 'tail':
-        return '#f4f2ec';
-      case 'leg':
-        return '#9a7a56';
-      default:
-        return '#120c08';
-    }
-  },
-};
-
-export const JACKRABBIT: MammalSpec = {
-  rig: 'mammal',
-  body: { z0: -0.22, z1: 0.13, w: 0.15, h: 0.155, hump: 0.025, rumpLift: 0.02 },
-  spine: [0, 0.025, -0.04],
-  head: { neck: [0, 0.045, 0.11], c: [0, 0.068, 0.18], r: [0.046, 0.048, 0.064], snout: 0.034, snoutR: 0.029 },
-  ears: { base: [0.02, 0.108, 0.16], len: 0.15, w: 0.046 },
-  tail: { base: [0, 0.045, -0.22], len: 0.07, r0: 0.024, r1: 0.026, r2: 0.012, lift: 0.7 },
-  legs: { front: [0.034, -0.045, 0.09], frontLen: 0.11, hind: [0.05, -0.03, -0.12], hindLen: 0.105, r: 0.014, foot: 0.03, hindFoot: 0.12, sprawl: 0 },
-  eye: { r: 0.01, color: '#1a1208' },
-  paint(part, u, v) {
-    switch (part) {
-      case 'body':
-        return v > 0.34 && v < 0.66 ? '#ece6d8' : '#9d8d72';
-      case 'head':
-        return v > 0.4 && v < 0.6 ? '#ddd3c0' : '#958568';
-      case 'snout':
-        return '#a39377';
-      case 'ear':
-        return u > 0.82 ? '#141210' : v > 0.3 && v < 0.7 ? '#c7a88e' : '#9a8a70';
-      case 'tail':
-        return v > 0.6 || v < 0.4 ? '#161412' : '#ece6d8';
-      case 'leg':
-        return '#a6967a';
-      default:
-        return '#1a1208';
-    }
-  },
-};
+/* The squirrel, the rabbits, and the deer are in mammalShapes.ts. */
 
 export const LIZARD: MammalSpec = {
   rig: 'lizard',
