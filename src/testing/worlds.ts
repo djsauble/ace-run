@@ -1,15 +1,17 @@
 /**
  * A hand-built HoleWorld for tests and debug scenes. No course generator: the ground is a plane
- * (flat or uniformly sloped) with optional trees, rocks, a rectangular pond, and OB rectangles.
- * Every HoleWorld method is exact, so physics, rules, and AI tests can reason about it.
+ * (flat or uniformly sloped) with optional trees, rocks, walls, a rectangular pond, and OB
+ * rectangles. Every HoleWorld method is exact, so physics, rules, and AI tests can reason about it.
+ * Walls are cut into boxes by the same function the course builder uses, with the same wallsNear.
  */
 import { SURFACE_TYPES } from '../core/constants';
 import { dirToHeading, headingToDir } from '../core/math';
 import type {
   HoleGrid, HoleWorld, ObRegion, RockInstance, SpeciesId, SurfaceType, TeeId, TeePlacement, ThemeId, TreeInstance,
-  Vec2, Vec3,
+  Vec2, Vec3, WallDef,
 } from '../core/types';
 import { SPECIES } from '../course/species';
+import { cutWalls, WALL_GROUND_PAD_M, WallIndex, wallSurface } from '../course/walls';
 
 export interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
 
@@ -38,6 +40,11 @@ export interface TestWorldOptions {
   patches?: { x: number; z: number; radius: number; surface: SurfaceType }[];
   trees?: TestTree[];
   rocks?: TestRock[];
+  /**
+   * Walls, railings, and posts, in hole meters. Cut into boxes as a real hole's are (`cutWalls`), so
+   * `world.walls[k].wall` is the index here. The ground under each reads `rock` (stone) or `path`.
+   */
+  walls?: WallDef[];
   /** A rectangular pond. `level` is the world height of the water surface. The bed sits `depth` (default 0.6) below it. */
   pond?: Rect & { level: number; depth?: number };
   ob?: (Rect & { kind?: 'ob' | 'hazard'; label?: string })[];
@@ -114,9 +121,14 @@ export function makeTestWorld(opts: TestWorldOptions = {}): HoleWorld {
     return Math.abs(along) <= TEE_L / 2 && Math.abs(side) <= TEE_W / 2;
   };
 
+  const walls = cutWalls(opts.walls, heightAt);
+  const wallIndex = new WallIndex(walls);
+  const wallScratch: typeof walls = [];
+
   const surfaceAt = (x: number, z: number): SurfaceType => {
     if (pond && inRect(pond, x, z)) return 'water';
     if (inTeePad(x, z)) return 'tee';
+    if (walls.length && wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch).length) return wallSurface(wallScratch[0].kind);
     let s: SurfaceType = base;
     if (greenRadius > 0 && Math.hypot(x - basketXZ.x, z - basketXZ.z) <= greenRadius) s = 'green';
     for (const p of opts.patches ?? []) {
@@ -228,6 +240,7 @@ export function makeTestWorld(opts: TestWorldOptions = {}): HoleWorld {
     grid,
     trees,
     rocks,
+    walls,
     water: pond ? [{ kind: 'pond', level: pond.level, polygon: rectPolygon(pond) }] : [],
     obRegions,
     mandos: [],
@@ -239,6 +252,7 @@ export function makeTestWorld(opts: TestWorldOptions = {}): HoleWorld {
     waterLevelAt,
     treesNear: (x, z, radius, out) => treeHash.near(x, z, radius, out),
     rocksNear: (x, z, radius, out) => rockHash.near(x, z, radius, out),
+    wallsNear: (x, z, radius, out) => wallIndex.near(x, z, radius, out),
     pathInfo,
   };
 }

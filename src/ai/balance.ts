@@ -248,8 +248,8 @@ export function evaluateTargets(cells: CellStats[]): TargetRow[] {
     out.push(row('Putting', 'Amateur casual: C2 (10–20 m)', '18% to 35%', has ? pct(sum((c) => c.c2Makes), sum((c) => c.c2Tries)) : null, (x) => x >= 18 && x <= 35, fmtPct));
   }
 
-  const fw: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75] };
-  const obMax: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5 };
+  const fw: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65] };
+  const obMax: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5 };
   for (const theme of ['forest', 'links', 'desert'] as ThemeId[]) {
     const cs = acCells.filter((c) => c.theme === theme);
     const [lo, hi] = fw[theme];

@@ -95,6 +95,10 @@ const MIX: Record<ThemeId, ThemeMix> = {
   // Dry: gusty, with sand hiss and a whistle over rock. With no creek or sea under it, calm air
   // measured 15 LU under the other beds at the old 0.02 hiss floor; a little more air remains.
   desert: { gust: 0.5, gustRates: [0.071, 0.17, 0.031], hiss: { type: 'bandpass', f: 1800, q: 0.7, base: 0.045, wind: 0.14 }, windBase: 0.04 },
+  // Placeholder: borrowed from forest until the urban look is built.
+  get urban(): ThemeMix { return MIX.forest; },
+  // Placeholder: borrowed from links until the highlands look is built.
+  get highlands(): ThemeMix { return MIX.links; },
 };
 
 export function createBed(
@@ -296,7 +300,13 @@ export function createBed(
     }
   };
 
-  const gap: Record<ThemeId, [number, number]> = { forest: [4, 12], links: [7, 16], desert: [9, 20] };
+  const gap: Record<ThemeId, [number, number]> = {
+    forest: [4, 12], links: [7, 16], desert: [9, 20],
+    // Placeholder: borrowed from forest until the urban look is built.
+    urban: [4, 12],
+    // Placeholder: borrowed from links until the highlands look is built.
+    highlands: [7, 16],
+  };
 
   return {
     theme,

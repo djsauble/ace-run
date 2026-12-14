@@ -8,14 +8,16 @@ import { createNoise2D } from '../core/noise';
 import { hashSeed } from '../core/rng';
 import type {
   CourseDef, HoleDef, HoleGrid, HoleWorld, MandoGate, ObRegion, RockInstance, SurfaceType, TeeId, TeePlacement, TreeInstance,
-  Vec2, Vec3,
+  Vec2, Vec3, WallBox,
 } from '../core/types';
 import { makeLattice, pointInPolygon, polygonBox } from './geom';
 import { ItemHash } from './hash';
 import { buildPath, type PathHit, type PathModel } from './path';
+import type { PavingModel } from './paving';
 import { buildGround, compileFeatures, makeRelief, newGroundSample, TEE_HALF_L, TEE_HALF_W, type GroundModel } from './terrain';
 import { THEMES, type ThemeDef } from './themes';
 import { growVegetation, type DroppedSingle } from './vegetation';
+import { cutWalls, WALL_GROUND_PAD_M, wallBoxCorners, wallBoxDistance, WallIndex, wallSurface } from './walls';
 import { buildWater, newWaterRec, waterReliefMask, WET_MARGIN_M, type WaterModel } from './water';
 
 export const TEE_WIDTH_M = TEE_HALF_W * 2;
@@ -43,6 +45,15 @@ export interface WorldInternals {
   /** Signed distance outside the ragged fairway edge, and the rough edge, per node (negative inside). */
   fairwayMargin: Float32Array;
   roughMargin: Float32Array;
+  /** Paved strips, for exact edges; null when the hole has none. */
+  paving: PavingModel | null;
+  /**
+   * Signed distance from the nearest paving edge per node (negative on the paving), capped at 4 m.
+   * Null when the hole has no paving.
+   */
+  pavingMargin: Float32Array | null;
+  /** The bucket grid behind wallsNear. */
+  wallIndex: WallIndex;
   droppedSingles: DroppedSingle[];
   /** Trees from this index on are hand-placed singles. */
   firstSingle: number;
@@ -109,6 +120,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   const ground = buildGround({
     path, relief, features, roughness: hole.terrain?.roughness ?? 1, fairwayRelief: theme.fairwayRelief,
     reliefMask: hole.water?.length ? waterReliefMask(hole.water, bounds) : undefined,
+    paving: hole.paving,
   });
 
   const proHeading = dirToHeading(hole.path[1].x - hole.path[0].x, hole.path[1].z - hole.path[0].z);
@@ -248,6 +260,12 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
     }
   }
 
+  /* 7. Walls, on the finished ground. */
+  const walls: WallBox[] = cutWalls(hole.walls, heightAt);
+  const wallIndex = new WallIndex(walls);
+  const wallScratch: WallBox[] = [];
+  const nearWall = (x: number, z: number, r: number) => wallIndex.near(x, z, r, wallScratch).length > 0;
+
   /* Tees. */
   const teeAt =(x: number, z: number, heading: number): TeePlacement => ({
     x, y: heightAt(x, z), z, heading, width: TEE_WIDTH_M, length: TEE_LENGTH_M,
@@ -284,6 +302,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
     grid: { ox: bounds.minX, oz: bounds.minZ, cols, rows, shore, wet, slope },
     path, tees: [tees.pro, tees.am], basket: basketXZ, greenRadius,
     heightAt, inWater: (x, z) => water.contains(x, z), fairwayEdge,
+    nearWall: walls.length ? nearWall : undefined, paving: ground.paving,
   });
   const trees: TreeInstance[] = veg.trees;
   const rocks: RockInstance[] = veg.rocks;
@@ -303,9 +322,21 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   const rockScratch: RockInstance[] = [];
   const codes = {
     rock: S('rock'), sand: S('sand'), bank: S(theme.bank), fairway: S('fairway'), rough: S('rough'),
-    water: S('water'), tee: S('tee'), green: S('green'),
+    water: S('water'), tee: S('tee'), green: S('green'), path: S('path'),
   };
   const maxRock = rocks.reduce((mx, k) => Math.max(mx, k.radius), 0);
+  // On the moor, bare granite rings each boulder.
+  const boulderBeds = theme.id === 'highlands';
+  const nearBoulder = (x: number, z: number): boolean => {
+    for (const k of rockHash.near(x, z, 1.2 + 0.6 * maxRock, rockScratch)) {
+      if (Math.hypot(k.x - x, k.z - z) < k.radius * 1.6 + 0.5 + 0.5 * edgeB(x / 3, z / 3)) return true;
+    }
+    return false;
+  };
+  const paving = ground.paving;
+  const pavingMargin = paving ? new Float32Array(N) : null;
+  // What lies under paving and wall footprints, for exact edges in surfaceAt.
+  const bare = paving || walls.length ? new Uint8Array(N) : null;
   // Sand circles paint only the nodes inside their own box; a long wash can hold dozens of circles.
   const onSand = new Uint8Array(N);
   for (const sd of sand) {
@@ -351,26 +382,70 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
       else if (beach[i] < 17 && beach[i] < 14 + 2.5 * edgeA(x / 8, z / 8)) u = codes.sand;
       else if (slope[i] > theme.rockSlopeDeg - 4 && slope[i] > theme.rockSlopeDeg + 4 * edgeC(x / 9, z / 9)) u = codes.rock;
       else if (onFairway) u = codes.fairway;
+      else if (boulderBeds && maxRock > 0 && nearBoulder(x, z)) u = codes.rock;
       else if (rm <= 0) u = codes.rough;
-      else if (theme.id === 'forest') {
-        let open = false;
-        for (const cl of clearings) {
-          const dd = Math.hypot(x - cl.x, z - cl.z);
-          if (dd < cl.radius + 1.5 && dd < cl.radius + 1.5 * edgeB(x / 6, z / 6)) open = true;
+      else {
+        switch (theme.id) {
+          case 'forest': {
+            let open = false;
+            for (const cl of clearings) {
+              const dd = Math.hypot(x - cl.x, z - cl.z);
+              if (dd < cl.radius + 1.5 && dd < cl.radius + 1.5 * edgeB(x / 6, z / 6)) open = true;
+            }
+            u = open ? codes.rough : offCode;
+            break;
+          }
+          case 'links':
+            // Blowouts: bare sand on exposed dune faces.
+            u = slope[i] > 11 && patchN(x / 48, z / 48) > 0.5 ? codes.sand : offCode;
+            break;
+          case 'desert':
+            if (washLat && washLat.sample(x, z) > 0.5) u = codes.sand;
+            else u = slope[i] > 6 && patchN(x / 26, z / 26) > 0.55 ? codes.rock : offCode;
+            break;
+          case 'urban':
+            // Park grass all the way out: no rock patches and no sand of its own.
+            u = offCode;
+            break;
+          case 'highlands':
+            // Heather. Its rock is on steep ground and in beds round the boulders, painted above.
+            u = offCode;
+            break;
+          default:
+            u = unknownTheme(theme.id);
         }
-        u = open ? codes.rough : offCode;
-      } else if (theme.id === 'links') {
-        // Blowouts: bare sand on exposed dune faces.
-        u = slope[i] > 11 && patchN(x / 48, z / 48) > 0.5 ? codes.sand : offCode;
-      } else if (washLat && washLat.sample(x, z) > 0.5) {
-        u = codes.sand;
-      } else {
-        u = slope[i] > 6 && patchN(x / 26, z / 26) > 0.55 ? codes.rock : offCode;
+      }
+      if (bare) bare[i] = u;
+      if (pavingMargin) {
+        const pm = paving!.margin(x, z, 4);
+        pavingMargin[i] = pm;
+        if (pm <= 0) u = codes.path;
       }
       under[i] = u;
       const nearTee = Math.abs(x - tees.pro.x) + Math.abs(z - tees.pro.z) < teeReach * 1.5 || Math.abs(x - tees.am.x) + Math.abs(z - tees.am.z) < teeReach * 1.5;
       const nearGreen = Math.abs(x - basketXZ.x) <= greenRadius && Math.abs(z - basketXZ.z) <= greenRadius;
       surface[i] = inWater[i] ? codes.water : nearTee && inTeePad(x, z) ? codes.tee : nearGreen && inGreen(x, z) ? codes.green : u;
+    }
+  }
+
+  /* The ground under each wall: its footprint plus a margin, widened past half a cell's diagonal
+     so the node nearest any point of a wall is painted and a thin railing leaves an unbroken line. */
+  const wallReach = WALL_GROUND_PAD_M + 0.6;
+  for (const b of walls) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [cx, cz] of wallBoxCorners(b, wallReach)) {
+      x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); z0 = Math.min(z0, cz); z1 = Math.max(z1, cz);
+    }
+    const c0 = Math.max(0, Math.ceil((x0 - bounds.minX) / cell)), c1 = Math.min(cols - 1, Math.floor((x1 - bounds.minX) / cell));
+    const r0 = Math.max(0, Math.ceil((z0 - bounds.minZ) / cell)), r1 = Math.min(rows - 1, Math.floor((z1 - bounds.minZ) / cell));
+    const wc = S(wallSurface(b.kind));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (wallBoxDistance(b, bounds.minX + c * cell, bounds.minZ + r * cell) > wallReach) continue;
+        const i = r * cols + c;
+        under[i] = wc;
+        if (surface[i] !== codes.water && surface[i] !== codes.tee && surface[i] !== codes.green) surface[i] = wc;
+      }
     }
   }
 
@@ -452,6 +527,7 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
     grid,
     trees,
     rocks,
+    walls,
     water: water.bodies,
     obRegions,
     mandos,
@@ -474,12 +550,17 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
       if (inGreen(x, z)) return 'green';
       const c = Math.round((x - bounds.minX) / cell);
       const r = Math.round((z - bounds.minZ) / cell);
-      return SURFACE_TYPES[under[r * cols + c]];
+      if (!bare) return SURFACE_TYPES[under[r * cols + c]];
+      // Walls and paving have exact edges; under them the raster is widened to whole nodes.
+      if (walls.length && wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch).length) return wallSurface(wallScratch[0].kind);
+      if (paving && paving.margin(x, z, 1) <= 0) return 'path';
+      return SURFACE_TYPES[bare[r * cols + c]];
     },
     obAt,
     waterLevelAt: wetLevel,
     treesNear: (x, z, radius, out) => treeHash.near(x, z, radius, out),
     rocksNear: (x, z, radius, out) => rockHash.near(x, z, radius, out),
+    wallsNear: (x, z, radius, out) => wallIndex.near(x, z, radius, out),
     pathInfo(x, z) {
       const h = path.info(x, z, { along: 0, offset: 0, halfWidth: 0, dist: 0 });
       return { along: h.along, offset: h.offset, halfWidth: h.halfWidth };
@@ -487,9 +568,13 @@ export function buildUncached(course: CourseDef, holeNumber: number): HoleWorld 
   };
 
   INTERNALS.set(world, {
-    hole, theme, path, ground, water, heightFn, slope, under, pathDist, fairwayMargin, roughMargin,
+    hole, theme, path, ground, water, heightFn, slope, under, pathDist, fairwayMargin, roughMargin, paving, pavingMargin, wallIndex,
     droppedSingles: veg.droppedSingles, firstSingle: veg.firstSingle, amAlong, buildMs: now() - t0, phases,
   });
   lap('finish');
   return world;
+}
+
+function unknownTheme(theme: never): never {
+  throw new Error(`no ground painting for theme ${String(theme)}`);
 }

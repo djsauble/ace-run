@@ -5,4 +5,9 @@ export { buildHoleWorld, worldInternals, type WorldInternals } from './world';
 export { drawHoleMap, holeMapFrame, surfaceColor, type HoleMapOptions, type MapFrame } from './holemap';
 export { drawReliefMap, SLOPE_CLASSES, type ReliefInfo, type ReliefMapOptions } from './relief';
 export { validateCourse, validateHole, formatCourseTable, PAR_LENGTH, type CourseValidation, type HoleCheck } from './validate';
-export { STRESS_COURSE, stressCourse } from './stress';
+export { STRESS_COURSE, STRESS_THEMES, stressCourse } from './stress';
+export {
+  cutWall, cutWalls, WALL_BOX_MAX_M, WALL_BOX_MIN_M, WALL_GROUND_PAD_M, WALL_STEP_M, WALL_THICKNESS, wallBoxCorners, wallBoxDistance,
+  WallIndex, wallLength, wallSurface, wallThickness,
+} from './walls';
+export { isMarshHazard } from './holemap';

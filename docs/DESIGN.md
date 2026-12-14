@@ -16,7 +16,7 @@ This document is the source of truth for the build. `src/core/types.ts` holds th
 
 ### Scope for v1
 
-- Three courses, 18 holes each: Cedar Hollow (forest), Saltgrass Links (coast), Copper Mesa (desert).
+- Five courses, 18 holes each, one at each difficulty: Foundry Park (a city park), Saltgrass Links (coast), Cedar Hollow (forest), Copper Mesa (desert), and Stag Moor (Scottish highlands).
 - Eight roster golfers with different strengths and looks. Left- and right-handed.
 - Eighteen discs. Each golfer carries ten.
 - Modes: stroke play, match play, skins, and practice. One to four players, pass-and-play, each on their own device and difficulty.
@@ -262,6 +262,7 @@ Flight time for a full drive is 5–8 s with an apex of 6–12 m. These must als
 - **Canopies.** Cones for conifers, ellipsoids for broadleafs. Inside a canopy each meter carries a `branchiness` chance of a branch strike that takes 30–80% of the speed and deflects the disc, plus light leaf drag. Seeded. With `ideal: true` there are no random strikes. Emit `foliage`.
 - **Shrubs.** Soft and low. They stop discs.
 - **Rocks.** Squashed spheres, hard and bouncy. Emit `rock`.
+- **Walls.** Solid boxes from `world.wallsNear`: brick and stone walls, railings, and posts. The disc is swept against each box from one step to the next, so a fast disc cannot tunnel through a thin railing. Reflect about the face it meets, with friction, spin loss, and a little seeded scatter. Stone and brick are hard and dead (restitution near 0.3); a railing or a post gives a little more (0.45). An opening is simply no box: a disc flies through a gateway or a window if it fits. A disc never rests on top of a wall: the top sheds it to the nearer side. Emit `wall` with the box's id.
 - **Water.** Below `waterLevelAt`, heavy drag, a `water` event, and the disc settles. `rest.inWater` is true.
 
 ### Basket
@@ -360,7 +361,7 @@ The player sees the golfer from behind, the hole ahead, and the preview. They ca
 
 `predictFlight` simulates the shot thrown perfectly at a given power, with `ideal: true`. It must run in under 4 ms so the arc follows the stick. Recompute when the setup changes. Until the player swings, the preview flies the setup in hand at the power tick (see "The power tick").
 
-What shows depends on `difficulty.preview`: `full` draws the arc with wind, the landing ring, and the rest marker. `noWind` draws the same from a no-wind simulation. `landing` draws only a landing ring from a no-wind simulation. `none` draws a short aim line. A blocked path ends in a red marker at the trunk or rock.
+What shows depends on `difficulty.preview`: `full` draws the arc with wind, the landing ring, and the rest marker. `noWind` draws the same from a no-wind simulation. `landing` draws only a landing ring from a no-wind simulation. `none` draws a short aim line. A blocked path ends in a red marker at the trunk, rock, or wall.
 
 ### Caddie
 
@@ -368,6 +369,7 @@ What shows depends on `difficulty.preview`: `full` draws the arc with wind, the 
 
 - Target: the basket when a perfect throw can reach it. Otherwise the farthest fairway point the golfer can reach that leaves a clear next shot. Use `world.path`.
 - Search discs, power, hyzer, and heading with `predictFlight`. Score by distance left to the target, with penalties for OB, water, blocked paths, and rough.
+- A wall blocks a line as a trunk does. The caddie plays over a low wall, through an opening, or around an end, and never asks for a roller or a skip into one.
 - Prefer the golfer's `preferredStyle`. Use the other when the shape needs it.
 - Inside circle 2, return `solvePutt`.
 - It must finish in under 150 ms for a full throw.
@@ -404,9 +406,9 @@ Inside circle 2 the shot type defaults to putt. `solvePutt` finds the heading, l
 - **Scoring.** Each throw is a stroke. Penalties add strokes.
 - **OB.** Resting on OB ground or in water costs one stroke. The next lie is where the disc last crossed in bounds, one meter inside the line, or the hole's drop zone if it has one. Find the crossing by walking the throw samples back from rest.
 - **Hazard.** One stroke. Play it where it lies.
-- **Free relief.** A disc at rest inside a shrub or sage, or within 0.3 m of a trunk or a rock, cannot be thrown from where it lies. The lie moves, at no cost, to the nearest playable spot within 8 m.
-  - *Every spot* is no nearer the basket, in bounds, dry, and of the same hazard status (a hazard lie stays in its hazard, penalty and all). The straight walk to it crosses no OB, water, or hazard edge. It has 0.6 m of air to every shrub, trunk, and rock.
-  - *A playable spot* also has room to stand and an open line, for a throw toward the basket or toward the fairway 30 m ahead. Room to stand is a half-meter circle 0.8 m behind the lie, free of obstacles, in bounds, and dry, on ground of 20° or less. (The circle may reach into a hazard; only the lie counts.) An open line is a flight's first 8 m, from 1 m up and rising at 9°, that meets no shrub, trunk, low crown, rock, or rising ground. It is checked from the lie itself, so a release inside a low crown is not an open line, and it stops at the basket when the basket is nearer. Every obstacle counts as a quarter meter wider on both sides, the release's own offset, because relief does not know which hand will throw.
+- **Free relief.** A disc at rest inside a shrub or sage, or within 0.3 m of a trunk, a rock, or a wall, cannot be thrown from where it lies. The lie moves, at no cost, to the nearest playable spot within 8 m.
+  - *Every spot* is no nearer the basket, in bounds, dry, and of the same hazard status (a hazard lie stays in its hazard, penalty and all). The straight walk to it crosses no OB, water, or hazard edge, and no wall: relief never carries a lie to the far side of one. It has 0.6 m of air to every shrub, trunk, rock, and wall.
+  - *A playable spot* also has room to stand and an open line, for a throw toward the basket or toward the fairway 30 m ahead. Room to stand is a half-meter circle 0.8 m behind the lie, free of obstacles, in bounds, and dry, on ground of 20° or less. (The circle may reach into a hazard; only the lie counts.) An open line is a flight's first 8 m, from 1 m up and rising at 9°, that meets no shrub, trunk, low crown, rock, wall, or rising ground. It is checked from the lie itself, so a release inside a low crown is not an open line, and it stops at the basket when the basket is nearer. Every obstacle counts as a quarter meter wider on both sides, the release's own offset, because relief does not know which hand will throw.
   - *The search* rings outward a quarter meter at a time, tries spots a quarter meter apart along each ring, and starts each ring straight back from the basket. A playable spot anywhere in reach beats a lesser one nearer by. Among playable spots, one with an open line to the basket beats a nearer one that is open only toward the fairway, if it is no more than 2 m farther. With nothing playable, the lie goes to the nearest spot with room to stand; with none of those, to the nearest clear one; and with nothing clear, the disc is played where it lies.
   - A putt that will be given gets no relief. Nor does a lie that is merely behind a tree.
   - `ObstacleRelief` (from `game`) says where the disc lay, where the lie went, what it was in, and which kind of spot it found. The numbers live in `TUNING.lie`.
@@ -421,7 +423,7 @@ Inside circle 2 the shot type defaults to putt. `solvePutt` finds the heading, l
 - **Practice.** One player, no totals that matter, and `retry()` puts the disc back.
 - **Wind.** `rollWind(config.wind, seed)` sets the day. Each hole nudges heading and speed a little. `wind()` builds the field for the hole with the hole's exposure.
 - **Stats.** Fill `PlayerStats` as throws resolve. A fairway hit is a tee shot on a par 4 or 5 that rests on fairway or green. C1X is 3.3–10 m. C2 is 10–20 m. A scramble is par or better after missing the fairway.
-- **Callouts.** Fill `ThrowOutcome.callouts` from the result: `ace`, score names when holed, `parked` (rests within 3 m from outside circle 2), `chains`, `spitOut` (hit chains but not holed), `longPutt` (holed from beyond 10 m), `throwIn` (holed from beyond 20 m), `ob`, `water`, `mando`, `treeHit`, `skip`, `bigDrive` (over 130 m), `fairway`, `gimme`, `pickup`.
+- **Callouts.** Fill `ThrowOutcome.callouts` from the result: `ace`, score names when holed, `parked` (rests within 3 m from outside circle 2), `chains`, `spitOut` (hit chains but not holed), `longPutt` (holed from beyond 10 m), `throwIn` (holed from beyond 20 m), `ob`, `water`, `mando`, `treeHit`, `brickHit`, `stoneHit`, `ironHit` (a railing or a post), `skip`, `bigDrive` (over 130 m), `fairway`, `gimme`, `pickup`.
 
 ## 10. Courses
 
@@ -430,29 +432,37 @@ A course is data: a `CourseDef` with 18 `HoleDef`s. `buildHoleWorld` turns one h
 ### Building a world
 
 1. **Path.** Smooth `HoleDef.path` with a Catmull-Rom spline. Sample it every 2 m. Carry half-width, height, and bank along it.
-2. **Bounds.** The box around the fairway plus a margin: 45 m in forest, 70 m in links and desert.
+2. **Bounds.** The box around the fairway plus a margin: 45 m in forest and urban, 70 m in links, desert, and highlands.
 3. **Height.** A function valid everywhere: the path's height profile carried outward with a soft falloff, plus theme noise scaled by `terrain.roughness` (quieter on the fairway), plus cross slope from `bank`, plus features, minus water carving. Flatten the tee pads and ease the ground inside the green. Rasterize into `grid.heights` at 1 m; `heightAt` reads the raster inside the bounds and the function outside.
-4. **Surfaces.** Tee pads are `tee`. Inside the half-width is `fairway`. Within `greenRadius` of the basket is `green`. Sand circles are `sand`. Rocks and steep ground are `rock`. Water is `water`, with a sand or dirt bank. Beyond the fairway is `rough`, then `deepRough` or `forestFloor` under trees, by theme. Break up the edges with noise so nothing looks drawn with a ruler.
+4. **Surfaces.** Tee pads are `tee`. Inside the half-width is `fairway`. Within `greenRadius` of the basket is `green`. Sand circles are `sand`. Rocks and steep ground are `rock`. Water is `water`, with a sand or dirt bank. Beyond the fairway is `rough`, then `deepRough` or `forestFloor` under trees, by theme. Paved strips (`HoleDef.paving`) are `path`, with clean edges: pavement is drawn with a ruler. Break up every other edge with noise so nothing else looks that way.
 5. **OB.** Rasterize OB polygons and water into `grid.ob`. Outside the bounds is OB.
 6. **Trees.** Poisson-disc scatter by `vegetation.density` outside the fairway plus margin, thinned in clearings and thickened in groves. Then the singles. Sizes come from `SPECIES`. Never put a trunk within 3 m of a tee or 2.5 m of the basket, or in water. Build a spatial hash for `treesNear`.
-7. **Mandos, drop zones, and both tees.** The am tee sits on the path at `amTeeAt`.
+7. **Walls.** Cut each `WallDef` into boxes no longer than 3 m, each standing on the ground under its middle, and leave the openings out: a gateway leaves no box, a window keeps the wall under its sill and over its head. A one-point wall is a square pillar: a lamp post, a gate pier, a standing stone. Under a wall the ground is `rock` (stone) or `path` (brick, railings, posts), so no grass grows through it. No scattered trunk stands within 1.5 m of a wall, and no boulder within 1 m. `wallsNear` reads a bucket grid over the box footprints and allocates nothing. Walls sit in the world, not in the renderer, so physics, rules, the caddie, the camera, and the map all see the same ones.
+8. **Mandos, drop zones, and both tees.** The am tee sits on the path at `amTeeAt`.
 
 Worlds are deterministic and cached. Building one should take well under a second.
 
 ### Themes
 
-| | Forest | Links | Desert |
-| --- | --- | --- | --- |
-| Feel | Wet old growth. Tight corridors. Ferns and moss. | Dunes by the sea. Wide and windy. | Canyon rims, washes, red rock. |
-| Trees | fir, cedar, maple, alder, snag, shrub | pine, oak, shrub | juniper, pinyon, cottonwood near water, snag, sage |
-| Ground off the fairway | forestFloor | deepRough (long fescue) and sand | dirt and rock |
-| Default exposure | 0.25 | 0.95 | 0.7 |
-| Relief | Rolling, with ravines | Low dunes and hollows | Big drops and mesas |
+| | Forest | Links | Desert | Urban | Highlands |
+| --- | --- | --- | --- | --- | --- |
+| Feel | Wet old growth. Tight corridors. Ferns and moss. | Dunes by the sea. Wide and windy. | Canyon rims, washes, red rock. | A city park on an old ironworks. Lawns, paths, brick, and lamp posts. | Open moor under mountains. Heather, peat, granite, and stone walls. |
+| Trees | fir, cedar, maple, alder, snag, shrub | pine, oak, shrub | juniper, pinyon, cottonwood near water, snag, sage | oak, maple, birch, cottonwood near water, shrub (clipped, as hedges) | pine, birch, alder near water, snag, shrub (gorse) |
+| Ground off the fairway | forestFloor | deepRough (long fescue) and sand | dirt and rock | rough (park grass) and path | deepRough (heather) and rock |
+| Default exposure | 0.25 | 0.95 | 0.7 | 0.45 | 1.0 |
+| Relief | Rolling, with ravines | Low dunes and hollows | Big drops and mesas | Level lawns and landscaped mounds | Knolls, ridges, and glens |
+| Walls | none | none | none | brick ruins, railings, lamp posts | dry-stone walls, standing stones |
 
-### The three courses
+Heather is ground, not bushes: on the moor `deepRough` is a carpet of it, and a disc in it is played where it lies. Only gorse (`shrub`) gives relief there.
+
+### The five courses
 
 Each needs a clear character, a gentle start, a signature hole, and a strong finish. No two holes on a course should play alike. Mix straight shots, both dogleg directions, uphill, downhill, tunnels, open bombs, guarded greens, risk-and-reward carries, and island greens. Give every forced carry a bail-out.
 
+One course stands at each difficulty, and the menu lists them easiest first: Foundry Park, Saltgrass Links, Cedar Hollow, Copper Mesa, Stag Moor. The first is the default.
+
+- **Foundry Park** (urban, difficulty 1). Par 61: twelve par 3s, five par 4s, one par 5. A city park laid over an old ironworks. Short holes on wide lawns (half-width 12–18 m), specimen trees, paved paths that skip, a millrace and a boating pond with easy ways round, low brick ruins to throw over or through, lamp posts, and railings along the streets. Calm by default. The gentlest course: nothing here should cost a newcomer more than a stroke.
+- **Stag Moor** (highlands, difficulty 5). Par 70: six par 3s, eight par 4s, four par 5s. Long holes over open moor, near the top of each par's range. Heather off every fairway, peat bogs (hazards), a loch and its burns, granite, dry-stone walls across the line, greens on knolls, a ring of standing stones, a few bent pines. Windy by default and fully exposed. The hardest course: it asks for placement in wind, and every carry still has a way round.
 - **Cedar Hollow** (forest, difficulty 3). About par 62: eleven par 3s, six par 4s, one par 5. Tight fairways (half-width 5–9 m), a creek in play on four or five holes, one pond, two mandos, elevation up to ±12 m. Accuracy beats power.
 - **Saltgrass Links** (links, difficulty 2). Par 66: eight par 3s, eight par 4s, two par 5s. Wide fairways (half-width 12–22 m), the sea along several holes, sand blowouts, pot bunkers, a few wind-bent pines. Wind is the hazard.
 - **Copper Mesa** (desert, difficulty 4). Par 65: nine par 3s, seven par 4s, two par 5s. Long, with drops of 20–35 m on the signature holes, rock outcrops, dry washes, and hardpan that skips.
@@ -461,7 +471,7 @@ Length by par, from the pro tee, along the path: par 3 is 65–140 m, par 4 is 1
 
 ### Validation
 
-`validateCourse` checks every hole: tee and basket on dry, in-bounds, gentle ground; length fits par; path stays inside the bounds; no trunk in the center third of the fairway unless it is a single; trees leave a flyable gap; the green is clear; a basket is reachable. `npm run validate` prints a table. Course authors also run the caddie bot over each hole (see `simulateRound`) and look at each hole map.
+`validateCourse` checks every hole: tee and basket on dry, in-bounds, gentle ground; length fits par; path stays inside the bounds; no trunk in the center third of the fairway unless it is a single; trees leave a flyable gap; the green is clear; a basket is reachable. Walls count: none within 3 m of a tee or 4 m of the basket; a wall over 2.5 m high closes the flyable gap except at its openings; and where a wall crosses the fairway there is a way over it (1.5 m or lower), through it (an opening 6 m wide or more), or around its end inside the bounds. `npm run validate` prints a table. Course authors also run the caddie bot over each hole (see `simulateRound`) and look at each hole map.
 
 ## 11. Rendering
 
@@ -488,7 +498,7 @@ The bar: a still frame should read as a photo of a real course at a glance. Flat
 
 ### Assets
 
-CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need in `assets/manifests/<owner>.json`; `tools/fetch-assets.mjs` downloads to `public/assets/` and resizes with `sips`. Keep textures at 1k, JPEG, quality near 75. HDRIs at 1k `.hdr` for light plus a 4k JPEG for the visible sky. The whole of `public/assets` should stay under 60 MB. Load per course, not at boot.
+CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need in `assets/manifests/<owner>.json`; `tools/fetch-assets.mjs` downloads to `public/assets/` and resizes with `sips`. Keep textures at 1k, JPEG, quality near 75. HDRIs at 1k `.hdr` for light plus a 4k JPEG for the visible sky. The whole of `public/assets` should stay under 60 MB. Load per course, not at boot. (It stands near 66 MB, over the line. The urban and highlands themes may add ground and wall textures only, 5 MB between them, and no sky files.)
 
 ### Ground
 
@@ -497,7 +507,9 @@ CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need
 - Instanced grass blades near the camera, tall in the rough and short on the fairway, swaying with the wind.
 - Water: reflective, with moving normals, a depth tint, and soft banks. The sea gets a far plane to the horizon.
 - OB lines: painted lines or rope with stakes along OB polygons. They must be easy to see.
-- Backdrop: far ridgelines, a tree line, or sea and headlands, by theme.
+- Hazards look like what their label says. A hazard labelled as a marsh is drawn as one: dark wet mud, shallow pools that reflect the sky, and sedge tussocks, inside the painted line. It is drawn from the region and its label, never from a hole number, and it changes nothing the rules or physics read. The hole map and mini map give a hazard its own fill.
+- Backdrop, by theme: far ridgelines; a tree line; sea and headlands; a city's roofs, a works chimney, and a spire over the park's own trees; bare mountains with scree, a snow patch or two, and a far loch.
+- New themes are made from what is already here where they can be. The park is mown grass, park grass, and paving. The moor is cropped turf, heather in bloom (a carpet of low tufts over a dark ground, never bushes), peat, and grey granite; a hazard labelled as a bog is drawn as the marsh is, in peat's colors. Both reuse the forest and links skies with their own exposure, fog, and tint.
 
 ### Trees and props
 
@@ -506,6 +518,7 @@ CC0 only, from Poly Haven (`api.polyhaven.com`). Each owner lists what they need
 - Rocks from displaced icospheres with a rock material.
 - **Basket.** Built to the `BASKET` dimensions: galvanized pole, wire tray, two tiers of chain links, a yellow band with the hole number. Chains swing and settle when `hit` is called.
 - **Disc.** A lathe profile per class: tall blunt putter, wide sharp driver. Slightly translucent plastic with a foil stamp. Every catalog disc is distinct at a glance by color.
+- **Walls.** Drawn from `world.walls`, box for box, so what stops a disc is what shows and an opening looks as wide as it plays. Brick: coursed red brick under a stone coping, ragged where a ruin ends. Stone: dry-stone, laid courses with a row of upright copes; a one-point stone wall is a standing stone, taller than it is wide and never square. Railings: black iron bars on a low kerb, thin enough to see the street through. Posts: cast-iron lamp posts, lit at golden hour and under cloud. Instanced per hole, with shadows.
 - **Tee.** A concrete pad, a tee sign with the hole number, par, and length, and a bench or post nearby.
 
 ## 12. Characters
@@ -540,7 +553,7 @@ The photo's colors are not trusted. `appearance.skinTone` is the truth, and the 
 
 ## 13. Cameras and effects
 
-The camera director blends between `CameraShot`s, stays above the ground and out of trunks, and never makes the player wait: every scripted move can be cut short.
+The camera director blends between `CameraShot`s, stays above the ground and out of trunks and walls, and never makes the player wait: every scripted move can be cut short. A wall never stands between the camera and the golfer at the lie, or between the camera and the disc for more than a moment: the camera rises to look over a low wall and comes round or in front of a high one.
 
 - **Flyover.** A spline from the basket back to the tee, low and wide, about six seconds.
 - **Aim.** About 5 m behind and 2 m up, golfer low in the frame, the aim line down the middle. Putts sit lower and closer with the basket centered.
@@ -606,11 +619,11 @@ Every sound effect and ambience is synthesized with Web Audio. No samples. The s
 
 - Soundtrack: a menu theme and a round playlist, streamed, never decoded whole, and not requested until music is wanted. `setMusic('menu' | 'round' | null)` crossfades between them. The default level sits under the effects so the chains ring over it. `assets/manifests/music.json` lists the tracks; `npm run music` re-fetches them, checks each license page, measures loudness, and writes `public/assets/credits/music.md`. Swap a track by editing the manifest.
 
-- Ambience by theme: wind through firs and a creek; surf and gulls; dry wind and a far raven. Wind level follows wind speed.
+- Ambience by theme: wind through firs and a creek; surf and gulls; dry wind and a far raven; a city park's far traffic hush, sparrows, and a fountain near the pond; moor wind, a curlew, a burn, and now and then a stag far off. Wind level follows wind speed.
 - Nothing in a bed may pulse or repeat at a rate an ear can follow. A filter that moves is driven by slow band-limited noise, never by sine oscillators, and is held inside a safe range. Looped noise runs 15 s or longer (the beds use 23 s). The forest creek once swept its band on three sines over a two-second noise loop, and throbbed at 4 Hz.
 - The disc: a snap at release, a whir in flight that follows speed and pans with position. The whir fades by itself if nothing refreshes it for a moment, so it can never be left on.
 - Nobody on the build can listen, so sound is checked by measurement. `node tools/audio-capture.mjs` records each bus (master, effects, ambience, music) in headless Chrome through the engine's debug handle (`window.__aceAudio`), and reports levels, the modulation spectrum, and any repeat. Run it after changing a bed: no modulation peak 6 dB over its neighbors from 0.2 to 30 Hz, and no repeat inside 20 s.
-- Hits: a woody knock for trunks, a rustle for foliage, a thud by surface for ground, a scrape for skips, a splash, a rock clack.
+- Hits: a woody knock for trunks, a rustle for foliage, a thud by surface for ground, a scrape for skips, a splash, a rock clack. Walls: a hard, dead clack for brick and stone; a short ring for a railing or a lamp post.
 - The basket: chains are a burst of bright, inharmonic, short-decay partials, heavier with intensity. A dull clang for the cage, a ping for the pole, a clank for the band.
 - The meter: a soft lock tick, and a brighter one for a perfect swing.
 - The gallery: light claps for good shots, a cheer for an ace, a groan for a spit-out. Sparse.
@@ -737,7 +750,7 @@ The game must not be too hard. A first-timer on default settings should finish e
 
 ### Targets
 
-Score to par over 18 holes, Bo Whitaker, 3-click, the course's default wind, averaged over the three courses:
+Score to par over 18 holes, Bo Whitaker, 3-click, the course's default wind, averaged over the three original courses (Saltgrass Links, Cedar Hollow, Copper Mesa). These bands were set before the other two courses existed, and they stay as they are:
 
 | Difficulty | Persona | Mean score to par |
 | --- | --- | --- |
@@ -752,13 +765,24 @@ Score to par over 18 holes, Bo Whitaker, 3-click, the course's default wind, ave
 
 Also:
 
-- **Holes.** On Amateur with the casual persona, no hole averages worse than par plus one. Holes at par plus four or worse stay under 3%. No hole needs a carry the shortest-armed golfer cannot make or avoid.
+- **Holes.** On Amateur with the casual persona, no hole on any course averages worse than par plus one. Holes at par plus four or worse stay under 3%. No hole needs a carry the shortest-armed golfer cannot make or avoid. The hardest course is hard in sum, never in one hole.
 - **Putting** (Amateur, casual, putting 75). Inside 3.3 m: 97% or better. Circle 1 beyond that (C1X): 65–80%. Circle 2: 18–35%.
-- **Driving** (Amateur, casual). Fairway hits: forest 45–65%, links 60–80%, desert 55–75%.
-- **OB per 18** (Amateur, casual). Forest 1.0 or less. Links 2.0 or less. Desert 1.5 or less.
-- **Golfers.** With the skilled persona on Amateur, each golfer's mean over all three courses is within 1.5 strokes of the roster mean. Each golfer leads the roster in at least one stat.
+- **Driving** (Amateur, casual). Fairway hits: forest 45–65%, links 60–80%, desert 55–75%, urban 65–90%, highlands 40–65%.
+- **OB per 18** (Amateur, casual). Forest 1.0 or less. Links 2.0 or less. Desert 1.5 or less. Urban 1.0 or less. Highlands 2.5 or less.
+- **Golfers.** With the skilled persona on Amateur, each golfer's mean over the three original courses is within 1.5 strokes of the roster mean. Each golfer leads the roster in at least one stat.
 - **Analog and 3-click.** For the same persona the two mechanics score within 2 strokes of each other.
-- **Wind.** Windy adds 2–6 strokes on the links and 3 or fewer in the forest.
-- **Courses.** Mean score to par ranks Saltgrass, then Cedar Hollow, then Copper Mesa, easiest to hardest, in the course's default wind.
+- **Wind.** Windy adds 2–6 strokes on the links and 3 or fewer in the forest. Stag Moor in calm air scores 2–8 strokes better than in its own default wind.
+- **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa.
 
 Tune `TUNING` first. Change course data when a single hole is the outlier. Change physics only when the physics is wrong.
+The easiest and the hardest course each have their own bands, same golfer, mechanic, and default wind:
+
+| Course | Difficulty | Persona | Mean score to par |
+| --- | --- | --- | --- |
+| Foundry Park | Rookie | novice | −6 to +2 |
+| Foundry Park | Amateur | novice | −2 to +8 |
+| Foundry Park | Amateur | casual | −9 to −2 |
+| Stag Moor | Amateur | casual | +3 to +12 |
+| Stag Moor | Pro | skilled | 0 to +9 |
+| Stag Moor | Tour | expert | −3 to +7 |
+

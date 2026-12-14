@@ -182,12 +182,27 @@ export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; norm
   return m;
 }
 
-const ROCK_COLOR: Record<ThemeId, string> = { forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8' };
+const ROCK_COLOR: Record<ThemeId, string> = {
+  forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8',
+  // Placeholder: borrowed from forest until the urban look is built.
+  urban: '#c8c8c0',
+  // Placeholder: borrowed from forest until the highlands look is built.
+  highlands: '#c8c8c0',
+};
+
+/** Which theme's rock textures (props/rock/<theme>) each theme uses. */
+const ROCK_SET: Record<ThemeId, ThemeId> = {
+  forest: 'forest', links: 'links', desert: 'desert',
+  // Placeholder: borrowed from forest until the urban look is built.
+  urban: 'forest',
+  // Placeholder: borrowed from forest until the highlands look is built.
+  highlands: 'forest',
+};
 
 export async function createRockSystem(ace: AceRenderer, rocks: RockInstance[], theme: ThemeId): Promise<RockSystem> {
   const root = new Group();
   root.name = 'ace-rocks';
-  const ref: SetRef = acquireSet(ace, `props/rock/${theme}`);
+  const ref: SetRef = acquireSet(ace, `props/rock/${ROCK_SET[theme]}`);
   const set = await trySet(ref);
   const material = triplanarMaterial({
     name: 'ace-rock',

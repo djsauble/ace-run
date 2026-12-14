@@ -49,7 +49,7 @@ import { degToRad, dirToHeading, dist2D, radToDeg } from '../src/core/math';
 import { createRng, hashSeed } from '../src/core/rng';
 import type {
   BotPersona, CaddieContext, FlightEvent, HoleWorld, LieInfo, RockInstance, RoundConfig, ThrowOutcome, ThrowResult,
-  TreeInstance, Vec2, Vec3,
+  TreeInstance, Vec2, Vec3, WallBox,
 } from '../src/core/types';
 import { courseById, COURSES } from '../src/courses';
 import { DIFFICULTIES } from '../src/data/difficulty';
@@ -140,11 +140,12 @@ function probeEngineTier(): ProbeRelief | null {
   // A disc in a lone shrub on an open hole always gets relief from either rule.
   const tree = { id: 0, species: 'shrub', archetype: 'shrub', x: 0, y: 0, z: -50, height: 1, trunkRadius: 0.05, canopyRadius: 1, canopyBottom: 0, variant: 0, rotation: 0 } as TreeInstance;
   const w = {
-    basket: { x: 0, y: 0, z: -100 }, path: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -100 }], trees: [tree], rocks: [],
+    basket: { x: 0, y: 0, z: -100 }, path: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -100 }], trees: [tree], rocks: [], walls: [],
     heightAt: () => 0, normalAt: (_x: number, _z: number, o: Vec3) => { o.x = 0; o.y = 1; o.z = 0; return o; },
     obAt: (x: number, z: number) => (Math.abs(x) > 50 || z > 20 || z < -120 ? 1 : 0), waterLevelAt: () => -Infinity,
     treesNear: (x: number, z: number, r: number, out: TreeInstance[]) => { out.length = 0; if (Math.hypot(x, z + 50) <= r + 0.05) out.push(tree); return out; },
     rocksNear: (_x: number, _z: number, _r: number, out: RockInstance[]) => { out.length = 0; return out; },
+    wallsNear: (_x: number, _z: number, _r: number, out: WallBox[]) => { out.length = 0; return out; },
     pathInfo: (_x: number, z: number) => ({ along: Math.max(0, Math.min(100, -z)), offset: 0, halfWidth: 10 }),
   } as unknown as HoleWorld;
   return obstacleRelief(w, { x: 0, y: 0, z: -50 }, null);

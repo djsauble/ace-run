@@ -6,8 +6,9 @@
 import { smoothstep } from '../core/math';
 import { createNoise2D, fbm2D } from '../core/noise';
 import { createRng, hashSeed, type Rng } from '../core/rng';
-import type { HoleDef, RockInstance, SpeciesId, TeePlacement, TreeInstance, Vec2 } from '../core/types';
+import type { HoleDef, RockInstance, SpeciesId, TeePlacement, ThemeId, TreeInstance, Vec2 } from '../core/types';
 import type { PathHit, PathModel } from './path';
+import type { PavingModel } from './paving';
 import { SPECIES } from './species';
 import { TEE_HALF_L, TEE_HALF_W } from './terrain';
 import type { ThemeDef } from './themes';
@@ -39,6 +40,10 @@ export interface VegInput {
   inWater(x: number, z: number): boolean;
   /** Ragged offset of the fairway edge (m), shared with the surface painter. */
   fairwayEdge(x: number, z: number, halfWidth: number): number;
+  /** True when a wall's footprint comes within `r` of the point. Absent on holes without walls. */
+  nearWall?(x: number, z: number, r: number): boolean;
+  /** Paved strips, kept clear of the scatter. */
+  paving?: PavingModel | null;
 }
 
 export interface DroppedSingle {
@@ -57,6 +62,12 @@ export interface VegOutput {
 /** Hard limits from DESIGN §10. */
 export const TEE_CLEAR_M = 3;
 export const BASKET_CLEAR_M = 2.5;
+/** No scattered trunk this close to a wall, and no scattered boulder this close (m). */
+export const WALL_TREE_CLEAR_M = 1.5;
+export const WALL_ROCK_CLEAR_M = 1;
+
+/** Loose boulders run larger in some country. */
+const BOULDER_SCALE: Record<ThemeId, number> = { forest: 1, links: 1, desert: 1.2, urban: 1, highlands: 1.15 };
 
 interface Placed {
   x: number;
@@ -132,6 +143,10 @@ export function growVegetation(inp: VegInput): VegOutput {
   const nearRock = (x: number, z: number, pad: number) => rockSpots.some((r) => Math.hypot(x - r.x, z - r.z) < r.r + pad);
   const inBounds = (x: number, z: number, pad: number) =>
     x >= bounds.minX + pad && x <= bounds.maxX - pad && z >= bounds.minZ + pad && z <= bounds.maxZ - pad;
+  /** True when something of radius `r` at the point would crowd a wall or stand on paving. */
+  const clutters = (x: number, z: number, r: number, wallClear: number, pavingClear: number): boolean =>
+    (inp.nearWall !== undefined && inp.nearWall(x, z, wallClear + r)) ||
+    (inp.paving != null && inp.paving.margin(x, z, pavingClear + r + 1) < pavingClear + r);
 
   /* ── Author rocks, with a few satellites so an outcrop is not a lone ball. ── */
   const rocks: RockInstance[] = [];
@@ -151,6 +166,7 @@ export function growVegetation(inp: VegInput): VegOutput {
       const z = r.z + Math.sin(a) * d;
       path.info(x, z, hit);
       if (!inBounds(x, z, 1) || inp.inWater(x, z) || hit.dist < hit.halfWidth + rad + 0.5) continue;
+      if (clutters(x, z, rad, WALL_ROCK_CLEAR_M, 0.5)) continue;
       if (teeDist(x, z) < TEE_CLEAR_M + rad || basketDist(x, z) < inp.greenRadius + rad) continue;
       if (rockSpots.some((o) => o !== undefined && Math.hypot(x - o.x, z - o.z) < o.r + rad + 0.1 && !(o.x === r.x && o.z === r.z))) continue;
       rockSpots.push({ x, z, r: rad });
@@ -328,6 +344,7 @@ export function growVegetation(inp: VegInput): VegOutput {
       });
       if (!ok) continue;
       if (Math.hypot(x - inp.basket.x, z - inp.basket.z) < BASKET_CLEAR_M + size.trunk) continue;
+      if (clutters(x, z, size.trunk, WALL_TREE_CLEAR_M, shrub ? 0.3 + 0.6 * size.canopy : 0.5)) continue;
       spacing.add({ x, z, trunk: size.trunk, canopy: size.canopy, shrub });
       scattered.push({
         id: 0, species: sp, archetype: def.archetype, x, y: inp.heightAt(x, z), z,
@@ -367,6 +384,7 @@ export function growVegetation(inp: VegInput): VegOutput {
         const young = shrubRng.next() < 0.3;
         const size = sizeFor(spDef.id, shrubRng, young);
         if (!spacing.clear(x, z, 9, (o, d) => d >= (o.shrub ? 0.8 + 0.4 * (o.canopy + size.canopy) : 0.7 + o.trunk + size.trunk))) continue;
+        if (clutters(x, z, size.trunk, WALL_TREE_CLEAR_M, 0.3 + 0.6 * size.canopy)) continue;
         spacing.add({ x, z, trunk: size.trunk, canopy: size.canopy, shrub: true });
         scattered.push({
           id: 0, species: spDef.id, archetype: 'shrub', x, y: inp.heightAt(x, z), z,
@@ -394,13 +412,14 @@ export function growVegetation(inp: VegInput): VegOutput {
         if (roll >= rockDensity * (1 + 4 * steep) * rcs * rcs) continue;
         if (grid.wet[ni] || grid.shore[ni] < 2) continue;
         const u = looseRng.next();
-        const rad = (0.3 + 1.1 * u * u * u) * (theme.id === 'desert' ? 1.2 : 1);
+        const rad = (0.3 + 1.1 * u * u * u) * BOULDER_SCALE[theme.id];
         if (!inBounds(x, z, rad + 0.5)) continue;
         path.info(x, z, hit);
         if (hit.dist < hit.halfWidth + 3 + rad) continue;
         if (teeDist(x, z) < 4 + rad || basketDist(x, z) < inp.greenRadius + 2 + rad) continue;
         if (inSand(x, z, rad + 0.5) || nearRock(x, z, rad + 0.3) || inp.inWater(x, z)) continue;
         if (!spacing.clear(x, z, 9, (o, d) => d >= o.trunk + rad + 0.3)) continue;
+        if (clutters(x, z, rad, WALL_ROCK_CLEAR_M, 0.5)) continue;
         rockSpots.push({ x, z, r: rad });
         rocks.push({ x, y: inp.heightAt(x, z), z, radius: rad, squash: looseRng.range(0.45, 0.8), rotation: looseRng.range(0, Math.PI * 2), variant: looseRng.int(8) });
       }

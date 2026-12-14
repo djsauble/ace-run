@@ -172,7 +172,7 @@ export interface GolferDef {
 
 /* ──────────────────────── Course authoring format ───────────────────── */
 
-export type ThemeId = 'forest' | 'links' | 'desert';
+export type ThemeId = 'forest' | 'links' | 'desert' | 'urban' | 'highlands';
 export type TimeOfDayId = 'morning' | 'midday' | 'golden' | 'overcast';
 export type WindPresetId = 'calm' | 'breezy' | 'windy' | 'gusty';
 export type TeeId = 'pro' | 'am';
@@ -181,6 +181,7 @@ export type SpeciesId =
   | 'fir' | 'cedar' | 'maple' | 'alder'      // forest
   | 'pine' | 'oak' | 'cottonwood'            // links and park edges
   | 'juniper' | 'pinyon'                     // desert
+  | 'birch'                                  // parks and the moor
   | 'snag'                                   // dead trunk, no canopy
   | 'shrub' | 'sage';                        // low bushes
 
@@ -239,6 +240,28 @@ export interface MandoDef {
   dropZone?: Vec2;
 }
 
+export type WallKind = 'brick' | 'stone' | 'railing' | 'post';
+
+/** A wall, a railing, or a single post. A disc cannot pass through it (DESIGN §5, §10). */
+export interface WallDef {
+  kind: WallKind;
+  /**
+   * Centerline on the ground, in hole-local meters. One point makes a square pillar
+   * `thickness` wide: a lamp post, a gate pier, a standing stone.
+   */
+  path: Vec2[];
+  /** Top of the wall above the ground (m). */
+  height: number;
+  /** Full thickness (m). Default: brick 0.35, stone 0.6, railing 0.06, post 0.14. */
+  thickness?: number;
+  /**
+   * Gaps, in meters along the path from its first point. A plain gap is a gateway, open to the
+   * sky. With `head` the wall carries on above that height (a doorway, a window); with `sill` it
+   * stands below that height.
+   */
+  openings?: { from: number; to: number; sill?: number; head?: number }[];
+}
+
 export interface VegetationDef {
   /** Trees per 1000 m² outside the fairway. Forest 25..60, park 5..12, links 0..2. */
   density: number;
@@ -274,6 +297,9 @@ export interface HoleDef {
   ob?: ObDef[];
   sand?: { x: number; z: number; radius: number }[];
   rocks?: { x: number; z: number; radius: number }[];
+  /** Paved strips: surface `path`. Hard and fast; a disc skips and slides on them. */
+  paving?: { path: Vec2[]; width: number }[];
+  walls?: WallDef[];
   mandos?: MandoDef[];
   dropZone?: Vec2;
   /** Radius of the mown apron around the basket (m). Default 9. */
@@ -358,6 +384,33 @@ export interface RockInstance {
   variant: number;
 }
 
+/**
+ * One solid box of a wall, standing on the ground. Walls are cut into boxes short enough to
+ * follow the ground; an opening is the absence of a box.
+ */
+export interface WallBox {
+  id: number;
+  /** Index into HoleDef.walls of the wall it belongs to, so a run can be drawn as one thing. */
+  wall: number;
+  kind: WallKind;
+  /** Center of the footprint, and the ground height there. */
+  x: number;
+  y: number;
+  z: number;
+  /** Direction of the run (the heading convention at the top of this file). */
+  heading: number;
+  /** Half the length along the run, and half the thickness across it (m). */
+  halfLength: number;
+  halfThickness: number;
+  /**
+   * Solid from `bottom` to `top`, in meters above `y`. A box that stands on the ground has
+   * bottom 0 and is solid on down into the ground, so no gap opens under it on a slope. Only a
+   * box over an opening (a lintel) has bottom above 0.
+   */
+  bottom: number;
+  top: number;
+}
+
 export interface TeePlacement {
   x: number;
   y: number;
@@ -432,6 +485,8 @@ export interface HoleWorld {
   grid: HoleGrid;
   trees: TreeInstance[];
   rocks: RockInstance[];
+  /** Every wall box on the hole. Empty on most holes. */
+  walls: WallBox[];
   water: WaterBody[];
   obRegions: ObRegion[];
   mandos: MandoGate[];
@@ -447,6 +502,8 @@ export interface HoleWorld {
   /** Fills and returns `out` with trees whose trunk is within `radius` of the point. */
   treesNear(x: number, z: number, radius: number, out: TreeInstance[]): TreeInstance[];
   rocksNear(x: number, z: number, radius: number, out: RockInstance[]): RockInstance[];
+  /** Fills and returns `out` with wall boxes whose footprint comes within `radius` of the point. */
+  wallsNear(x: number, z: number, radius: number, out: WallBox[]): WallBox[];
   /** Distance along the path of the closest centerline point, and the signed side offset. */
   pathInfo(x: number, z: number): { along: number; offset: number; halfWidth: number };
 }
@@ -548,7 +605,7 @@ export interface ReleaseInput {
 
 export type FlightEventType =
   | 'release' | 'apex'
-  | 'trunk' | 'foliage' | 'rock'
+  | 'trunk' | 'foliage' | 'rock' | 'wall'
   | 'ground' | 'skip' | 'roll' | 'water'
   | 'chains' | 'cage' | 'pole' | 'band'
   | 'holed' | 'rest';
@@ -564,6 +621,8 @@ export interface FlightEvent {
   intensity: number;
   surface?: SurfaceType;
   treeId?: number;
+  /** The wall box a `wall` event struck (WallBox.id). */
+  wallId?: number;
 }
 
 export interface ThrowStats {
@@ -797,7 +856,7 @@ export interface TurnInfo {
 export type Callout =
   | 'ace' | 'albatross' | 'eagle' | 'birdie' | 'par' | 'bogey' | 'doubleBogey' | 'worse'
   | 'parked' | 'chains' | 'longPutt' | 'throwIn' | 'spitOut'
-  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'tapIn' | 'pickup';
+  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'brickHit' | 'stoneHit' | 'ironHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'tapIn' | 'pickup';
 
 export interface ThrowOutcome {
   holed: boolean;
@@ -1019,6 +1078,12 @@ export interface HoleView {
   setDisc?(position: Vec3 | null): void;
   /** Where the golfer stands, so wildlife keeps its distance. Null when nobody is on the hole. */
   setGolfer?(position: Vec3 | null): void;
+  /**
+   * How fast the game clock runs against real time: 1 in normal play, more while a flight is
+   * hurried along. Wildlife keeps to the game clock, so an animal flees a hurried disc exactly as
+   * it would the same disc at normal speed. The director sets it; nothing guesses it.
+   */
+  setPace?(k: number): void;
   dispose(): void;
 }
 
@@ -1204,7 +1269,7 @@ export interface UI {
 export type SfxId =
   | 'uiMove' | 'uiSelect' | 'uiBack'
   | 'meterLock' | 'meterPerfect'
-  | 'release' | 'trunk' | 'foliage' | 'rock' | 'ground' | 'skip' | 'splash'
+  | 'release' | 'trunk' | 'foliage' | 'rock' | 'wall' | 'ground' | 'skip' | 'splash'
   | 'chains' | 'cage' | 'pole' | 'band'
   | 'clap' | 'cheer' | 'groan';
 

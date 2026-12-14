@@ -211,6 +211,8 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     card: { aspect: 0.9, scale: 1, round: 0.6 },
     colorJitter: 0.1,
   },
+  // Placeholder: borrowed from alder until the birch look is built.
+  get birch(): SpeciesLook { return SPECIES_LOOK.alder; },
   snag: {
     grow: { kind: 'snag' },
     variants: 3,

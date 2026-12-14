@@ -269,6 +269,10 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
     grassShare: [0.66, 0.34],
     rockSide: 'rockRed',
   },
+  // Placeholder: borrowed from links until the urban look is built.
+  get urban(): ThemeGround { return THEME_GROUND.links; },
+  // Placeholder: borrowed from links until the highlands look is built.
+  get highlands(): ThemeGround { return THEME_GROUND.links; },
 };
 
 /** The distinct sets a theme needs, in texture-array order, each slot's layer, and the rock side layer. */

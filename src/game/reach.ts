@@ -69,7 +69,7 @@ function flatWorld(): HoleWorld {
     exposure: 1,
     greenRadius: 0,
     grid: { originX: 0, originZ: 0, cell: 1, cols: 1, rows: 1, heights: new Float32Array(1), surface: new Uint8Array([1]), ob: new Uint8Array(1) },
-    trees: [], rocks: [], water: [], obRegions: [], mandos: [], dropZone: null,
+    trees: [], rocks: [], walls: [], water: [], obRegions: [], mandos: [], dropZone: null,
     heightAt: () => 0,
     normalAt: (_x: number, _z: number, out: Vec3) => {
       out.x = 0;
@@ -85,6 +85,10 @@ function flatWorld(): HoleWorld {
       return out;
     },
     rocksNear: (_x, _z, _r, out) => {
+      out.length = 0;
+      return out;
+    },
+    wallsNear: (_x, _z, _r, out) => {
       out.length = 0;
       return out;
     },

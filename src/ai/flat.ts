@@ -27,6 +27,7 @@ export function flatWorld(): HoleWorld {
     grid: { originX: 0, originZ: 0, cell: 1, cols: 1, rows: 1, heights: new Float32Array(1), surface: new Uint8Array([1]), ob: new Uint8Array(1) },
     trees: [],
     rocks: [],
+    walls: [],
     water: [],
     obRegions: [],
     mandos: [],
@@ -46,6 +47,10 @@ export function flatWorld(): HoleWorld {
       return out;
     },
     rocksNear: (_x, _z, _r, out) => {
+      out.length = 0;
+      return out;
+    },
+    wallsNear: (_x, _z, _r, out) => {
       out.length = 0;
       return out;
     },

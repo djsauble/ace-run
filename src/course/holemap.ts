@@ -1,6 +1,7 @@
 /**
  * Top-down hole maps for the HUD mini map, the menus, and course authoring. Muted natural tones, a
- * subtle hillshade, trees as canopy dots, OB hatching, and the tee, basket, mandos, and drop zones.
+ * subtle hillshade, trees as canopy dots, OB hatching, walls, and the tee, basket, mandos, and drop
+ * zones.
  * The hole is turned so play runs up the screen and fills the canvas.
  *
  * Works with any CanvasRenderingContext2D. The ground is painted into an ImageData, so a context
@@ -9,7 +10,7 @@
 import { SURFACE_TYPES } from '../core/constants';
 import { dirToHeading, headingToDir } from '../core/math';
 import { formatDistance } from '../core/units';
-import type { HoleWorld, SurfaceType, ThemeId, TreeInstance, Vec2, Vec3 } from '../core/types';
+import type { HoleWorld, ObRegion, SurfaceType, ThemeId, TreeInstance, Vec2, Vec3, WallBox, WallKind } from '../core/types';
 import { THEMES } from './themes';
 import { worldInternals } from './world';
 
@@ -243,6 +244,7 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
   const waterCode = SURFACE_TYPES.indexOf('water');
   const fairwayCode = SURFACE_TYPES.indexOf('fairway');
   const roughCode = SURFACE_TYPES.indexOf('rough');
+  const pathCode = SURFACE_TYPES.indexOf('path');
   const water = surfaceColor(theme, 'water');
   const deep: [number, number, number] = [58, 96, 122];
   const off = surfaceColor(theme, THEMES[theme].offFairway);
@@ -286,12 +288,15 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
       // Mixed fairway, rough, tee, or green corners: decide this pixel from the margins and the
       // exact tests, so edges stay ragged but smooth instead of showing 1 m blocks.
       let pick = -1;
+      let skip = -1;
       if (mode === 0 && internals) {
         const ca = g.surface[base], cb = g.surface[base + 1], cc = g.surface[base + g.cols], cd = g.surface[base + g.cols + 1];
         if (ca !== cb || ca !== cc || ca !== cd) {
           const exact = world.surfaceAt(x, z);
-          if (exact === 'tee' || exact === 'green') pick = SURFACE_TYPES.indexOf(exact);
+          if (exact === 'tee' || exact === 'green' || exact === 'path') pick = SURFACE_TYPES.indexOf(exact);
           else {
+            // Paving is drawn with a ruler: off it, its nodes lend the pixel nothing.
+            if (ca === pathCode || cb === pathCode || cc === pathCode || cd === pathCode) skip = pathCode;
             const lerp4 = (arr: Float32Array) => {
               const a = arr[base] + (arr[base + 1] - arr[base]) * tx;
               const b2 = arr[base + g.cols] + (arr[base + g.cols + 1] - arr[base + g.cols]) * tx;
@@ -310,6 +315,7 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
         const ni = ri * g.cols + ci;
         const isWater = g.surface[ni] === waterCode;
         if ((mode === 1 && !isWater) || (mode === -1 && isWater)) continue;
+        if (g.surface[ni] === skip) continue;
         const wgt = ((k & 1) ? tx : 1 - tx) * ((k >> 1) ? tz : 1 - tz) + 1e-6;
         if (pick >= 0) {
           const col = palette[pick];
@@ -381,11 +387,21 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
 
 const TREE_ORDER = new WeakMap<HoleWorld, TreeInstance[]>();
 
+const CONIFER_INK: Record<ThemeId, string> = {
+  forest: 'rgba(34, 56, 40, 0.82)', links: 'rgba(34, 56, 40, 0.82)', desert: 'rgba(66, 82, 52, 0.85)',
+  urban: 'rgba(34, 56, 40, 0.82)', highlands: 'rgba(38, 56, 44, 0.85)',
+};
+/** Understory, clipped hedges in the park, and gorse on the moor. */
+const SHRUB_INK: Record<ThemeId, string> = {
+  forest: 'rgba(78, 102, 58, 0.75)', links: 'rgba(78, 102, 58, 0.75)', desert: 'rgba(78, 102, 58, 0.75)',
+  urban: 'rgba(58, 88, 48, 0.82)', highlands: 'rgba(104, 106, 46, 0.82)',
+};
+
 function treeColor(t: TreeInstance, theme: ThemeId): string {
   switch (t.archetype) {
-    case 'conifer': return theme === 'desert' ? 'rgba(66, 82, 52, 0.85)' : 'rgba(34, 56, 40, 0.82)';
+    case 'conifer': return CONIFER_INK[theme];
     case 'broadleaf': return 'rgba(64, 88, 44, 0.78)';
-    case 'shrub': return t.species === 'sage' ? 'rgba(150, 156, 128, 0.85)' : 'rgba(78, 102, 58, 0.75)';
+    case 'shrub': return t.species === 'sage' ? 'rgba(150, 156, 128, 0.85)' : SHRUB_INK[theme];
     case 'snag': return 'rgba(112, 96, 82, 0.9)';
   }
 }
@@ -435,9 +451,81 @@ function polyPath(ctx: CanvasRenderingContext2D, f: MapFrame, poly: Vec2[]): voi
   ctx.closePath();
 }
 
+const MARSH_WORDS = /\b(marsh(es)?|saltmarsh(es)?|swamps?|bogs?|peat ?bogs?|fens?|mires?|wetlands?|sloughs?|reedbeds?|cienegas?)\b/i;
+
+/** A hazard whose label says it is wet ground. The map and the renderer both draw it as marsh. */
+export function isMarshHazard(o: ObRegion): boolean {
+  return o.kind === 'hazard' && MARSH_WORDS.test(o.label);
+}
+
+/**
+ * Anchors for the map's marsh symbol (a dash with three tufts above it) inside a polygon given in
+ * canvas pixels: staggered rows, each mark wholly inside so none is cut by the outline.
+ */
+export function marshMarks(poly: { x: number; y: number }[], gap: number): { x: number; y: number }[] {
+  if (poly.length < 3 || !(gap > 0)) return [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of poly) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  const half = gap * 0.55;
+  const inside = (x: number, y: number) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i];
+      const b = poly[j];
+      if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c;
+    }
+    return c;
+  };
+  const out: { x: number; y: number }[] = [];
+  const dx = gap * 2.5;
+  const dy = gap * 1.4;
+  let row = 0;
+  for (let y = minY + dy * 0.7; y < maxY; y += dy, row++) {
+    for (let x = minX + (row % 2 ? dx / 2 : 0) + dx * 0.4; x < maxX; x += dx) {
+      if (inside(x - half, y) && inside(x + half, y) && inside(x, y - gap * 0.5)) out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+function drawMarsh(ctx: CanvasRenderingContext2D, f: MapFrame, o: ObRegion, unit: number): void {
+  ctx.save();
+  polyPath(ctx, f, o.polygon);
+  // A quiet wash toward the map's water, then the marsh symbol: shape, not color, says marsh.
+  ctx.fillStyle = 'rgba(78, 112, 108, 0.3)';
+  ctx.fill();
+  const gap = Math.max(5, 6.5 * unit);
+  const marks = marshMarks(o.polygon.map((p) => f.toScreen(p.x, p.z)), gap);
+  const L = gap * 0.55;
+  ctx.strokeStyle = 'rgba(36, 56, 58, 0.78)';
+  ctx.lineWidth = Math.max(1, 0.9 * unit);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const m of marks) {
+    ctx.moveTo(m.x - L, m.y);
+    ctx.lineTo(m.x + L, m.y);
+    // Three tufts: the middle upright, the outer two leaning out.
+    ctx.moveTo(m.x, m.y - 0.6);
+    ctx.lineTo(m.x, m.y - gap * 0.5);
+    ctx.moveTo(m.x - L * 0.45, m.y - 0.6);
+    ctx.lineTo(m.x - L * 0.75, m.y - gap * 0.38);
+    ctx.moveTo(m.x + L * 0.45, m.y - 0.6);
+    ctx.lineTo(m.x + L * 0.75, m.y - gap * 0.38);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawOb(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
   for (const o of world.obRegions) {
     const color = o.kind === 'ob' ? OB_RED : HAZARD;
+    if (isMarshHazard(o)) {
+      drawMarsh(ctx, f, o, unit);
+      outline(ctx, f, o.polygon, color, unit);
+      continue;
+    }
     ctx.save();
     polyPath(ctx, f, o.polygon);
     ctx.fillStyle = o.kind === 'ob' ? 'rgba(184, 67, 47, 0.14)' : 'rgba(217, 150, 43, 0.14)';
@@ -459,14 +547,93 @@ function drawOb(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, un
     }
     ctx.stroke();
     ctx.restore();
-    polyPath(ctx, f, o.polygon);
-    ctx.strokeStyle = PAPER;
-    ctx.lineWidth = Math.max(2, 2.6 * unit);
-    ctx.stroke();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(1.2, 1.5 * unit);
+    outline(ctx, f, o.polygon, color, unit);
+  }
+}
+
+/** The line itself: the color over a paper halo, so it reads on any ground. */
+function outline(ctx: CanvasRenderingContext2D, f: MapFrame, poly: Vec2[], color: string, unit: number): void {
+  polyPath(ctx, f, poly);
+  ctx.strokeStyle = PAPER;
+  ctx.lineWidth = Math.max(2, 2.6 * unit);
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.2, 1.5 * unit);
+  ctx.stroke();
+}
+
+const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+
+/**
+ * Walls as firm dark lines with their openings left as gaps (a lintel over a doorway and the wall
+ * under a window are both left out), posts as dots, and standing stones and piers as small squares.
+ */
+function drawWalls(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
+  if (world.walls.length === 0) return;
+  // A wall's full height and its box count tell its runs from its openings and its pillars.
+  const top = new Map<number, number>();
+  const count = new Map<number, number>();
+  for (const b of world.walls) {
+    top.set(b.wall, Math.max(top.get(b.wall) ?? 0, b.top));
+    count.set(b.wall, (count.get(b.wall) ?? 0) + 1);
+  }
+  const runs: WallBox[] = [];
+  const pillars: WallBox[] = [];
+  for (const b of world.walls) {
+    if (count.get(b.wall) === 1 && Math.abs(b.halfLength - b.halfThickness) < 1e-9) pillars.push(b);
+    else if (b.bottom === 0 && b.top >= (top.get(b.wall) ?? 0)) runs.push(b);
+  }
+  const width = (b: WallBox) => {
+    const t = 2 * b.halfThickness * f.scale;
+    return b.kind === 'railing' ? Math.max(1.1, 1.05 * unit, t) : Math.max(1.6, 1.6 * unit, t);
+  };
+  const seg = (b: WallBox) => {
+    const d = headingToDir(b.heading);
+    const a = f.toScreen(b.x - d.x * b.halfLength, b.z - d.z * b.halfLength);
+    const c = f.toScreen(b.x + d.x * b.halfLength, b.z + d.z * b.halfLength);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(c.x, c.y);
+  };
+  // One stroke per wall, so the boxes of a run join without seams.
+  const byWall = new Map<number, WallBox[]>();
+  for (const b of runs) {
+    let list = byWall.get(b.wall);
+    if (!list) byWall.set(b.wall, (list = []));
+    list.push(b);
+  }
+  ctx.save();
+  ctx.lineCap = 'butt';
+  // Halos first, so no halo covers a neighbor's line.
+  ctx.strokeStyle = 'rgba(250, 249, 246, 0.7)';
+  for (const list of byWall.values()) {
+    ctx.beginPath();
+    for (const b of list) seg(b);
+    ctx.lineWidth = width(list[0]) + Math.max(1.2, 1.1 * unit);
     ctx.stroke();
   }
+  for (const list of byWall.values()) {
+    ctx.beginPath();
+    for (const b of list) seg(b);
+    ctx.lineWidth = width(list[0]);
+    ctx.strokeStyle = WALL_INK[list[0].kind];
+    ctx.stroke();
+  }
+  for (const b of pillars) {
+    const p = f.toScreen(b.x, b.z);
+    ctx.beginPath();
+    if (b.kind === 'post') {
+      ctx.arc(p.x, p.y, Math.max(1.8, 1.9 * unit, b.halfThickness * f.scale), 0, Math.PI * 2);
+    } else {
+      const h = Math.max(2, 2.1 * unit, b.halfThickness * f.scale);
+      ctx.rect(p.x - h, p.y - h, 2 * h, 2 * h);
+    }
+    ctx.fillStyle = WALL_INK[b.kind];
+    ctx.fill();
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = Math.max(0.8, 0.8 * unit);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawBoundsVeil(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, unit: number): void {
@@ -713,6 +880,7 @@ export function drawHoleMap(ctx: CanvasRenderingContext2D, world: HoleWorld, opt
     ctx.fill();
     if (rad > 2) ctx.stroke();
   }
+  drawWalls(ctx, world, f, unit);
   drawTees(ctx, world, f, unit, opts.tee ?? 'pro');
   drawMandos(ctx, world, f, unit);
   drawDropZones(ctx, world, f, unit);

@@ -151,6 +151,10 @@ export const ENVIRONMENTS: Readonly<Record<ThemeId, Record<TimeOfDayId, EnvPrese
     golden: { sky: 'golden', sunHeadingDeg: -95, haze: 0.0004, hazeHeight: 100, ev: 0, ground: DESERT_GROUND, whiteBalance: WB_GOLDEN },
     overcast: { sky: 'overcast', sunHeadingDeg: 110, haze: 0.0006, hazeHeight: 150, ev: 0, ground: DESERT_GROUND, whiteBalance: WB_OVERCAST },
   },
+  // Placeholder: borrowed from links until the urban look is built.
+  get urban(): Record<TimeOfDayId, EnvPreset> { return ENVIRONMENTS.links; },
+  // Placeholder: borrowed from links until the highlands look is built.
+  get highlands(): Record<TimeOfDayId, EnvPreset> { return ENVIRONMENTS.links; },
 };
 
 /** A gray card under the scene's horizontal irradiance maps to scene-linear 0.18 times this. */

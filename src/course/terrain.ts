@@ -13,9 +13,10 @@
 import { createRng, hashSeed } from '../core/rng';
 import { createNoise2D, fbm2D } from '../core/noise';
 import { smoothstep } from '../core/math';
-import type { TerrainFeature, ThemeId } from '../core/types';
+import type { TerrainFeature, ThemeId, Vec2 } from '../core/types';
 import { softClamp } from './geom';
 import type { PathHit, PathModel } from './path';
+import { buildPaving, type PavingModel } from './paving';
 
 export interface Relief {
   /** Large shapes: hills, ravines, dunes, mesas, washes (m). Masked down near the fairway. */
@@ -24,6 +25,8 @@ export interface Relief {
   micro(x: number, z: number): number;
   /** 0..1, how far into the floor of a wash a point lies. Zero for themes without washes. */
   wash(x: number, z: number): number;
+  /** Fine bumps that show off the fairway only (m), such as peat hags. */
+  rough?(x: number, z: number): number;
 }
 
 export function makeRelief(theme: ThemeId, seed: number): Relief {
@@ -79,6 +82,43 @@ export function makeRelief(theme: ThemeId, seed: number): Relief {
       wash: () => 0,
     };
   }
+  if (theme === 'urban') {
+    // Level lawns: one broad, gentle swell. Authored mounds and tilts carry all the shape.
+    const swell = nz('swell');
+    const roll = nz('roll');
+    return {
+      macro: (x, z) => 0.32 * swell(x / 120, z / 120) + 0.2 * roll(x / 65, z / 65),
+      micro: () => 0,
+      wash: () => 0,
+    };
+  }
+  if (theme === 'highlands') {
+    const ridge = nz('ridge');
+    const knoll = nz('knoll');
+    const field = nz('field');
+    const hag = nz('hag');
+    const bumps = nz('micro');
+    const a = createRng(hashSeed(seed, 'grain')).range(0, Math.PI);
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    return {
+      macro(x, z) {
+        // Broad ridges with a grain to them, as glaciers left the moor, and knolls and hollows on top.
+        const u = x * ca + z * sa;
+        const v = -x * sa + z * ca;
+        const n = fbm2D(ridge, u / 170, v / 240, 2);
+        const sabs = Math.sqrt(n * n + 0.02);
+        const crest = (1 - sabs) * (1 - sabs) - 0.45;
+        const k = 0.62 * knoll(x / 52, z / 52) + 0.38 * knoll(x / 31 + 17.3, z / 31 - 8.1);
+        const amp = 0.75 + 0.25 * field(x / 220, z / 220);
+        return 8.5 * crest + 2.8 * amp * k;
+      },
+      micro: (x, z) => 0.12 * bumps(x / 14, z / 14),
+      wash: () => 0,
+      rough: (x, z) => 0.2 * hag(x / 4.2, z / 4.2),
+    };
+  }
+  if (theme !== 'desert') return unknownTheme(theme);
   const big = nz('big');
   const mid = nz('mid');
   const mesa = nz('mesa');
@@ -111,6 +151,10 @@ export function makeRelief(theme: ThemeId, seed: number): Relief {
     micro: (x, z) => 0.3 * fbm2D(bumps, x / 12, z / 12, 2),
     wash: (x, z) => 1 - smoothstep(2.5, 5, channelDist(washField, x, z)),
   };
+}
+
+function unknownTheme(theme: never): never {
+  throw new Error(`no relief for theme ${String(theme)}`);
 }
 
 /**
@@ -236,6 +280,8 @@ export interface GroundModel {
   green(x: number, z: number, h: number, weight: number): number;
   features: FeatureFn;
   relief: Relief;
+  /** Paved strips, or null when the hole has none. */
+  paving: PavingModel | null;
   setTees(tees: TeePad[]): void;
   setGreen(g: GreenPlane | null): void;
 }
@@ -248,6 +294,7 @@ export function buildGround(opts: {
   fairwayRelief: number;
   /** Extra relief damping, 0..1, such as near water. */
   reliefMask?: (x: number, z: number) => number;
+  paving?: { path: Vec2[]; width: number }[];
 }): GroundModel {
   const { path, relief, features } = opts;
   const rough = Math.max(0, opts.roughness);
@@ -322,12 +369,18 @@ export function buildGround(opts: {
     const R = (macro ?? relief.macro(x, z)) * rough;
     const mu = relief.micro(x, z) * rough;
     out.h = Y + B + mask * (R - Rp) + mmask * mu + features(x, z);
+    if (relief.rough && d > hw) out.h += relief.rough(x, z) * rough * smoothstep(hw, hw + 6, d);
     return out;
   };
+
+  // A strip's level comes from the ground before it was paved.
+  const levelSample: GroundSample = { h: 0, hit: { along: 0, offset: 0, halfWidth: 0, dist: 0 } };
+  const pave = opts.paving?.length ? buildPaving(opts.paving, (x, z) => raw(x, z, levelSample).h) : null;
 
   const ground = (x: number, z: number, out: GroundSample, macro?: number): GroundSample => {
     raw(x, z, out, macro);
     let h = out.h;
+    if (pave) h = pave.ease(x, z, h);
     for (let i = 0; i < tees.length; i++) {
       const t = tees[i];
       const dx = x - t.x;
@@ -360,6 +413,7 @@ export function buildGround(opts: {
     green: easeGreen,
     features,
     relief,
+    paving: pave,
     setTees(t) { tees = t; },
     setGreen(g) { green = g; },
   };

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { SpeciesId } from '../../core/types';
+import type { SpeciesId, WallDef } from '../../core/types';
 import { makeTestWorld } from '../../testing/worlds';
 import { buildHoleWorld, drawHoleMap, drawReliefMap, holeMapFrame, SPECIES, STRESS_COURSE } from '../index';
+import { isMarshHazard, marshMarks } from '../holemap';
+import { STRESS_URBAN } from './groups';
 
 /** A 2D context double: records calls, supports the few methods that return values. */
 function fakeContext(width: number, height: number) {
@@ -90,11 +92,123 @@ describe('hole map', () => {
     const slope = drawReliefMap(fakeContext(200, 200).ctx, world, { mode: 'slope' });
     expect(slope.interval).toBeGreaterThan(0);
   });
+  it('draws a marsh hazard as marsh: the symbol inside its outline, other hazards hatched', () => {
+    const marsh = world.obRegions.find((o) => o.kind === 'hazard')!;
+    expect(isMarshHazard(marsh)).toBe(true);
+    expect(isMarshHazard({ kind: 'hazard', label: 'Arroyo', polygon: [] })).toBe(false);
+    expect(isMarshHazard({ kind: 'ob', label: 'Marsh', polygon: [] })).toBe(false);
+    for (const size of [200, 900]) {
+      const f = holeMapFrame(world, { width: size, height: size }, size, size);
+      const poly = marsh.polygon.map((p) => f.toScreen(p.x, p.z));
+      const gap = Math.max(5, 6.5 * Math.max(0.75, Math.min(2.2, size / 320)));
+      const marks = marshMarks(poly, gap);
+      expect(marks.length).toBeGreaterThan(0);
+      const inside = (x: number, y: number) => {
+        let c = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          if (poly[i].y > y !== poly[j].y > y && x < ((poly[j].x - poly[i].x) * (y - poly[i].y)) / (poly[j].y - poly[i].y) + poly[i].x) c = !c;
+        }
+        return c;
+      };
+      for (const m of marks) expect(inside(m.x - gap * 0.55, m.y) && inside(m.x + gap * 0.55, m.y)).toBe(true);
+    }
+    expect(marshMarks([], 6)).toEqual([]);
+  });
+});
+
+/** A 2D context that keeps what was stroked and filled, with the style it was drawn in. */
+function penContext(width: number, height: number) {
+  const strokes: { style: string; segs: [number, number, number, number][] }[] = [];
+  const fills: { style: string; shape: 'rect' | 'arc'; x: number; y: number }[] = [];
+  let segs: [number, number, number, number][] = [];
+  let shapes: { shape: 'rect' | 'arc'; x: number; y: number }[] = [];
+  let at = [0, 0];
+  const t: Record<string, unknown> = {
+    canvas: { width, height },
+    // No raster: only the vector layers are of interest here.
+    createImageData: undefined,
+    beginPath: () => { segs = []; shapes = []; },
+    moveTo: (x: number, y: number) => { at = [x, y]; },
+    lineTo: (x: number, y: number) => { segs.push([at[0], at[1], x, y]); at = [x, y]; },
+    rect: (x: number, y: number, w: number, h: number) => { shapes.push({ shape: 'rect', x: x + w / 2, y: y + h / 2 }); },
+    arc: (x: number, y: number) => { shapes.push({ shape: 'arc', x, y }); },
+    stroke: () => { strokes.push({ style: String(t.strokeStyle), segs: segs.slice() }); },
+    fill: () => { for (const sh of shapes) fills.push({ style: String(t.fillStyle), ...sh }); },
+  };
+  const ctx = new Proxy(t, {
+    get: (o, k: string) => (k in o ? o[k] : () => undefined),
+    set: (o, k: string, v) => { o[k] = v; return true; },
+  }) as unknown as CanvasRenderingContext2D;
+  return { ctx, strokes, fills };
+}
+
+describe('walls on the map', () => {
+  const near = (segs: [number, number, number, number][], x: number, y: number, tol: number) => segs.some(([ax, ay, bx, by]) => {
+    const ex = bx - ax, ey = by - ay;
+    const l2 = ex * ex + ey * ey;
+    const u = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / l2)) : 0;
+    return Math.hypot(x - (ax + ex * u), y - (ay + ey * u)) <= tol;
+  });
+  it('draws runs as dark lines with their openings left as gaps, posts as dots, standing stones as squares', () => {
+    const w = buildHoleWorld(STRESS_URBAN, 1);
+    const defs = STRESS_URBAN.holes[0].walls!;
+    const size = 900;
+    const { ctx, strokes, fills } = penContext(size, size);
+    drawHoleMap(ctx, w, { width: size, height: size });
+    const f = holeMapFrame(w, { width: size, height: size }, size, size);
+    const ink = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+    const lines = (kind: keyof typeof ink) => strokes.filter((k) => k.style === ink[kind]).flatMap((k) => k.segs);
+    const pointAt = (d: WallDef, s: number) => {
+      let left = s;
+      for (let i = 1; i < d.path.length; i++) {
+        const a = d.path[i - 1], b = d.path[i];
+        const l = Math.hypot(b.x - a.x, b.z - a.z);
+        if (left <= l) return f.toScreen(a.x + ((b.x - a.x) * left) / l, a.z + ((b.z - a.z) * left) / l);
+        left -= l;
+      }
+      throw new Error('past the end');
+    };
+    // The brick ruin: solid between its openings, a gap at each of them, sill and lintel or not.
+    const brick = defs.find((d) => d.kind === 'brick')!;
+    for (const s of [3, 16, 37.5, 50]) expect(near(lines('brick'), pointAt(brick, s).x, pointAt(brick, s).y, 0.6), `solid at ${s} m`).toBe(true);
+    for (const o of brick.openings!) {
+      const m = pointAt(brick, (o.from + o.to) / 2);
+      expect(near(lines('brick'), m.x, m.y, 0.6), `gap at ${o.from}–${o.to} m`).toBe(false);
+    }
+    // The dry-stone wall's gap, and the railing.
+    const stone = defs.find((d) => d.kind === 'stone' && d.path.length > 1)!;
+    const g = pointAt(stone, 40.5);
+    expect(near(lines('stone'), g.x, g.y, 0.6)).toBe(false);
+    expect(near(lines('stone'), pointAt(stone, 20).x, pointAt(stone, 20).y, 0.6)).toBe(true);
+    const rail = defs.find((d) => d.kind === 'railing')!;
+    expect(near(lines('railing'), pointAt(rail, 50).x, pointAt(rail, 50).y, 0.6)).toBe(true);
+    // Lamp posts are dots and the standing stone a square, each where it stands.
+    for (const d of defs.filter((k) => k.path.length === 1)) {
+      const p = f.toScreen(d.path[0].x, d.path[0].z);
+      const shape = d.kind === 'post' ? 'arc' : 'rect';
+      expect(fills.some((k) => k.shape === shape && k.style === ink[d.kind] && Math.hypot(k.x - p.x, k.y - p.y) < 0.01), `${d.kind} at (${d.path[0].x}, ${d.path[0].z})`).toBe(true);
+    }
+  });
+  it('draws walls on a test world, and none on a hole without them', () => {
+    const tw = makeTestWorld({ walls: [{ kind: 'brick', path: [{ x: -10, z: -50 }, { x: 10, z: -50 }], height: 2 }] });
+    const pen = penContext(300, 300);
+    drawHoleMap(pen.ctx, tw, { width: 300, height: 300 });
+    expect(pen.strokes.some((k) => k.style === '#5B3328')).toBe(true);
+    const bare = penContext(300, 300);
+    drawHoleMap(bare.ctx, buildHoleWorld(STRESS_COURSE, 1), { width: 300, height: 300 });
+    expect(bare.strokes.some((k) => ['#5B3328', '#46433F', '#222426'].includes(k.style))).toBe(false);
+  });
+  it('a hazard labelled as a bog is drawn as marsh', () => {
+    for (const label of ['Bog', 'Peat bog', 'Peatbog', 'The Bogs', 'Moss and mire']) expect(isMarshHazard({ kind: 'hazard', label, polygon: [] }), label).toBe(true);
+    for (const label of ['Boggart Rock', 'Heather', 'Burn']) expect(isMarshHazard({ kind: 'hazard', label, polygon: [] }), label).toBe(false);
+    const w = buildHoleWorld(STRESS_URBAN, 1);
+    expect(w.obRegions.some((o) => o.label === 'Bog' && isMarshHazard(o))).toBe(true);
+  });
 });
 
 describe('species', () => {
-  it('has all twelve with real-world sizes', () => {
-    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'snag', 'shrub', 'sage'];
+  it('has all thirteen with real-world sizes', () => {
+    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'snag', 'shrub', 'sage'];
     expect(Object.keys(SPECIES).sort()).toEqual([...ids].sort());
     for (const id of ids) {
       const s = SPECIES[id];

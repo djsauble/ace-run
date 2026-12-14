@@ -678,6 +678,8 @@ export const RECIPES: Record<SfxId, Recipe> = {
   release, trunk, foliage, rock, ground, skip, splash,
   chains, cage, pole, band,
   clap, cheer, groan,
+  // Placeholder: borrowed from rock until the wall sound is built.
+  wall: rock,
 };
 
 /** At most this many of one sound at once; the oldest is cut when a new one starts. */
@@ -687,6 +689,8 @@ export const VOICE_CAP: Record<SfxId, number> = {
   release: 2, trunk: 4, foliage: 3, rock: 3, ground: 4, skip: 3, splash: 2,
   chains: 3, cage: 2, pole: 2, band: 2,
   clap: 2, cheer: 1, groan: 1,
+  // Placeholder: borrowed from rock until the wall sound is built.
+  wall: 3,
 };
 
 /** Default intensity when the caller gives none. */

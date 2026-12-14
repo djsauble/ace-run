@@ -11,6 +11,9 @@ import { buildHoleWorld, STRESS_COURSE, stressCourse } from '../index';
 /** stressCourse() makes a new object per call, and worlds are cached per object, so make them once. */
 export const STRESS_LINKS = stressCourse('links');
 export const STRESS_DESERT = stressCourse('desert');
+export const STRESS_URBAN = stressCourse('urban');
+export const STRESS_HIGHLANDS = stressCourse('highlands');
+export const STRESS_ALL = [STRESS_COURSE, STRESS_LINKS, STRESS_DESERT, STRESS_URBAN, STRESS_HIGHLANDS];
 
 export interface CourseGroup {
   id: string;
@@ -18,7 +21,7 @@ export interface CourseGroup {
 }
 
 export const COURSE_GROUPS: CourseGroup[] = [
-  { id: 'stress', holes: [STRESS_COURSE, STRESS_LINKS, STRESS_DESERT].map((c) => ({ course: c, hole: c.holes[0] })) },
+  { id: 'stress', holes: STRESS_ALL.map((c) => ({ course: c, hole: c.holes[0] })) },
   ...COURSES.map((c) => ({ id: c.id, holes: c.holes.map((h) => ({ course: c, hole: h })) })),
 ];
 

@@ -44,6 +44,10 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
     lizard: [0, 1, 2, 2],
     jackrabbit: [1, 1, 1, 1],
   },
+  // Placeholder: borrowed from forest until the urban look is built.
+  get urban(): Partial<Record<string, Tier>> { return CAST.forest; },
+  // Placeholder: borrowed from desert until the highlands look is built.
+  get highlands(): Partial<Record<string, Tier>> { return CAST.desert; },
 };
 
 const TIER: Record<GraphicsQuality, number> = { low: 0, medium: 1, high: 2, ultra: 3 };

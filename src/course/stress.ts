@@ -1,11 +1,48 @@
 /**
  * A stress hole that uses every feature at once: a creek, a pond, the sea, sand, rocks, mandos,
- * OB, a hazard, groves, clearings, singles, and every terrain feature kind. Tests build and
- * validate it; the debug scenes show it as ?course=stress (or stress-links, stress-desert).
+ * OB, a hazard, groves, clearings, singles, and every terrain feature kind. The themes with walls
+ * add every kind of wall and opening and a paving strip. Tests build and validate it; the debug
+ * scenes show it as ?course=stress (or stress-links, stress-desert, stress-urban, stress-highlands).
  */
-import type { CourseDef, HoleDef, ThemeId } from '../core/types';
+import type { CourseDef, HoleDef, SpeciesId, ThemeId } from '../core/types';
 
-const DENSITY: Record<ThemeId, number> = { forest: 40, links: 1.5, desert: 4 };
+export const STRESS_THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands'];
+
+const DENSITY: Record<ThemeId, number> = { forest: 40, links: 1.5, desert: 4, urban: 8, highlands: 1.5 };
+const SHRUBS: Record<ThemeId, number> = { forest: 8, links: 8, desert: 14, urban: 6, highlands: 8 };
+const GROVE: Record<ThemeId, number> = { forest: 75, links: 20, desert: 20, urban: 20, highlands: 20 };
+const SINGLES: Record<ThemeId, [SpeciesId, SpeciesId, SpeciesId]> = {
+  forest: ['fir', 'oak', 'maple'],
+  links: ['pine', 'oak', 'maple'],
+  desert: ['juniper', 'pinyon', 'cottonwood'],
+  urban: ['oak', 'birch', 'maple'],
+  highlands: ['pine', 'birch', 'birch'],
+};
+const WALLED: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: true, highlands: true };
+
+/** Every kind of wall and opening, and a paving strip that crosses the fairway. */
+function builtWork(theme: ThemeId): Pick<HoleDef, 'walls' | 'paving'> {
+  if (!WALLED[theme]) return {};
+  return {
+    walls: [
+      // Dry stone across the fairway: low enough to throw over, with a gap for walkers.
+      { kind: 'stone', path: [{ x: -40, z: -30 }, { x: -12, z: -31 }, { x: 40, z: -27 }], height: 1.2, openings: [{ from: 38, to: 43 }] },
+      // A brick ruin across the line, too tall to throw over: a window, a gateway, and a doorway.
+      {
+        kind: 'brick', path: [{ x: -30, z: -228 }, { x: 28, z: -238 }], height: 2.8,
+        openings: [{ from: 6, to: 7.5, sill: 1, head: 2 }, { from: 26, to: 35 }, { from: 40, to: 41.2, head: 2.2 }],
+      },
+      // Railings along the road.
+      { kind: 'railing', path: [{ x: -46.5, z: 14 }, { x: -46.5, z: -90 }], height: 1.1 },
+      // Lamp posts beside the paving.
+      { kind: 'post', path: [{ x: 20, z: -66.5 }], height: 4.2 },
+      { kind: 'post', path: [{ x: -24, z: -68 }], height: 4.2 },
+      // A standing stone.
+      { kind: 'stone', path: [{ x: 18, z: -95 }], height: 2.4, thickness: 0.8 },
+    ],
+    paving: [{ path: [{ x: -45, z: -70 }, { x: 0, z: -74 }, { x: 40, z: -66 }], width: 3 }],
+  };
+}
 
 function stressHole(theme: ThemeId): HoleDef {
   return {
@@ -34,14 +71,14 @@ function stressHole(theme: ThemeId): HoleDef {
     },
     vegetation: {
       density: DENSITY[theme],
-      shrubs: theme === 'desert' ? 14 : 8,
+      shrubs: SHRUBS[theme],
       margin: 2,
-      groves: [{ x: 34, z: -70, radius: 16, density: theme === 'forest' ? 75 : 20 }],
+      groves: [{ x: 34, z: -70, radius: 16, density: GROVE[theme] }],
       clearings: [{ x: -48, z: -205, radius: 13 }],
       singles: [
-        { x: -31, z: -150, species: theme === 'desert' ? 'juniper' : theme === 'links' ? 'pine' : 'fir', scale: 0.9 },
-        { x: -3, z: -96, species: theme === 'desert' ? 'pinyon' : 'oak', scale: 0.7 },
-        { x: 30, z: -268, species: theme === 'desert' ? 'cottonwood' : 'maple', scale: 0.8 },
+        { x: -31, z: -150, species: SINGLES[theme][0], scale: 0.9 },
+        { x: -3, z: -96, species: SINGLES[theme][1], scale: 0.7 },
+        { x: 30, z: -268, species: SINGLES[theme][2], scale: 0.8 },
       ],
     },
     water: [
@@ -51,7 +88,7 @@ function stressHole(theme: ThemeId): HoleDef {
     ],
     ob: [
       { kind: 'ob', label: 'Road', polygon: [{ x: -75, z: 20 }, { x: -48, z: 20 }, { x: -48, z: -92 }, { x: -75, z: -92 }] },
-      { kind: 'hazard', label: 'Marsh', polygon: [{ x: 16, z: -134 }, { x: 44, z: -134 }, { x: 44, z: -152 }, { x: 16, z: -152 }] },
+      { kind: 'hazard', label: WALLED[theme] ? 'Bog' : 'Marsh', polygon: [{ x: 16, z: -134 }, { x: 44, z: -134 }, { x: 44, z: -152 }, { x: 16, z: -152 }] },
     ],
     sand: [{ x: -14, z: -205, radius: 6 }, { x: 63, z: -322, radius: 3.5 }],
     rocks: [{ x: -38, z: -58, radius: 2.5 }, { x: 33, z: -196, radius: 1.4 }],
@@ -60,6 +97,7 @@ function stressHole(theme: ThemeId): HoleDef {
     greenRadius: 10,
     exposure: 0.45,
     tip: 'Everything at once. Right of the mando tree, over the creek, short of the pond.',
+    ...builtWork(theme),
   };
 }
 
