@@ -1,5 +1,6 @@
 import { degToRad } from '../core/math';
-import type { HoleWorld, MandoGate, RockInstance, ThrowResult, TreeInstance, Vec2, Vec3 } from '../core/types';
+import type { HoleWorld, MandoGate, RockInstance, ThrowResult, TreeInstance, Vec2, Vec3, WallBox } from '../core/types';
+import { wallBoxDistance } from '../course/walls';
 import { trunkRadiusAt } from '../physics/colliders';
 import { TUNING } from '../tuning';
 import type { ReliefTuning } from '../tuning/lie';
@@ -9,14 +10,14 @@ export const OB_RELIEF_INSET_M = 1;
 
 /** Free relief from an obstacle reaches at most this far from where the disc lies (m). */
 export const RELIEF_MAX_M = TUNING.lie.relief.reachM;
-/** A lie within this much of a trunk or rock, or inside a shrub's spread, is in the obstacle (m). */
+/** A lie within this much of a trunk, rock, or wall, or inside a shrub's spread, is in the obstacle (m). */
 export const RELIEF_TOUCH_M = TUNING.lie.relief.touchM;
 /** A relief spot keeps this much air to every obstacle, so the release clears it (m). */
 export const RELIEF_CLEAR_M = TUNING.lie.relief.clearM;
 /** Widest shrub spread or trunk flare the search must find, beyond the hash's own trunk radius (m). */
 const OBSTACLE_REACH_M = 3;
 
-export type ReliefObstacle = 'shrub' | 'sage' | 'trunk' | 'rock';
+export type ReliefObstacle = 'shrub' | 'sage' | 'trunk' | 'rock' | 'wall';
 
 /**
  * The best kind of spot relief found: room to stand and an open line ('playable'), room to stand
@@ -35,10 +36,23 @@ export interface ObstacleRelief {
 
 const treeScratch: TreeInstance[] = [];
 const rockScratch: RockInstance[] = [];
+const wallScratch: WallBox[] = [];
+
+/** Hand-built worlds may predate walls. */
+export const hasWalls = (world: HoleWorld): boolean => (world.walls?.length ?? 0) > 0;
+
+/**
+ * A wall box crowds a golfer at (x, z) unless it is a lintel clear overhead: a box whose bottom
+ * stands at least wallHeadroomM over the ground there.
+ */
+export function wallCrowds(world: HoleWorld, b: WallBox, x: number, z: number, headroom = TUNING.lie.relief.wallHeadroomM): boolean {
+  return b.bottom <= 0 || b.y + b.bottom - world.heightAt(x, z) < headroom;
+}
 
 /**
  * The obstacle a lie is in or against, with `margin` of air around each: a shrub or sage whose
- * spread covers the lie, a trunk (at its flared base), or a rock's footprint. Null when clear.
+ * spread covers the lie, a trunk (at its flared base), a rock's footprint, or a wall box's
+ * footprint (a lintel clear overhead aside). Null when clear.
  */
 export function obstacleAt(world: HoleWorld, x: number, z: number, margin: number): ReliefObstacle | null {
   let found: ReliefObstacle | null = null;
@@ -60,6 +74,14 @@ export function obstacleAt(world: HoleWorld, x: number, z: number, margin: numbe
     }
   }
   rockScratch.length = 0;
+  if (found || !hasWalls(world)) return found;
+  for (const b of world.wallsNear(x, z, margin, wallScratch)) {
+    if (wallBoxDistance(b, x, z) < margin && wallCrowds(world, b, x, z)) {
+      found = 'wall';
+      break;
+    }
+  }
+  wallScratch.length = 0;
   return found;
 }
 
@@ -159,14 +181,56 @@ function result(at: Vec3, x: number, z: number, r: number, obstacle: ReliefObsta
   return { from: { x: at.x, y: at.y, z: at.z }, to: { x, z }, movedM: r, obstacle, tier: TIERS[grade] };
 }
 
-/** The straight walk from the lie to a spot stays in bounds, dry, and on the same side of every hazard edge. */
+/**
+ * The straight walk from the lie to a spot stays in bounds, dry, and on the same side of every
+ * hazard edge, and crosses no wall: relief never carries a lie to the far side of one. A gateway,
+ * or a doorway under a lintel with headroom, is open.
+ */
 function walkClear(world: HoleWorld, x0: number, z0: number, x1: number, z1: number, kind: number, step: number): boolean {
-  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / step));
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  if (hasWalls(world)) {
+    const near = world.wallsNear((x0 + x1) / 2, (z0 + z1) / 2, len / 2 + 0.01, wallScratch);
+    let crosses = false;
+    for (let i = 0; i < near.length && !crosses; i++) {
+      const b = near[i];
+      // A walk starting on a footprint is getting off it, not crossing it.
+      if (wallBoxDistance(b, x0, z0) <= 0 || !wallCrowds(world, b, b.x, b.z)) continue;
+      crosses = segmentHitsBox(b, x0, z0, x1, z1);
+    }
+    wallScratch.length = 0;
+    if (crosses) return false;
+  }
+  const steps = Math.max(1, Math.ceil(len / step));
   for (let s = 1; s <= steps; s++) {
     const u = s / steps;
     if (!sameGround(world, x0 + (x1 - x0) * u, z0 + (z1 - z0) * u, kind)) return false;
   }
   return true;
+}
+
+/** True when the segment touches a box's footprint. */
+export function segmentHitsBox(b: WallBox, x0: number, z0: number, x1: number, z1: number): boolean {
+  const ux = Math.sin(b.heading), uz = -Math.cos(b.heading);
+  const ax = x0 - b.x, az = z0 - b.z;
+  const dx = x1 - x0, dz = z1 - z0;
+  // In the box's frame: along the run, then across it.
+  const ua = ax * ux + az * uz, ud = dx * ux + dz * uz;
+  const wa = -ax * uz + az * ux, wd = -dx * uz + dz * ux;
+  const lo = slabClip(ua, ud, b.halfLength, 0, 1, true);
+  const hi = slabClip(ua, ud, b.halfLength, 0, 1, false);
+  if (lo > hi) return false;
+  return slabClip(wa, wd, b.halfThickness, lo, hi, true) <= slabClip(wa, wd, b.halfThickness, lo, hi, false);
+}
+
+/** Clips [lo, hi] of a + t·d to |a + t·d| ≤ h; returns the new low end, or the high end when `low` is false. */
+function slabClip(a: number, d: number, h: number, lo: number, hi: number, low: boolean): number {
+  if (Math.abs(d) < 1e-12) {
+    if (a < -h || a > h) return low ? 1 : 0;
+    return low ? lo : hi;
+  }
+  const t0 = (-h - a) / d;
+  const t1 = (h - a) / d;
+  return low ? Math.max(lo, Math.min(t0, t1)) : Math.min(hi, Math.max(t0, t1));
 }
 
 /** In bounds, dry, and of hazard status `kind`. */
@@ -243,11 +307,12 @@ function stanceClear(world: HoleWorld, x: number, z: number, ux: number, uz: num
 
 const lineTrees: TreeInstance[] = [];
 const lineRocks: RockInstance[] = [];
+const lineWalls: WallBox[] = [];
 
 /**
  * An open line along (ux, uz): a flight from lineStartM over the lie, rising at lineRiseDeg, that
- * meets no rising ground, trunk, low crown, shrub, or rock in its first `len` meters, with every
- * obstacle's margin widened by lineSideM.
+ * meets no rising ground, trunk, low crown, shrub, rock, or wall in its first `len` meters, with
+ * every obstacle's margin widened by lineSideM.
  */
 function lineOpen(world: HoleWorld, x0: number, z0: number, ux: number, uz: number, len: number, t: ReliefTuning, rise: number): boolean {
   const y0 = world.heightAt(x0, z0) + t.lineStartM;
@@ -274,6 +339,11 @@ function lineOpen(world: HoleWorld, x0: number, z0: number, ux: number, uz: numb
     if (segmentDist(r.x, r.z, x0, z0, ux, uz, len) < r.radius + t.lineRockM + side) lineRocks.push(r);
   }
   rockScratch.length = 0;
+  lineWalls.length = 0;
+  if (hasWalls(world)) {
+    for (const b of world.wallsNear(mx, mz, len / 2 + t.lineWallM + side, wallScratch)) lineWalls.push(b);
+    wallScratch.length = 0;
+  }
 
   // From the lie itself: a release inside a low crown is not an open line.
   for (let s = 0; s <= len + 1e-9; s += t.lineStepM) {
@@ -299,6 +369,13 @@ function lineOpen(world: HoleWorld, x0: number, z0: number, ux: number, uz: numb
       const rb = r.radius * r.squash + t.lineRockM;
       const h = Math.max(0, Math.hypot(x - r.x, z - r.z) - side);
       if ((h * h) / (ra * ra) + ((y - r.y) ** 2) / (rb * rb) < 1) return false;
+    }
+    // A wall box, by its bottom and top: the line may pass over a low wall or under a lintel.
+    for (let i = 0; i < lineWalls.length; i++) {
+      const b = lineWalls[i];
+      if (y > b.y + b.top + t.lineWallM) continue;
+      if (b.bottom > 0 && y < b.y + b.bottom - t.lineWallM) continue;
+      if (wallBoxDistance(b, x, z) - side < t.lineWallM) return false;
     }
   }
   return true;

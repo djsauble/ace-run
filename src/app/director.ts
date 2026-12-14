@@ -1633,6 +1633,15 @@ class RoundDirector implements Director {
         scene.camera.shake(ev.intensity * 0.8);
         this.rumble(seat, 0.3 + 0.6 * ev.intensity, 140);
         break;
+      case 'wall': {
+        // Brick and stone clack; a railing or a lamp post rings.
+        const box = ev.wallId === undefined ? undefined : this.engine!.world().walls.find((w) => w.id === ev.wallId);
+        const iron = box?.kind === 'railing' || box?.kind === 'post';
+        audio.play(iron ? 'iron' : 'wall', { intensity, pan });
+        scene.camera.shake(ev.intensity * 0.8);
+        this.rumble(seat, 0.3 + 0.6 * ev.intensity, 140);
+        break;
+      }
       case 'foliage':
         audio.play('foliage', { intensity, pan });
         break;
@@ -1682,6 +1691,7 @@ class RoundDirector implements Director {
     const { audio, ui, settings } = this.deps;
     audio.setFlight(0, 0);
     scene.hole?.setDisc?.(null);
+    scene.hole?.setPace?.(1);
     const o = e.resolveThrow(this.thrownSetup!, this.swingResult!, r);
     this.lastOutcome = o;
     this.outcomeLie = o.newLie;
@@ -1691,7 +1701,6 @@ class RoundDirector implements Director {
     for (const line of beat.lines) ui.callout(line.text, line.tone);
     if (beat.sfx) audio.play(beat.sfx.id, { intensity: beat.sfx.intensity });
     const g = scene.golfer(seat.golfer.id);
-    scene.hole?.setPace?.(1);
     // The golfer's own reaction. After a make it waits for the cut from the chains (tickOutcome).
     const mood = reactionMood(o, { startLeftM: this.lie?.distanceToBasket, putt: this.thrownSetup?.shot === 'putt' });
     const clip = mood ? this.reactions.next(seat.golfer, mood) : null;

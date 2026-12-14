@@ -130,7 +130,8 @@ export function simulateThrowWith(
   const g = GRAVITY;
 
   const rng = createRng(seed);
-  const course = new CourseColliders(world, ideal, rng.fork('trunk'), rng.fork('canopy'));
+  const hasWalls = (world.walls?.length ?? 0) > 0;
+  const course = new CourseColliders(world, ideal, rng.fork('trunk'), rng.fork('canopy'), hasWalls ? rng.fork('wall') : undefined);
   const extraRng = rng.fork('extra');
   const groundRng = rng.fork('ground');
   const extras = extraColliders;
@@ -153,10 +154,33 @@ export function simulateThrowWith(
   q.x = release.orientation.x / ql; q.y = release.orientation.y / ql; q.z = release.orientation.z / ql; q.w = release.orientation.w / ql;
   body.sync();
   body.setAngularVelocity(release.angularVelocity.x, release.angularVelocity.y, release.angularVelocity.z);
+  course.begin(body);
 
-  const x0 = p.x, y0 = p.y, z0 = p.z;
   const releaseSpeed = body.speed();
   const spinRpm = (Math.abs(body.spin()) * 60) / (2 * Math.PI);
+
+  /* Events. */
+  const events: FlightEvent[] = [];
+  let t = 0;
+  const emit: FlightEmitter = (type, intensity, surface, treeId, wallId) => {
+    const ev: FlightEvent = {
+      type,
+      t,
+      position: { x: p.x, y: p.y, z: p.z },
+      speed: body.speed(),
+      intensity: intensity < 0 ? 0 : intensity > 1 ? 1 : intensity,
+    };
+    if (surface !== undefined) ev.surface = surface;
+    if (treeId !== undefined) ev.treeId = treeId;
+    if (wallId !== undefined) ev.wallId = wallId;
+    events.push(ev);
+  };
+  emit('release', intensityFor(releaseSpeed));
+
+  // A wall across the hand's path is struck at once, so the flight starts on the lie's side of it.
+  if (hasWalls && release.from) course.sweepRelease(body, release.from, emit);
+
+  const x0 = p.x, y0 = p.y, z0 = p.z;
 
   /* Samples, grown as needed. */
   let cap = Math.ceil(Math.min(maxTime, 12) * sampleHz) + 4;
@@ -177,23 +201,6 @@ export function simulateThrowWith(
   push(p.x, p.y, p.z, q.x, q.y, q.z, q.w);
   let nextSample = 1;
   let nextSampleT = 1 / sampleHz;
-
-  /* Events. */
-  const events: FlightEvent[] = [];
-  let t = 0;
-  const emit: FlightEmitter = (type, intensity, surface, treeId) => {
-    const ev: FlightEvent = {
-      type,
-      t,
-      position: { x: p.x, y: p.y, z: p.z },
-      speed: body.speed(),
-      intensity: intensity < 0 ? 0 : intensity > 1 ? 1 : intensity,
-    };
-    if (surface !== undefined) ev.surface = surface;
-    if (treeId !== undefined) ev.treeId = treeId;
-    events.push(ev);
-  };
-  emit('release', intensityFor(releaseSpeed));
 
   let apexY = y0;
   let apexDone = false;
@@ -244,7 +251,7 @@ export function simulateThrowWith(
     const gy = world.heightAt(p.x, p.z);
     const touching = ground.solve(body, gy, dt, g, groundRng, contact);
 
-    /* Trees, rocks, water. */
+    /* Trees, rocks, walls, water. */
     course.step(body, dt, emit);
 
     /* Extra colliders: the basket. */
@@ -324,7 +331,8 @@ export function simulateThrowWith(
     if (restTimer >= REST_HOLD) break;
   }
 
-  // Rest pose: never under the ground.
+  // Rest pose: never under the ground, nor inside, on, or under a wall.
+  if (!inBasket) course.clearOfWalls(body);
   if (!inBasket && !course.inWater) settleOnGround(body, world);
   push(p.x, p.y, p.z, q.x, q.y, q.z, q.w);
 

@@ -58,6 +58,13 @@ describe('relief line', () => {
     }
   });
 
+  it('shrugs off a wall hit as it does a tree hit', () => {
+    for (const c of ['treeHit', 'brickHit', 'stoneHit', 'ironHit'] as Callout[]) {
+      expect(outcomeBeat(outcome({ callouts: [c] }), 'm').reaction, c).toBe('shrug');
+    }
+    expect(outcomeBeat(outcome({ callouts: ['fairway'] }), 'm').reaction).toBeNull();
+  });
+
   it('says nothing about relief when there was none', () => {
     const b = outcomeBeat(outcome({ callouts: ['fairway'] }), 'm');
     expect(b.lines.map((l) => l.text)).toEqual(['Fairway.', '90 m. 12 m left.']);

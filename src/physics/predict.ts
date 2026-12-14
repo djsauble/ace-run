@@ -59,7 +59,7 @@ export function toPrediction(world: HoleWorld, r: ThrowResult): FlightPrediction
   let blocked: Vec3 | null = null;
   for (const e of r.events) {
     if (e.t > landingT) break;
-    if (e.type === 'trunk' || e.type === 'rock') {
+    if (e.type === 'trunk' || e.type === 'rock' || e.type === 'wall') {
       blocked = { ...e.position };
       break;
     }

@@ -9,7 +9,7 @@ export interface LieTuning {
   /** Extra error from slope: up to slopeErrorMax at slopeRefDeg, scaled linearly and capped. */
   slopeErrorMax: number;
   slopeRefDeg: number;
-  /** A trunk within trunkRadiusM of the lie costs up to trunkPowerMax of power. */
+  /** A trunk or wall within trunkRadiusM of the lie costs up to trunkPowerMax of power. */
   trunkRadiusM: number;
   trunkPowerMax: number;
   /** Scramble 99 removes this fraction of the penalty; it scales linearly from scrambleFloor. */
@@ -34,10 +34,15 @@ export interface LieTuning {
 }
 
 export interface ReliefTuning {
-  /** A lie inside a shrub's spread, or this near a trunk's flared base or a rock, gets relief. */
+  /** A lie inside a shrub's spread, or this near a trunk's flared base, a rock, or a wall, gets relief. */
   touchM: number;
-  /** Every relief spot keeps this much air to every shrub, trunk, and rock. */
+  /** Every relief spot keeps this much air to every shrub, trunk, rock, and wall. */
   clearM: number;
+  /**
+   * A lintel whose bottom stands this high over the ground is overhead, not in the way: it neither
+   * crowds a lie or a stance nor blocks the walk to a spot. The open line still meets it.
+   */
+  wallHeadroomM: number;
   /** The search reaches this far from the lie, in rings ringStepM apart. */
   reachM: number;
   ringStepM: number;
@@ -62,6 +67,7 @@ export interface ReliefTuning {
   lineTrunkM: number;
   lineShrubM: number;
   lineRockM: number;
+  lineWallM: number;
   /** A tree's crown (the physics shape) blocks the line too, grown by this much. */
   lineCrownM: number;
   /**
@@ -99,6 +105,7 @@ export const lieTuning: LieTuning = {
   relief: {
     touchM: 0.3,
     clearM: 0.6,
+    wallHeadroomM: 2,
     reachM: 8,
     ringStepM: 0.25,
     ringArcM: 0.25,
@@ -116,6 +123,7 @@ export const lieTuning: LieTuning = {
     lineTrunkM: 0.3,
     lineShrubM: 0.2,
     lineRockM: 0.2,
+    lineWallM: 0.2,
     lineCrownM: 0.2,
     lineSideM: 0.25,
     fairwayAheadM: 30,

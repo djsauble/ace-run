@@ -2,7 +2,7 @@ import { CIRCLE1_M, CIRCLE2_M } from '../core/constants';
 import { clamp, degToRad, dist2D, wrapAngle } from '../core/math';
 import { createRng, hashSeed } from '../core/rng';
 import type {
-  Callout, CourseDef, GolferDef, HoleDef, HoleWorld, LieInfo, PlayerRoundState, RoundConfig, RoundEngine, RoundPhase,
+  Callout, CourseDef, FlightEvent, GolferDef, HoleDef, HoleWorld, LieInfo, PlayerRoundState, RoundConfig, RoundEngine, RoundPhase,
   RoundState, Scorecard, ShotSetup, Standing, SwingResult, TeeId, ThrowOutcome, ThrowResult, TurnInfo, Vec3, WindField,
   WindPresetId, WindState,
 } from '../core/types';
@@ -49,7 +49,7 @@ export function createRoundWith(config: RoundConfig, deps: Partial<RoundDeps>): 
 
 /** A ThrowOutcome plus what the contract has no slot for: free relief from an obstacle. */
 export interface RuledOutcome extends ThrowOutcome {
-  /** Set when the next lie was moved out of a shrub, or off a trunk or rock. */
+  /** Set when the next lie was moved out of a shrub, or off a trunk, rock, or wall. */
   relief: ObstacleRelief | null;
 }
 
@@ -223,7 +223,7 @@ class Round implements RoundEngine {
     // Gimmes off still taps in a disc against the basket (DESIGN §9 "Tap-ins").
     const gimmeM = Math.max(0, this.config.gimmeM);
     const givenM = Math.max(gimmeM, TUNING.lie.tapInM);
-    // A lie in a shrub or against a trunk or rock gets free relief to the nearest playable spot.
+    // A lie in a shrub or against a trunk, rock, or wall gets free relief to the nearest playable spot.
     const lieFrom = (at: Vec3): { lie: LieInfo; relief: ObstacleRelief | null } => {
       // A putt that will be given needs no relief, and relief must not carry it out of gimme range.
       const given = dist2D(at.x, at.z, world.basket.x, world.basket.z) <= givenM;
@@ -329,6 +329,7 @@ class Round implements RoundEngine {
     if (fairwayTry && fairwayHit && !holedByThrow) callouts.push('fairway');
     if (distanceThrownM > BIG_DRIVE_M && !lostDisc) callouts.push('bigDrive');
     if (treeHit) callouts.push('treeHit');
+    if (ev.has('wall')) callouts.push(...wallCallouts(world, result.events));
     if (ev.has('skip')) callouts.push('skip');
     if (ev.has('roll') && setup.shot !== 'putt') callouts.push('roller');
     if (gimme) callouts.push(tapIn ? 'tapIn' : 'gimme', scoreCallout(strokes, par));
@@ -595,4 +596,19 @@ function pathLength(d: HoleDef, tee: TeeId): number {
   if (tee === 'pro') return len;
   // The same placement the world builder uses, so the number barely moves when the hole is built.
   return len * (1 - clamp(d.amTeeAt ?? DEFAULT_AM_TEE_AT, 0, 0.5));
+}
+
+const WALL_CALLOUT = { brick: 'brickHit', stone: 'stoneHit', railing: 'ironHit', post: 'ironHit' } as const;
+
+/** One callout per kind of wall the throw struck, in the order it struck them. A wall hit is not a tree hit. */
+export function wallCallouts(world: HoleWorld, events: readonly FlightEvent[]): Callout[] {
+  const out: Callout[] = [];
+  for (const e of events) {
+    if (e.type !== 'wall' || e.wallId === undefined) continue;
+    const box = world.walls[e.wallId]?.id === e.wallId ? world.walls[e.wallId] : world.walls.find((b) => b.id === e.wallId);
+    if (!box) continue;
+    const c = WALL_CALLOUT[box.kind];
+    if (!out.includes(c)) out.push(c);
+  }
+  return out;
 }

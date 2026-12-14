@@ -1,11 +1,13 @@
 /**
  * The disc as a rigid body, the seam for extra colliders (the basket), and the course colliders:
- * tree trunks, canopies, shrubs, rocks, and water (DESIGN §5).
+ * tree trunks, canopies, shrubs, rocks, walls, and water (DESIGN §5).
  */
 import { SURFACE_PROPS } from '../core/constants';
 import type { Rng } from '../core/rng';
 import { SPECIES } from '../course/species';
-import type { DiscDef, FlightEventType, HoleWorld, Quat, RockInstance, SpeciesId, SurfaceType, TreeInstance, Vec3 } from '../core/types';
+import type {
+  DiscDef, FlightEventType, HoleWorld, Quat, RockInstance, SpeciesId, SurfaceType, TreeInstance, Vec3, WallBox, WallKind,
+} from '../core/types';
 
 /* ───────────────────────────── Rigid body ───────────────────────────── */
 
@@ -224,7 +226,7 @@ const tmpV: Vec3 = { x: 0, y: 0, z: 0 };
  * Records a flight event. The simulator fills in time, position, and speed from the body.
  * `intensity` is 0..1 and should scale with impact speed.
  */
-export type FlightEmitter = (type: FlightEventType, intensity: number, surface?: SurfaceType, treeId?: number) => void;
+export type FlightEmitter = (type: FlightEventType, intensity: number, surface?: SurfaceType, treeId?: number, wallId?: number) => void;
 
 /**
  * A collider the simulator runs every step after ground and course contact. The basket is one.
@@ -269,6 +271,72 @@ const QUERY_PAD = 6;
 const WATER_GRAVITY_KEEP = 0.15;
 const WATER_DRAG_QUAD = 1.5;
 
+/** How a wall answers a disc (DESIGN §5 "Walls"). Brick and stone are hard and dead; iron rings a little. */
+export interface WallParams {
+  restitution: number;
+  friction: number;
+  /** Seeded scatter of the rebound about the vertical (rad, one sigma), for a square hit. */
+  scatter: number;
+  /** Fraction of spin kept after a hit. */
+  spinKeep: number;
+  /** Off-axis angular velocity added, per m/s of impact (rad/s). */
+  wobble: number;
+}
+
+export const WALL_PARAMS: Record<WallKind, WallParams> = {
+  brick: { restitution: 0.3, friction: 0.4, scatter: 0.05, spinKeep: 0.7, wobble: 0.6 },
+  // Dry stone is rougher: it grabs more and kicks the disc about more.
+  stone: { restitution: 0.3, friction: 0.45, scatter: 0.08, spinKeep: 0.65, wobble: 0.7 },
+  // Bars and their gaps send a disc off at odd angles.
+  railing: { restitution: 0.45, friction: 0.2, scatter: 0.1, spinKeep: 0.8, wobble: 0.5 },
+  post: { restitution: 0.45, friction: 0.2, scatter: 0.06, spinKeep: 0.8, wobble: 0.5 },
+};
+/** A disc on a wall's top is pushed toward the nearest clear ground at least this fast (m/s), so it never rests there. */
+export const WALL_SHED_SPEED = 0.6;
+/** A contact whose normal points up more than this is the top holding the disc up. */
+const WALL_SHED_NY = 0.3;
+/** A shed begins only below this horizontal speed (m/s): faster, the disc is skimming the top, not held by it. */
+const WALL_SHED_START = 2;
+/**
+ * A shed lasts while the disc keeps touching tops, until this long (s) after the last touch. Its
+ * direction is fixed when it starts, so a disc across two tops is carried over both, not pushed
+ * back and forth between them.
+ */
+const WALL_SHED_HOLD = 0.15;
+/** A shed still going after this long (s), at under half shed speed, becomes a glide: the disc slides over the tops to clear ground. */
+const WALL_SHED_GLIDE = 0.5;
+/** A disc at rest this little (m) into a wall's side is eased straight out; deeper, it is moved to clear ground. */
+const WALL_REST_NUDGE = 0.03;
+/** While shedding, a knock must be this fast (m/s) to ring: the shed's own nudges are silent. */
+const WALL_SHED_RING = 2 * WALL_SHED_SPEED;
+/** A knock quieter than this intensity, this soon (s) after the last that rang, is silent. */
+const WALL_RATTLE_QUIET = 0.25;
+const WALL_RATTLE_GAP = 0.2;
+const WALL_KIND_BIT: Record<WallKind, number> = { brick: 1, stone: 2, railing: 4, post: 8 };
+/** How far (m) a shed looks for clear ground, how finely, and the air it leaves around the disc. */
+const WALL_SHED_SEARCH = 4;
+const WALL_SHED_STEP = 0.02;
+const WALL_SHED_AIR = 0.01;
+/** A box no longer than this many times its thickness is a pillar: it sheds to whichever side is nearer. */
+const WALL_PILLAR_RATIO = 1.5;
+/** Air left between disc and wall after a push out (m). */
+const WALL_SKIN = 1e-4;
+/** "Solid on down into the ground" for a box that stands on it (m below its base). */
+const WALL_FLOOR = -1e4;
+/**
+ * The wall list refreshes once the disc is this far (m) from where it was taken, and holds every box
+ * whose footprint comes within this plus the disc's radius and a margin. Walls are dense where they
+ * stand, so a short list read often is cheaper than a long one read rarely.
+ */
+const WALL_QUERY_STEP = 1;
+const WALL_QUERY_MARGIN = 0.1;
+/**
+ * Per-box numbers cached in the near list: center x, ground y, center z, run direction x and z, half
+ * length, half thickness, bottom, top, then the plan bounds (min x, max x, min z, max z) grown by the
+ * disc's reach, which rule most boxes out with four compares.
+ */
+const WALL_STRIDE = 13;
+
 /** Impact speed (m/s) that maps to full event intensity. */
 export const FULL_INTENSITY_SPEED = 25;
 
@@ -287,10 +355,15 @@ export class CourseColliders {
   private readonly trunkRng: Rng;
   private readonly canopyRng: Rng;
 
+  private readonly wallRng: Rng | null;
+
   private readonly trees: TreeInstance[] = [];
   private readonly rocks: RockInstance[] = [];
+  private readonly walls: WallBox[] = [];
+  private wallData = new Float64Array(0);
   private readonly hasTrees: boolean;
   private readonly hasRocks: boolean;
+  private readonly hasWalls: boolean;
   private readonly hasWater: boolean;
   private readonly maxCanopy: number;
   private readonly waterTop: number;
@@ -299,6 +372,45 @@ export class CourseColliders {
   /** Highest tree top and rock top in the current lists. */
   private treeTop = -Infinity;
   private rockTop = -Infinity;
+  private wallTop = -Infinity;
+  private wallQX = Infinity;
+  private wallQZ = Infinity;
+  /** Where the disc was at the end of the last wall step, so each step is swept from there. */
+  private wx0 = 0;
+  private wy0 = 0;
+  private wz0 = 0;
+  /** True while sweepRelease runs: the sweep is the hand's path, not the disc's flight. */
+  private handPath = false;
+  /** Slab sweep results, written by slab(). */
+  private sIn = 0;
+  private sOut = 0;
+  private sFace = -1;
+  private sSide = 0;
+  /** Shedding off tops: clock (s), when the shed began and last touched a top, its direction, and the glide. */
+  private clock = 0;
+  /** When the last wall event rang (s). */
+  private rangAt = -Infinity;
+  /** Kinds of wall (WALL_KIND_BIT) that have rung this throw. */
+  private rungKinds = 0;
+  private shedOn = false;
+  private gliding = false;
+  private shedStart = 0;
+  private shedSeen = 0;
+  private shedX = 0;
+  private shedZ = 0;
+  /** Where the shed began, to tell one getting somewhere from one caught; and whether a glide was sought. */
+  private shedPX = 0;
+  private shedPZ = 0;
+  private shedTried = false;
+  /** Boxes around a shed, for finding clear ground and riding the glide. */
+  private readonly shedWalls: WallBox[] = [];
+  private shedPlan = new Float64Array(0);
+  private shedCount = 0;
+  /** Clear-ground search results, written by findClear(). */
+  private clearX = 0;
+  private clearZ = 0;
+  private clearDX = 0;
+  private clearDZ = 0;
 
   /** Tree id of the canopy or shrub the disc is inside, or -1. */
   private canopyId = -1;
@@ -306,20 +418,47 @@ export class CourseColliders {
   inWater = false;
   enteredWater = false;
 
-  constructor(world: HoleWorld, ideal: boolean, trunkRng: Rng, canopyRng: Rng) {
+  /** `wallRng` is needed only when the hole has walls. */
+  constructor(world: HoleWorld, ideal: boolean, trunkRng: Rng, canopyRng: Rng, wallRng?: Rng) {
     this.world = world;
     this.ideal = ideal;
     this.trunkRng = trunkRng;
     this.canopyRng = canopyRng;
+    this.wallRng = wallRng ?? null;
     this.hasTrees = world.trees.length > 0;
     this.hasRocks = world.rocks.length > 0;
+    this.hasWalls = (world.walls?.length ?? 0) > 0;
     this.hasWater = world.water.length > 0;
     const ext = extentsOf(world);
     this.maxCanopy = ext.maxCanopy;
     this.waterTop = ext.waterTop;
   }
 
-  /** Run trees, rocks, and water for one step. Water forces are applied by the simulator from `inWater`. */
+  /** Call once with the body at its release pose, before the first step. */
+  begin(body: DiscBody): void {
+    this.wx0 = body.pos.x;
+    this.wy0 = body.pos.y;
+    this.wz0 = body.pos.z;
+  }
+
+  /**
+   * After begin: sweep the disc from `from` (over the lie) to its release pose against walls, as a
+   * flight step is swept. A wall across that path is struck at once and the disc left on the near side.
+   */
+  sweepRelease(body: DiscBody, from: Vec3, emit: FlightEmitter): void {
+    if (!this.hasWalls) return;
+    const p = body.pos;
+    this.refreshWalls(body, Math.max(WALL_QUERY_STEP, Math.hypot(p.x - from.x, p.z - from.z)));
+    if (this.walls.length === 0) return;
+    this.wx0 = from.x;
+    this.wy0 = from.y;
+    this.wz0 = from.z;
+    this.handPath = true;
+    this.stepWalls(body, emit);
+    this.handPath = false;
+  }
+
+  /** Run trees, rocks, walls, and water for one step. Water forces are applied by the simulator from `inWater`. */
   step(body: DiscBody, dt: number, emit: FlightEmitter): void {
     const p = body.pos;
     if (this.hasTrees || this.hasRocks) {
@@ -328,6 +467,16 @@ export class CourseColliders {
       if (dx * dx + dz * dz > QUERY_PAD * QUERY_PAD * 0.25) this.refresh(p.x, p.z);
       if (this.hasTrees && p.y < this.treeTop + 1) this.stepTrees(body, dt, emit);
       if (this.hasRocks && p.y < this.rockTop + 1) this.stepRocks(body, emit);
+    }
+    if (this.hasWalls) {
+      this.clock += dt;
+      const dx = p.x - this.wallQX;
+      const dz = p.z - this.wallQZ;
+      if (dx * dx + dz * dz > WALL_QUERY_STEP * WALL_QUERY_STEP) this.refreshWalls(body);
+      if (this.gliding) this.glide(body);
+      // An empty list means nothing is within reach until the next refresh.
+      else if (this.walls.length > 0) this.stepWalls(body, emit);
+      if (this.shedOn && !this.gliding && this.clock - this.shedSeen > WALL_SHED_HOLD) this.shedOn = false;
     }
     if (this.hasWater) this.stepWater(body, emit);
   }
@@ -348,6 +497,431 @@ export class CourseColliders {
       for (const r of this.rocks) top = Math.max(top, r.y + r.radius * r.squash);
       this.rockTop = top;
     }
+  }
+
+  /** `reach`: how far (m) the sweep may come from; a flight step comes from within WALL_QUERY_STEP. */
+  private refreshWalls(body: DiscBody, reach = WALL_QUERY_STEP): void {
+    const p = body.pos;
+    const x = p.x, z = p.z;
+    // With no list last step the sweep was idle; nothing was within reach, so start it here.
+    if (this.walls.length === 0) {
+      this.wx0 = x;
+      this.wy0 = p.y;
+      this.wz0 = z;
+    }
+    this.wallQX = x;
+    this.wallQZ = z;
+    const list = this.world.wallsNear(x, z, reach + body.radius + WALL_QUERY_MARGIN, this.walls);
+    if (this.wallData.length < list.length * WALL_STRIDE) this.wallData = new Float64Array(Math.max(16, list.length * 2) * WALL_STRIDE);
+    const d = this.wallData;
+    let top = -Infinity;
+    // Any reach of the disc, measured along the box's axes, stays inside this plan pad.
+    const pad = body.radius * Math.SQRT2 + WALL_SKIN;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const o = i * WALL_STRIDE;
+      const ux = Math.sin(b.heading), uz = -Math.cos(b.heading);
+      d[o] = b.x;
+      d[o + 1] = b.y;
+      d[o + 2] = b.z;
+      d[o + 3] = ux;
+      d[o + 4] = uz;
+      d[o + 5] = b.halfLength;
+      d[o + 6] = b.halfThickness;
+      d[o + 7] = b.bottom > 0 ? b.bottom : WALL_FLOOR;
+      d[o + 8] = b.top;
+      const ex = Math.abs(ux) * b.halfLength + Math.abs(uz) * b.halfThickness + pad;
+      const ez = Math.abs(uz) * b.halfLength + Math.abs(ux) * b.halfThickness + pad;
+      d[o + 9] = b.x - ex;
+      d[o + 10] = b.x + ex;
+      d[o + 11] = b.z - ez;
+      d[o + 12] = b.z + ez;
+      top = Math.max(top, b.y + b.top);
+    }
+    this.wallTop = top;
+  }
+
+  /**
+   * Walls: each box is an oriented box with a vertical axis, standing on the ground (solid on down)
+   * or, over an opening, hanging from `bottom` to `top`. The disc's center is swept from the last
+   * step against the box grown by the disc's reach along each axis, so the face it came in by is
+   * known however thin the box and fast the disc. Near an edge or corner the contact is measured
+   * from the box's nearest point instead, so a disc slips past a corner it does not touch.
+   */
+  private stepWalls(body: DiscBody, emit: FlightEmitter): void {
+    const p = body.pos;
+    const x0 = this.wx0, y0 = this.wy0, z0 = this.wz0;
+    const R = body.radius;
+    const travel = Math.abs(p.x - x0) + Math.abs(p.y - y0) + Math.abs(p.z - z0);
+    if (p.y - travel <= this.wallTop + R) {
+      const d = this.wallData;
+      const count = this.walls.length;
+      const n = body.n;
+      const xLo = Math.min(x0, p.x), xHi = Math.max(x0, p.x);
+      const zLo = Math.min(z0, p.z), zHi = Math.max(z0, p.z);
+      for (let i = 0; i < count; i++) {
+        const o = i * WALL_STRIDE;
+        if (d[o + 9] > xHi || d[o + 10] < xLo || d[o + 11] > zHi || d[o + 12] < zLo) continue;
+        const cx = d[o], gy = d[o + 1], cz = d[o + 2];
+        const ux = d[o + 3], uz = d[o + 4];
+        const hu = d[o + 5], hw = d[o + 6], bot = d[o + 7], top = d[o + 8];
+        // Across the run is (−uz, ux): the heading convention's right of travel.
+        const wx = -uz, wz = ux;
+        const rx = p.x - cx, rz = p.z - cz;
+        const u1 = rx * ux + rz * uz;
+        const w1 = rx * wx + rz * wz;
+        const lim = R + travel;
+        if (u1 > hu + lim || u1 < -hu - lim || w1 > hw + lim || w1 < -hw - lim) continue;
+        const y1 = p.y - gy;
+        if (y1 > top + lim || y1 < bot - lim) continue;
+        const qx = x0 - cx, qz = z0 - cz;
+        const u0 = qx * ux + qz * uz;
+        const w0 = qx * wx + qz * wz;
+        const yl0 = y0 - gy;
+        const eu = hu + body.reach(n.x * ux + n.z * uz);
+        const ew = hw + body.reach(n.x * wx + n.z * wz);
+        const ry = body.reach(n.y);
+        const ylo = bot - ry, yhi = top + ry;
+
+        this.sIn = -Infinity;
+        this.sOut = Infinity;
+        this.sFace = -1;
+        this.sSide = 0;
+        if (!this.slab(u0, u1 - u0, -eu, eu, 0)) continue;
+        if (!this.slab(w0, w1 - w0, -ew, ew, 1)) continue;
+        if (!this.slab(yl0, y1 - yl0, ylo, yhi, 2)) continue;
+        if (this.sIn > 1 || this.sOut < 0 || this.sIn > this.sOut) continue;
+        let face = this.sFace;
+        let side = this.sSide;
+        const fresh = this.sIn > 0;
+        if (!fresh) {
+          // Already against it last step: the side it was least deep on.
+          let best = eu - Math.abs(u0);
+          face = 0;
+          side = u0 >= 0 ? 1 : -1;
+          const dw = ew - Math.abs(w0);
+          if (dw < best) { best = dw; face = 1; side = w0 >= 0 ? 1 : -1; }
+          const dTop = yhi - yl0;
+          if (dTop < best) { best = dTop; face = 2; side = 1; }
+          if (yl0 - ylo < best) { face = 2; side = -1; }
+        } else if (this.handPath && face !== 2) {
+          // The hand's path only finds the wall. The disc meets it on the face it is thrown at, of
+          // those facing the lie: a hand that clips a post's side still throws the disc into its front.
+          const v = body.vel;
+          const vu = v.x * ux + v.z * uz, vw = v.x * wx + v.z * wz;
+          let best = 0;
+          if (u0 > eu && vu < best) { best = vu; face = 0; side = 1; }
+          if (u0 < -eu && -vu < best) { best = -vu; face = 0; side = -1; }
+          if (w0 > ew && vw < best) { best = vw; face = 1; side = 1; }
+          if (w0 < -ew && -vw < best) { face = 1; side = -1; }
+        }
+
+        // The box's nearest point to the center now.
+        const cu = u1 < -hu ? -hu : u1 > hu ? hu : u1;
+        const cw = w1 < -hw ? -hw : w1 > hw ? hw : w1;
+        const cy = y1 < bot ? bot : y1 > top ? top : y1;
+        const ou = u1 - cu, ow = w1 - cw, oy = y1 - cy;
+        const outside = (ou !== 0 ? 1 : 0) + (ow !== 0 ? 1 : 0) + (oy !== 0 ? 1 : 0);
+        // Clean through to the far side along the entry axis this step: send it back the way it came.
+        const along = face === 0 ? u1 : face === 1 ? w1 : y1;
+        const loB = face === 0 ? -hu : face === 1 ? -hw : bot;
+        const hiB = face === 0 ? hu : face === 1 ? hw : top;
+        const through = fresh && (side > 0 ? along < loB : along > hiB);
+        let nx: number, ny: number, nz: number, push: number;
+        if (outside >= 2 && !through) {
+          const dist = Math.sqrt(ou * ou + ow * ow + oy * oy);
+          nx = (ou * ux + ow * wx) / dist;
+          ny = oy / dist;
+          nz = (ou * uz + ow * wz) / dist;
+          push = body.reach(nx * n.x + ny * n.y + nz * n.z) - dist;
+          if (push <= 0) continue;
+        } else {
+          if (face === 0) { nx = side * ux; ny = 0; nz = side * uz; push = eu - side * u1; }
+          else if (face === 1) { nx = side * wx; ny = 0; nz = side * wz; push = ew - side * w1; }
+          else { nx = 0; ny = side; nz = 0; push = side > 0 ? yhi - y1 : y1 - ylo; }
+          if (push <= 0) continue;
+        }
+        this.hitWall(body, i, nx, ny, nz, push + WALL_SKIN, u1, w1, emit);
+      }
+    }
+    this.wx0 = p.x;
+    this.wy0 = p.y;
+    this.wz0 = p.z;
+  }
+
+  /** One slab of the sweep: clips [sIn, sOut] to where a0 + t·da lies in [lo, hi]. False on a miss. */
+  private slab(a0: number, da: number, lo: number, hi: number, axis: number): boolean {
+    if (da > -1e-12 && da < 1e-12) return a0 >= lo && a0 <= hi;
+    let ta = (lo - a0) / da;
+    let tb = (hi - a0) / da;
+    // Entering at lo means coming from the low side: the outward normal points down the axis.
+    let side = -1;
+    if (ta > tb) {
+      const t = ta; ta = tb; tb = t;
+      side = 1;
+    }
+    if (ta > this.sIn) {
+      this.sIn = ta;
+      this.sFace = axis;
+      this.sSide = side;
+    }
+    if (tb < this.sOut) this.sOut = tb;
+    return true;
+  }
+
+  private hitWall(
+    body: DiscBody, i: number, nx: number, ny: number, nz: number, push: number, u: number, w: number, emit: FlightEmitter,
+  ): void {
+    const box = this.walls[i];
+    const prm = WALL_PARAMS[box.kind];
+    const p = body.pos;
+    p.x += nx * push;
+    p.y += ny * push;
+    p.z += nz * push;
+    const cp = body.support(-nx, -ny, -nz, tmpP);
+    const vel = body.velocityAt(cp.x, cp.y, cp.z, tmpV2);
+    const vn = vel.x * nx + vel.y * ny + vel.z * nz;
+    if (vn < 0) {
+      const V = body.speed();
+      const jn = body.collide(cp.x, cp.y, cp.z, nx, ny, nz, prm.restitution, prm.friction);
+      // Sliding or resting against the wall is not a hit: no spin loss, scatter, or event.
+      if (jn > 0 && -vn > (this.shedOn ? WALL_SHED_RING : REST_THRESHOLD)) {
+        const L = body.L;
+        const dn = body.n;
+        const ln = L.x * dn.x + L.y * dn.y + L.z * dn.z;
+        const drop = ln * (1 - prm.spinKeep);
+        L.x -= drop * dn.x; L.y -= drop * dn.y; L.z -= drop * dn.z;
+        if (!this.ideal && this.wallRng) {
+          const rng = this.wallRng;
+          // A glancing hit is scattered less than a square one.
+          const square = V > 1e-6 ? Math.min(1, -vn / V) : 1;
+          const a = rng.gauss() * prm.scatter * square;
+          const c = Math.cos(a), s = Math.sin(a);
+          const v = body.vel;
+          const vx = v.x, vz = v.z;
+          v.x = c * vx + s * vz;
+          v.z = -s * vx + c * vz;
+          // Scatter never sends it back into the wall.
+          const back = v.x * nx + v.y * ny + v.z * nz;
+          if (back < 0) { v.x -= back * nx; v.y -= back * ny; v.z -= back * nz; }
+          const wob = body.ixx * prm.wobble * -vn;
+          L.x += wob * rng.gauss(); L.y += wob * rng.gauss(); L.z += wob * rng.gauss();
+        }
+        body.syncOmega();
+        const k = intensityFor(-vn * 1.4);
+        // A disc rattling in a gap knocks many times a second; only the first of the quiet knocks rings.
+        // The first knock on each kind always rings: the callout for that kind comes from it.
+        const bit = WALL_KIND_BIT[box.kind];
+        if ((this.rungKinds & bit) === 0 || k >= WALL_RATTLE_QUIET || this.clock - this.rangAt >= WALL_RATTLE_GAP) {
+          this.rungKinds |= bit;
+          this.rangAt = this.clock;
+          emit('wall', k, undefined, undefined, box.id);
+        }
+      }
+    }
+    if (ny > WALL_SHED_NY) {
+      // A disc skimming a top flies on; only one the top holds is shed.
+      const v = body.vel;
+      if (this.shedOn || v.x * v.x + v.z * v.z < WALL_SHED_START * WALL_SHED_START) this.shed(body, box, nx, nz, u, w);
+    }
+  }
+
+  /** The top of a wall never holds a disc: send it toward the nearest clear ground, where it drops. */
+  private shed(body: DiscBody, box: WallBox, nx: number, nz: number, u: number, w: number): void {
+    this.shedSeen = this.clock;
+    if (!this.shedOn) {
+      this.shedOn = true;
+      this.shedTried = false;
+      this.shedStart = this.clock;
+      this.shedPX = body.pos.x;
+      this.shedPZ = body.pos.z;
+      if (this.findClear(body, box)) {
+        this.shedX = this.clearDX;
+        this.shedZ = this.clearDZ;
+      } else {
+        // Walled in for metres around: fall back to the side the contact faces, or the box's nearer side.
+        let sx = nx, sz = nz;
+        let sl = Math.sqrt(sx * sx + sz * sz);
+        if (sl < 0.3) {
+          const ux = Math.sin(box.heading), uz = -Math.cos(box.heading);
+          if (box.halfLength <= WALL_PILLAR_RATIO * box.halfThickness && box.halfLength - Math.abs(u) < box.halfThickness - Math.abs(w)) {
+            const sg = u >= 0 ? 1 : -1;
+            sx = sg * ux; sz = sg * uz;
+          } else {
+            const sg = w >= 0 ? 1 : -1;
+            sx = -sg * uz; sz = sg * ux;
+          }
+          sl = 1;
+        }
+        this.shedX = sx / sl;
+        this.shedZ = sz / sl;
+      }
+    } else if (!this.shedTried && this.clock - this.shedStart > WALL_SHED_GLIDE) {
+      // Caught between tops or on an edge, getting nowhere: slide it off over them.
+      const t = this.clock - this.shedStart;
+      const made = (body.pos.x - this.shedPX) * this.shedX + (body.pos.z - this.shedPZ) * this.shedZ;
+      if (made < 0.5 * WALL_SHED_SPEED * t) {
+        this.shedTried = true;
+        if (this.findClear(body, box)) {
+          this.gliding = true;
+          this.shedX = this.clearDX;
+          this.shedZ = this.clearDZ;
+        }
+      }
+    }
+    const v = body.vel;
+    const sx = this.shedX, sz = this.shedZ;
+    const vs = v.x * sx + v.z * sz;
+    if (vs < WALL_SHED_SPEED) {
+      v.x += sx * (WALL_SHED_SPEED - vs);
+      v.z += sz * (WALL_SHED_SPEED - vs);
+    }
+  }
+
+  /**
+   * The glide: the disc moves at shed speed toward clear ground, riding on whatever tops are under
+   * it, and drops once nothing is. Walls are not otherwise met until then.
+   */
+  private glide(body: DiscBody): void {
+    const p = body.pos;
+    const v = body.vel;
+    v.x = this.shedX * WALL_SHED_SPEED;
+    v.z = this.shedZ * WALL_SHED_SPEED;
+    const ry = body.reach(body.n.y);
+    const reach = body.radius + WALL_SHED_AIR * 0.5;
+    const d = this.shedPlan;
+    let floor = -Infinity;
+    for (let j = 0, o = 0; j < this.shedCount; j++, o += SHED_STRIDE) {
+      if (p.y < d[o + 6]) continue;
+      if (planGap(d, o, p.x, p.z) < reach) floor = Math.max(floor, d[o + 7] + ry + WALL_SKIN);
+    }
+    if (floor === -Infinity) {
+      this.gliding = false;
+      this.shedOn = false;
+    } else if (p.y < floor) {
+      p.y = floor;
+      if (v.y < 0) v.y = 0;
+    }
+    this.wx0 = p.x;
+    this.wy0 = p.y;
+    this.wz0 = p.z;
+  }
+
+  /**
+   * Nearest clear ground from the disc, along the run of `box` or across it: the first spot where the
+   * disc's footprint, with a little air, meets no box it could land on. Writes clearX/Z (the spot) and
+   * clearDX/DZ (the way there). False if every way is blocked for WALL_SHED_SEARCH.
+   */
+  private findClear(body: DiscBody, box: WallBox): boolean {
+    const p = body.pos;
+    const list = this.world.wallsNear(p.x, p.z, WALL_SHED_SEARCH + body.radius + WALL_SHED_AIR, this.shedWalls);
+    if (this.shedPlan.length < list.length * SHED_STRIDE) this.shedPlan = new Float64Array(Math.max(16, list.length * 2) * SHED_STRIDE);
+    const d = this.shedPlan;
+    for (let j = 0; j < list.length; j++) {
+      const b = list[j];
+      const o = j * SHED_STRIDE;
+      d[o] = b.x;
+      d[o + 1] = b.z;
+      d[o + 2] = Math.sin(b.heading);
+      d[o + 3] = -Math.cos(b.heading);
+      d[o + 4] = b.halfLength;
+      d[o + 5] = b.halfThickness;
+      // A lintel is overhead to a disc below its underside.
+      d[o + 6] = b.bottom > 0 ? b.y + b.bottom : -Infinity;
+      d[o + 7] = b.y + b.top;
+    }
+    this.shedCount = list.length;
+    const reach = body.radius + WALL_SHED_AIR;
+    const ux = Math.sin(box.heading), uz = -Math.cos(box.heading);
+    const v = body.vel;
+    let best = Infinity, bestV = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      // Across first, then along: (w, −w, u, −u).
+      const dx = k === 0 ? -uz : k === 1 ? uz : k === 2 ? ux : -ux;
+      const dz = k === 0 ? ux : k === 1 ? -ux : k === 2 ? uz : -uz;
+      const along = v.x * dx + v.z * dz;
+      for (let s = 0; s <= WALL_SHED_SEARCH && s <= best; s += WALL_SHED_STEP) {
+        const x = p.x + dx * s, z = p.z + dz * s;
+        let clear = true;
+        for (let j = 0, o = 0; j < list.length && clear; j++, o += SHED_STRIDE) {
+          if (p.y < d[o + 6]) continue;
+          if (planGap(d, o, x, z) < reach) clear = false;
+        }
+        if (!clear) continue;
+        // Equal ways: keep going the way it already moves.
+        if (s < best - 1e-9 || along > bestV) {
+          best = s;
+          bestV = along;
+          this.clearX = x;
+          this.clearZ = z;
+          this.clearDX = dx;
+          this.clearDZ = dz;
+        }
+        break;
+      }
+    }
+    return best < Infinity;
+  }
+
+  /**
+   * At rest, a disc is never inside, on, or under a wall box. Should a throw end there anyway, ease it
+   * out of a side it barely leans into, or else move it to the nearest ground clear of every box. True
+   * if it moved; the simulator then settles it on the ground. Shedding makes this a last resort.
+   */
+  clearOfWalls(body: DiscBody): boolean {
+    if (!this.hasWalls) return false;
+    const p = body.pos;
+    const n = body.n;
+    const tol = 0.002;
+    let moved = false;
+    for (let pass = 0; pass < 4; pass++) {
+      let eased = false;
+      for (const b of this.world.wallsNear(p.x, p.z, body.radius + 0.5, restWalls)) {
+        const ux = Math.sin(b.heading), uz = -Math.cos(b.heading);
+        const wx = -uz, wz = ux;
+        const rx = p.x - b.x, rz = p.z - b.z;
+        const u = rx * ux + rz * uz;
+        const w = rx * wx + rz * wz;
+        const y = p.y - b.y;
+        const eu = b.halfLength + body.reach(n.x * ux + n.z * uz);
+        const ew = b.halfThickness + body.reach(n.x * wx + n.z * wz);
+        const ry = body.reach(n.y);
+        const bot = b.bottom > 0 ? b.bottom : WALL_FLOOR;
+        const du = eu - Math.abs(u), dw = ew - Math.abs(w);
+        if (du <= tol || dw <= tol) continue;
+        if (y <= bot - ry + tol || y >= b.top + ry + 0.05) continue;
+        if (y >= bot && y <= b.top && Math.min(du, dw) < WALL_REST_NUDGE) {
+          if (du < dw) {
+            const k = (u >= 0 ? 1 : -1) * (du + WALL_SKIN);
+            p.x += ux * k; p.z += uz * k;
+          } else {
+            const k = (w >= 0 ? 1 : -1) * (dw + WALL_SKIN);
+            p.x += wx * k; p.z += wz * k;
+          }
+          eased = true;
+          continue;
+        }
+        restWalls.length = 0;
+        // The search treats a lintel the disc is under as overhead; this one is in the way, so look from above it.
+        const y0 = p.y;
+        p.y = Math.max(p.y, b.y + b.top + ry);
+        const found = this.findClear(body, b);
+        p.y = y0;
+        if (!found) return moved;
+        p.x = this.clearX;
+        p.z = this.clearZ;
+        p.y = this.world.heightAt(p.x, p.z);
+        if (this.hasWater && p.y < this.world.waterLevelAt(p.x, p.z)) {
+          this.inWater = true;
+          this.enteredWater = true;
+        }
+        return true;
+      }
+      restWalls.length = 0;
+      if (!eased) break;
+      moved = true;
+    }
+    return moved;
   }
 
   private stepTrees(body: DiscBody, dt: number, emit: FlightEmitter): void {
@@ -563,6 +1137,21 @@ export class CourseColliders {
 
 const tmpP: Vec3 = { x: 0, y: 0, z: 0 };
 const tmpV2: Vec3 = { x: 0, y: 0, z: 0 };
+const restWalls: WallBox[] = [];
+
+/** Per-box numbers for a shed: center x and z, run direction x and z, half length, half thickness, lintel underside, top. */
+const SHED_STRIDE = 8;
+
+/** Distance in plan from a point to a footprint cached at `o` in a shed plan (0 inside). */
+function planGap(d: Float64Array, o: number, x: number, z: number): number {
+  const ux = d[o + 2], uz = d[o + 3];
+  const rx = x - d[o], rz = z - d[o + 1];
+  const u = Math.abs(rx * ux + rz * uz) - d[o + 4];
+  const w = Math.abs(rx * uz - rz * ux) - d[o + 5];
+  if (u <= 0) return w > 0 ? w : 0;
+  if (w <= 0) return u;
+  return Math.sqrt(u * u + w * w);
+}
 
 interface WorldExtents { maxCanopy: number; waterTop: number }
 /** Previews and bots simulate the same hole thousands of times; scan its trees once. */

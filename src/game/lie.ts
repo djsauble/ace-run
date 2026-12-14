@@ -1,6 +1,7 @@
 import { CIRCLE1_M, CIRCLE2_M, SURFACE_PROPS } from '../core/constants';
 import { clamp, dist2D, radToDeg } from '../core/math';
-import type { GolferDef, HoleWorld, LieInfo, SurfaceType, TreeInstance, Vec3 } from '../core/types';
+import type { GolferDef, HoleWorld, LieInfo, SurfaceType, TreeInstance, Vec3, WallBox } from '../core/types';
+import { wallBoxDistance } from '../course/walls';
 import { TUNING } from '../tuning';
 import type { LieTuning } from '../tuning/lie';
 
@@ -8,6 +9,7 @@ import type { LieTuning } from '../tuning/lie';
 const CLEAN: ReadonlySet<SurfaceType> = new Set<SurfaceType>(['tee', 'fairway', 'green']);
 
 const treeScratch: TreeInstance[] = [];
+const wallScratch: WallBox[] = [];
 const normalScratch: Vec3 = { x: 0, y: 1, z: 0 };
 
 /** Base power and error multipliers for a surface, with the balance pass overrides applied. */
@@ -37,7 +39,7 @@ export function makeLieWith(
   const n = world.normalAt(x, z, normalScratch);
   const slopeDeg = radToDeg(Math.acos(clamp(n.y, -1, 1)));
 
-  // Closest trunk surface within reach; 1 when the lie touches the bark.
+  // Closest trunk or wall surface within reach; 1 when the lie touches it.
   let obstruction = 0;
   const reach = tuning.trunkRadiusM;
   if (reach > 0) {
@@ -46,6 +48,15 @@ export function makeLieWith(
       obstruction = Math.max(obstruction, clamp(1 - gap / reach, 0, 1));
     }
     treeScratch.length = 0;
+    if ((world.walls?.length ?? 0) > 0) {
+      const headroom = tuning.relief.wallHeadroomM;
+      for (const b of world.wallsNear(x, z, reach, wallScratch)) {
+        // A lintel clear overhead is not in the swing.
+        if (b.bottom > 0 && b.y + b.bottom - y >= headroom) continue;
+        obstruction = Math.max(obstruction, clamp(1 - wallBoxDistance(b, x, z) / reach, 0, 1));
+      }
+      wallScratch.length = 0;
+    }
   }
 
   let powerFactor = 1;

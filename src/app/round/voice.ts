@@ -19,6 +19,8 @@ const BAD: ReadonlySet<Callout> = new Set(['ob', 'water', 'mando', 'spitOut', 'd
 const SCORE: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'birdie', 'par', 'bogey', 'doubleBogey', 'worse']);
 /** How a hole ended without a make; said in its own place, never as the extra line. */
 const GIVEN: ReadonlySet<Callout> = new Set(['gimme', 'tapIn', 'pickup']);
+/** Struck something solid on the way: a tree, or one of the walls. The golfer shrugs it off. */
+const KNOCK: ReadonlySet<Callout> = new Set(['treeHit', 'brickHit', 'stoneHit', 'ironHit']);
 
 /**
  * `swing` is the swing that threw it, when known: a poor or shanked one that did not end the hole
@@ -72,7 +74,7 @@ export function outcomeBeat(o: ThrowOutcome, units: 'ft' | 'm', swing?: SwingRes
   } else if (o.holed) {
     sfx = { id: 'clap', intensity: 0.3 };
     reaction = 'wave';
-  } else if (o.callouts.includes('treeHit') || o.callouts.includes('hazard') || relief) {
+  } else if (has(KNOCK) || o.callouts.includes('hazard') || relief) {
     reaction = 'shrug';
   }
   return { lines, sfx, reaction };
@@ -101,6 +103,7 @@ export const RELIEF_TEXT: Record<ReliefObstacle, string> = {
   sage: 'In the sage. Free relief.',
   trunk: 'Against the trunk. Free relief.',
   rock: 'In the rocks. Free relief.',
+  wall: 'Against the wall. Free relief.',
 };
 
 /** "Dane is up. For birdie." */

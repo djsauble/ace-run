@@ -95,7 +95,10 @@ export interface ReleaseDetail extends ReleaseAngles {
 
 export function computeRelease(input: ReleaseInput): ReleaseState {
   const d = computeReleaseDetail(input);
-  return releaseFromAngles(input.disc, d);
+  const release = releaseFromAngles(input.disc, d);
+  // The hand sets out over the lie, so the simulator can sweep its path to the release point against walls.
+  release.from = { x: input.lie.position.x, y: d.position.y, z: input.lie.position.z };
+  return release;
 }
 
 export function computeReleaseDetail(input: ReleaseInput): ReleaseDetail {
