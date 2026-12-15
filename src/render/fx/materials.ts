@@ -3,7 +3,7 @@
  * on bright sky, on grass, and on dark trees, and so shape carries the meaning as well as color.
  * Colors are scene-linear and divided by the exposure, so they show at the same display
  * brightness under every sky. Each effect also has a faint ghost pass for the parts hidden behind
- * trees or hills.
+ * trees or hills, faded out where ground near the camera is what hides them (cover.ts).
  */
 import { Color, DoubleSide, GreaterDepth, ShaderMaterial, Vector2 } from 'three';
 
@@ -34,17 +34,20 @@ attribute vec3 aNext;
 attribute float aSide;
 attribute float aU;
 attribute float aT;
+attribute float aGhost;
 uniform vec2 uResolution;
 uniform float uWorldWidth;
 uniform float uMinPx;
 uniform float uMaxPx;
 uniform float uFocal;
 uniform float uDepthBias;
+uniform float uGhost;
 varying float vSide;
 varying float vU;
 varying float vT;
 varying float vDist;
 varying float vHalf;
+varying float vGhost;
 
 vec2 toScreen(vec4 c) {
   return c.xy / max(c.w, 1e-3) * uResolution * 0.5;
@@ -75,6 +78,8 @@ void main() {
   vU = aU;
   vT = aT;
   vDist = -mv.z;
+  // Only the ghost pass fades where near ground hides the line (cover.ts).
+  vGhost = uGhost > 0.5 ? aGhost : 1.0;
   gl_Position = c;
 }
 `;
@@ -97,6 +102,7 @@ varying float vU;
 varying float vT;
 varying float vDist;
 varying float vHalf;
+varying float vGhost;
 
 void main() {
   float d = abs(vSide);
@@ -114,6 +120,7 @@ void main() {
   col = mix(col, uEdge, edge);
   float a = mix(uAlphaStart, uAlphaEnd, smoothstep(0.0, 1.0, vT));
   a *= mix(1.0, uFarAlpha, smoothstep(uFadeNear, uFadeFar, vDist));
+  if (vGhost < 0.999) a *= vGhost;
   gl_FragColor = vec4(col, cover * a * uOpacity);
 }
 `;
@@ -154,6 +161,7 @@ export function ribbonMaterial(style: RibbonStyle, ghost: boolean): ShaderMateri
       uFarAlpha: { value: style.farAlpha },
       uDash: { value: style.dash },
       uDashSpeed: { value: style.dashSpeed },
+      uGhost: { value: ghost ? 1 : 0 },
     },
     transparent: true,
     depthWrite: false,

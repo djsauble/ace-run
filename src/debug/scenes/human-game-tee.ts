@@ -227,6 +227,7 @@ const scene: DebugScene = async ({ canvas, root, params: p, ready }) => {
   window.__HG = out;
   // For profiling tools that drive the golfers frame by frame (allocation, timing).
   (window as unknown as { __HGviews: unknown }).__HGviews = { views, gr };
+  (window as unknown as { __HGmask: (on: boolean, skinMin?: number) => void }).__HGmask = faceMask(views, () => (gr as { exposure?: () => number }).exposure?.() ?? 1);
   if (p.get('hud') !== '0') {
     const el = document.createElement('div');
     el.textContent = `${course.name} ${world.number} ${time} · ${poses.join(' ')} ${style ?? ''} ${shot} · ${defs.map((d) => d.id).join(', ')}`;
@@ -235,6 +236,46 @@ const scene: DebugScene = async ({ canvas, root, params: p, ready }) => {
   }
   ready();
 };
+
+/**
+ * window.__HGmask(true) paints the visible skin of each face (forehead to chin, in front of the
+ * ears, where the skin is bare) a flat cyan, so a tool can diff it against the frame before and
+ * measure the face alone. The camera, the pose, and everything else stay as they were.
+ */
+function faceMask(views: Posable[], exposure: () => number): (on: boolean, skinMin?: number) => void {
+  const swaps: { mesh: THREE.Mesh; normal: THREE.Material; mask: THREE.Material }[] = [];
+  const gain = { value: new THREE.Vector3() };
+  const skinMin = { value: 0.6 };
+  for (const v of views) {
+    v.object.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      const mat = mesh.material as THREE.MeshPhysicalMaterial;
+      if (!mesh.isMesh || Array.isArray(mat) || !mat.customProgramCacheKey?.().startsWith('human-body')) return;
+      const mask = mat.clone();
+      mask.onBeforeCompile = (shader, r) => {
+        mat.onBeforeCompile(shader, r);
+        shader.uniforms.uFaceMask = gain;
+        shader.uniforms.uFaceMaskSkin = skinMin;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec3 uFaceMask;\nuniform float uFaceMaskSkin;')
+          .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+{
+  vec3 q = (vRest - uHuEye) / uHuHeadK;
+  // No depth limit: the nose tip stands more than 4 cm off the eye line and a limit there dropped it.
+  float face = step(abs(q.x), 0.06) * step(-0.1, q.y) * step(q.y, 0.05);
+  if (face * step(uFaceMaskSkin, gSkin) > 0.5) gl_FragColor.rgb = uFaceMask;
+}`);
+      };
+      mask.customProgramCacheKey = () => `${mat.customProgramCacheKey()}-facemask`;
+      swaps.push({ mesh, normal: mat, mask });
+    });
+  }
+  return (on, min = 0.6) => {
+    skinMin.value = min;
+    gain.value.set(0, 0.5, 1).multiplyScalar(1 / Math.max(1e-4, exposure()));
+    for (const s of swaps) s.mesh.material = on ? s.mask : s.normal;
+  };
+}
 
 function releaseTOf(style: ThrowStyle, shot: ShotType): number {
   return throwTiming(style, shot).releaseT;

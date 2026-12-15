@@ -53,6 +53,33 @@ export function skinBlend(asset: HumanAsset, frame: Frame, tone: string) {
   return { a: a.texture, b: b.texture, gainA: gain(a.mean), gainB: gain(b.mean), mixB: t };
 }
 
+/**
+ * The sky sheen on skin (see the body shader): its reflectance face-on and at grazing (fed to three's
+ * rough-surface table, so it rises toward grazing far less than these two numbers suggest), how
+ * much of the skin's own color it carries, and the skin tones it is for. In shade, dark skin's light
+ * falls in the tone curve's toe, and the sky's reflection is most of what shows its shape there; on
+ * lighter skin the diffuse light already does, so the sheen fades out between these two linear
+ * luminances of appearance.skinTone and leaves lighter skin as it was. The reflectance is above real
+ * skin's on purpose: it stands in for what the toe takes away. Tuned so the shaded face at
+ * Saltgrass 15 at midday comes as close as it can to the sunlit face over 1.8 without passing it.
+ */
+export const SKIN_SKY_SHEEN = { f0: 0.114, f90: 0.61, tint: 0.7, fullBelow: 0.04, noneAbove: 0.13 } as const;
+
+/**
+ * Where the sheen applies. Skin turned from the sun: by the cosine to the sun, full below nlFull,
+ * none above nlNone, whatever casts a shadow on it. And deep shade: by the sun's share of the light
+ * (the sun on skin turned to it, against the sky on this skin), none below shareNone, full from
+ * shareFull. A clear sky at midday or golden hour is above 0.8; overcast is near 0.65.
+ */
+export const SKIN_SHEEN_SHADE = { nlFull: -0.1, nlNone: 0.25, shareNone: 0.55, shareFull: 0.8 } as const;
+
+/** How much of the sky sheen a skin tone gets, 0..1. */
+export function skinSheenWeight(tone: string): number {
+  const L = lum(new THREE.Color(tone));
+  const { fullBelow: a, noneAbove: b } = SKIN_SKY_SHEEN;
+  return Math.min(1, Math.max(0, (b - L) / (b - a)));
+}
+
 export interface BodyMaterialOptions {
   asset: HumanAsset;
   frame: Frame;
@@ -87,6 +114,8 @@ export function createBodyMaterial(o: BodyMaterialOptions): THREE.MeshPhysicalMa
     uGainA: { value: sb.gainA },
     uGainB: { value: sb.gainB },
     uMixB: { value: sb.mixB },
+    uSkinSky: { value: new THREE.Vector4(SKIN_SKY_SHEEN.f0, SKIN_SKY_SHEEN.f90, SKIN_SKY_SHEEN.tint, skinSheenWeight(o.skinTone)) },
+    uSkinShade: { value: new THREE.Vector4(SKIN_SHEEN_SHADE.nlFull, SKIN_SHEEN_SHADE.nlNone, SKIN_SHEEN_SHADE.shareNone, SKIN_SHEEN_SHADE.shareFull) },
     uShowBones: { value: new THREE.Vector4(...[0, 1, 2, 3].map((i) => showBones[i] ?? -1)) },
   };
   const mat = new THREE.MeshPhysicalMaterial({
@@ -120,6 +149,7 @@ for (int k = 0; k < 4; k++) {
 uniform sampler2D uSkinB;
 uniform vec3 uGainA, uGainB;
 uniform float uMixB;
+uniform vec4 uSkinSky, uSkinShade;
 uniform vec4 uShowBones;
 varying vec3 vRegion;
 varying vec3 vRest;
@@ -151,6 +181,54 @@ material.sheenColor *= gCloth;
 material.specularColor *= mix(1.0, 0.35, gCloth);
 material.specularColorBlended *= mix(1.0, 0.35, gCloth);`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
+if (uSkinSky.w > 0.0) {
+  // Skin is glossy: in open shade it mirrors the sky, and that sheen is what keeps dark skin
+  // readable there. It reads the scene's own sky along the reflection, taking some of the skin's
+  // color from the layer just under the surface. It rises toward grazing only as much as rough
+  // skin does (three's own DFG table), so silhouettes do not glow.
+  vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+  float f = uSkinSky.w * EnvironmentBRDF(normal, geometryViewDir, vec3(uSkinSky.x), uSkinSky.y, material.roughness).x;
+  vec3 r = transformDirectionByInverseViewMatrix(reflect(-geometryViewDir, normal), viewMatrix);
+  // A reflection that looks down sees the ground (under the jaw, the nose, the brow), not the sky.
+  float up = smoothstep(-0.35, 0.05, r.y);
+  r = normalize(vec3(r.x, max(r.y, 0.0) + 0.3, r.z));
+  vec3 sky = textureLod(envMap, envMapRotation * r, roughnessToMip(0.6)).rgb * envMapIntensity;
+  float al = max(dot(material.diffuseContribution, lw), 1e-4);
+  float skyE = dot(iblIrradiance, lw);
+  float shade;
+#if NUM_SUN_LIGHTS > 0
+  // Shade here is skin turned from the sun, not skin a visor or an arm shadows while it faces the
+  // sun: those also hide the sky above it. And the sheen is for deep shade, where the sun is most
+  // of the light; under an overcast sky the diffuse light already shows the face.
+  float sunL = dot(sunLights[0].color, lw);
+  float nl = dot(normal, sunLights[0].direction);
+  shade = (1.0 - smoothstep(uSkinShade.x, uSkinShade.y, nl)) * smoothstep(uSkinShade.z, uSkinShade.w, sunL / max(sunL + skyE, 1e-6));
+#else
+  float sunE = dot(reflectedLight.directDiffuse, lw) * PI / al;
+  shade = 1.0 - smoothstep(0.1, 0.5, sunE / max(sunE + skyE, 1e-6));
+#endif
+  shade *= up;
+  // The sky the image light holds is open sky. Under trees most of it is hidden: if the sun does not
+  // reach the air just in front of the skin, little sky does either.
+  float open = 1.0;
+#if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0 && NUM_SUN_LIGHTS > 0
+  if (receiveShadow) {
+    vec3 toSun = transformDirectionByInverseViewMatrix(sunLights[0].direction, viewMatrix);
+    vec4 probe = vec4(vSunShadowWorldPosition.xyz + toSun * 0.6, 1.0);
+    float depth = vSunShadowWorldPosition.w;
+    for (int i = SUN_LIGHT_CASCADES - 1; i >= 0; i--) {
+      vec4 cascade = sunShadowCascade[i];
+      if (depth >= cascade.x && depth < cascade.y) {
+        open = getShadow(sunShadowMap[0], sunLightShadows[0].shadowMapSize, sunLightShadows[0].shadowIntensity, sunLightShadows[0].shadowBias, sunLightShadows[0].shadowRadius, sunShadowMatrix[i] * probe);
+      }
+    }
+  }
+#endif
+  vec3 tint = mix(vec3(1.0), material.diffuseContribution / al, uSkinSky.z);
+  reflectedLight.indirectSpecular += gSkin * shade * mix(0.2, 1.0, open) * f * sky * tint;
+}
+#endif
 #if NUM_DIR_LIGHTS > 0
 {
   // Light scattered under the skin reaches a little past the terminator, reddened.
@@ -162,7 +240,10 @@ material.specularColorBlended *= mix(1.0, 0.35, gCloth);`)
 }
 #endif`);
   };
-  mat.customProgramCacheKey = () => `human-body-v4-${o.boneCount}-${layers.key}`;
+  mat.customProgramCacheKey = () => `human-body-v5-${o.boneCount}-${layers.key}`;
+  // For debug scenes that tune the sheen live.
+  mat.userData.skinSky = uniforms.uSkinSky;
+  mat.userData.skinShade = uniforms.uSkinShade;
   return mat;
 }
 

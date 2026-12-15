@@ -78,6 +78,8 @@ export function createAceFlightFx(gr: GameRenderer): AceFlightFx {
     return w > h ? w : h;
   };
   const heightFn = (): HeightFn | null => (world ? height : null);
+  // Ghost cover is tested against the ground alone: water does not hide an effect as ground does.
+  const ground: HeightFn = (x, z) => (world ? world.heightAt(x, z) : NaN);
 
   const arc = new Ribbon(FX_STYLE.arc, ORDER.ribbon);
   const trail = new Ribbon(FX_STYLE.trail, ORDER.ribbon + 2);
@@ -98,6 +100,16 @@ export function createAceFlightFx(gr: GameRenderer): AceFlightFx {
     p.setVisible(false);
   }
   const lies: LieMarker[] = [];
+  const ribbons = [arc, trail, putt, aimLine];
+  const icons = [landIcon, restIcon, blockIcon];
+
+  /** Fade ghosts that only near ground hides (cover.ts). Each part tests again only when it or the camera moved. */
+  function updateCover(): void {
+    const g = world ? ground : null;
+    for (const r of ribbons) if (r.object.visible) r.updateCover(camPos.x, camPos.y, camPos.z, g);
+    for (const i of icons) if (i.object.visible) i.updateCover(camPos.x, camPos.y, camPos.z, g);
+    for (const m of lies) m.icon.updateCover(camPos.x, camPos.y, camPos.z, g);
+  }
 
   const frame: FrameUniforms = { resolution: new Vector2(1280, 720), focal: 800, time: 0 };
   let exposure = 1;
@@ -184,6 +196,8 @@ export function createAceFlightFx(gr: GameRenderer): AceFlightFx {
       landRing.invalidate();
       restDisc.invalidate();
       for (const m of lies) m.decal.invalidate();
+      for (const p of parts) p.invalidateCover();
+      for (const m of lies) m.icon.invalidateCover();
       placeAll();
     },
 
@@ -342,6 +356,7 @@ export function createAceFlightFx(gr: GameRenderer): AceFlightFx {
         m.icon.frame(frame);
       }
       placeAll();
+      updateCover();
     },
 
     dispose() {
