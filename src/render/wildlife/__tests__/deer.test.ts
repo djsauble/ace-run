@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createRng, hashSeed } from '../../../core/rng';
 import type { GraphicsQuality, HoleWorld, WindState } from '../../../core/types';
 import { buildHoleWorld } from '../../../course';
 import { courseById } from '../../../courses';
 import type { Animal } from '../animal';
-import { bodyGap, D_ALERT, D_BACK, D_FLEE, D_GRAZE, D_GROOM, D_LOOK, D_WALK, ROLE_BUCK } from '../deer';
+import { bodyGap, D_ALERT, D_BACK, D_FLEE, D_GRAZE, D_GROOM, D_LOOK, D_WALK, deerGround, ROLE_BUCK } from '../deer';
 import { crownAt, F_DRY, F_OPEN } from '../habitat';
 import { WildlifeSim } from '../sim';
 import { castFor, deerViews, sightFrom, spawnWildlife, type View } from '../spawn';
@@ -810,5 +811,192 @@ describe('deer and the golfer', () => {
       expect(b.alarm).toBeLessThan(0.05);
     }
     expect(Math.hypot(a.x - a.hx, a.z - a.hz)).toBeLessThan(away);
+  });
+});
+
+/*
+ * Red deer (they part surely: kinds.ts surePart) planted inside each other where the ground is
+ * tightest: beside the brush, the rings round the tees and the basket, and the bounds.
+ */
+const MOOR_TIGHT = [1, 3, 4, 5, 8, 12, 13, 15, 16];
+
+const nearTrees: HoleWorld['trees'] = [];
+
+/** How far (x, z) is inside each place a deer may not be (m; booleans 1): the brush's crowns, the rings, the bounds' margin, a wall's keep-out, water, out of bounds, a hazard. */
+function offLimits(sim: WildlifeSim, x: number, z: number): number[] {
+  const w = sim.world;
+  let brush = 0;
+  for (const t of w.treesNear(x, z, 8, nearTrees)) {
+    const r = t.archetype === 'shrub' ? t.canopyRadius : t.canopyBottom < 1.2 ? crownAt(t, 1.0) : -1;
+    if (r > 0) brush = Math.max(brush, r - Math.hypot(x - t.x, z - t.z));
+  }
+  const b = w.bounds;
+  const ring = Math.max(0, ...[w.tees.pro, w.tees.am, w.basket].map((p) => 25 - Math.hypot(x - p.x, z - p.z)));
+  const keep = sim.habitat.walled ? Math.max(0, 6 - sim.habitat.wallGap(x, z, 6)) : 0;
+  return [brush, ring, Math.max(0, b.minX + 1 - x, x - b.maxX + 1, b.minZ + 1 - z, z - b.maxZ + 1), keep, sim.wet(x, z) ? 1 : 0, w.obAt(x, z) === 1 ? 1 : 0, w.obAt(x, z) === 2 ? 1 : 0];
+}
+const OFF_NAMES = ['brush', 'a ring', 'the bounds margin', 'a wall keep-out', 'water', 'out of bounds', 'a hazard'];
+
+/** Up to `n` spots a deer may stand on, each within `m` m of what `edge` measures, 4 m or more apart. */
+function tightSpots(sim: WildlifeSim, edge: (x: number, z: number) => number, m: number, n: number, seed: string): { x: number; z: number }[] {
+  const w = sim.world;
+  const b = w.bounds;
+  const k = deerOf(sim)[0].kind;
+  const rng = createRng(hashSeed('tight', w.courseId, w.number, seed));
+  const out: { x: number; z: number }[] = [];
+  for (let i = 0; i < 40_000 && out.length < n; i++) {
+    const x = b.minX + rng.next() * (b.maxX - b.minX);
+    const z = b.minZ + rng.next() * (b.maxZ - b.minZ);
+    if (!deerGround(sim, k, x, z, 0.6) || edge(x, z) > m || out.some((p) => Math.hypot(p.x - x, p.z - z) < 4)) continue;
+    out.push({ x, z });
+  }
+  return out;
+}
+
+/** Every number and flag of the group's deer, to put them back between trials. */
+function keepDeer(sim: WildlifeSim): () => void {
+  const saved = deerOf(sim).map((a) => {
+    const s: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(a)) if (typeof v === 'number' || typeof v === 'boolean') s[key] = v;
+    return [a, s] as const;
+  });
+  return () => {
+    for (const [a, s] of saved) Object.assign(a, s);
+  };
+}
+
+/** Puts b inside a at (x, z): r m off in direction dir from a's heading, facing alike or opposed, both grazing. */
+function plantPair(sim: WildlifeSim, a: Animal, b: Animal, x: number, z: number, yaw: number, r: number, dir: number, opposed: boolean): void {
+  const h = sim.habitat;
+  const put = (q: Animal, px: number, pz: number, y: number) => {
+    q.y += h.groundY(px, pz) - h.groundY(q.x, q.z);
+    q.x = px;
+    q.z = pz;
+    q.yaw = Math.atan2(Math.sin(y), Math.cos(y));
+    q.gx0 = 1e9;
+    q.gz0 = 1e9;
+    q.mode = D_GRAZE;
+    q.sub = 0;
+    q.mt = 0;
+    q.md = 1e9;
+    q.st = 4;
+    q.spd = 0;
+    q.tx = q.cx = px;
+    q.tz = q.cz = pz;
+    q.lookT = 0;
+  };
+  put(a, x, z, yaw);
+  put(b, x + Math.sin(yaw + dir) * r, z + Math.cos(yaw + dir) * r, opposed ? yaw + Math.PI : yaw);
+}
+
+/** Steps a planted pair as the shipped test does, and 2 s more: seconds under 1.2 m, whether one walked at once, the gap after 180 frames, and the worst it went further into anywhere off limits. */
+function runPair(sim: WildlifeSim, a: Animal, b: Animal): { under: number; walked: boolean; gap: number; worse: string } {
+  const start = [offLimits(sim, a.x, a.z), offLimits(sim, b.x, b.z)];
+  let under = 0;
+  let walked = false;
+  let gap = 0;
+  let worse = '';
+  let most = 0.01;
+  for (let k = 0; k < 180 + 30; k++) {
+    const t0 = sim.time;
+    sim.update(H, WIND);
+    if (k === 0) walked = a.mode === D_WALK || b.mode === D_WALK;
+    if (k < 180 && bodyGap(a, b) < 1.2) under += sim.time - t0;
+    if (k === 179) gap = bodyGap(a, b);
+    [a, b].forEach((q, i) => {
+      if (q.mode === D_FLEE) return;
+      offLimits(sim, q.x, q.z).forEach((d, j) => {
+        if (d - start[i][j] > most) {
+          most = d - start[i][j];
+          worse = `${i ? 'b' : 'a'} ${most.toFixed(2)} m further into ${OFF_NAMES[j]} at step ${k} (mode ${q.mode}/${q.sub})`;
+        }
+      });
+    });
+  }
+  return { under, walked, gap, worse };
+}
+
+describe('red deer that stand inside each other', () => {
+  // On the very same spot, facing the same way: no way is any more away from the other than any
+  // other, so one walks out whichever way is open, even straight back from the stakes ahead with
+  // the brush to either side.
+  for (const pace of [1, 4]) {
+    it(`part from one on the very same spot facing the stakes (${pace}x)`, { timeout: 120_000 }, () => {
+      let tried = 0;
+      for (const h of MOOR_TIGHT) {
+        const sim = make('stag-moor', h, 'high', 1);
+        for (let k = 0; k < 60; k++) sim.update(H, WIND);
+        const [a, b] = deerOf(sim);
+        const w = sim.world;
+        const bd = w.bounds;
+        const toStakes = (x: number, z: number) => Math.min(x - bd.minX, bd.maxX - x, z - bd.minZ, bd.maxZ - z) - 1;
+        const back = keepDeer(sim);
+        // Where the brush closes in too, so no way along the stakes is open either.
+        const strip = (x: number, z: number) => Math.max(toStakes(x, z), -offLimits(sim, x, z)[0] - 1.5);
+        const spots = tightSpots(sim, strip, 0.4, 4, 'stakes');
+        // Where a pair once stood for good: the stakes ahead, a gorse to the side.
+        if (h === 1) spots.push({ x: -53.067, z: -289.977 });
+        for (const s of spots) {
+          // Facing the nearest stretch of the bounds.
+          const m = Math.min(s.x - bd.minX, bd.maxX - s.x, s.z - bd.minZ, bd.maxZ - s.z);
+          const yaw = m === s.x - bd.minX ? -Math.PI / 2 : m === bd.maxX - s.x ? Math.PI / 2 : m === s.z - bd.minZ ? Math.PI : 0;
+          back();
+          sim.setPace(pace);
+          plantPair(sim, a, b, s.x, s.z, yaw, 0, 0, false);
+          const r = runPair(sim, a, b);
+          const where = `stag-moor ${h} at ${s.x.toFixed(2)},${s.z.toFixed(2)} facing ${yaw.toFixed(2)}, ${pace}x`;
+          expect(r.walked, `${where}: one walks off at once`).toBe(true);
+          expect(r.under, `${where}: seconds inside 1.2 m`).toBeLessThan(1.8);
+          expect(r.gap, where).toBeGreaterThanOrEqual(1.2);
+          tried++;
+        }
+      }
+      expect(tried).toBeGreaterThan(6);
+    });
+  }
+
+  it('walk clear soon from beside the brush, the rings, and the stakes, and never further into any of them', { timeout: 300_000 }, () => {
+    let tried = 0;
+    for (const h of MOOR_TIGHT) {
+      const sim = make('stag-moor', h, 'medium', 2);
+      for (let k = 0; k < 60; k++) sim.update(H, WIND);
+      const [a, b] = deerOf(sim);
+      const back = keepDeer(sim);
+      const bd = sim.world.bounds;
+      const brush = (x: number, z: number) => -offLimits(sim, x, z)[0];
+      const ring = (x: number, z: number) => Math.min(...[sim.world.tees.pro, sim.world.tees.am, sim.world.basket].map((p) => Math.hypot(x - p.x, z - p.z))) - 25;
+      const stakes = (x: number, z: number) => Math.min(x - bd.minX, bd.maxX - x, z - bd.minZ, bd.maxZ - z) - 1;
+      const edges: [string, (x: number, z: number) => number, number][] = [
+        ['brush', brush, 1.2],
+        ['a ring', ring, 0.5],
+        ['a ring and the brush', (x, z) => Math.max(ring(x, z), brush(x, z) - 1), 1],
+        ['the stakes and the brush', (x, z) => Math.max(stakes(x, z), brush(x, z) - 1), 1],
+      ];
+      for (const [what, edge, m] of edges) {
+        for (const s of tightSpots(sim, edge, m, 4, what)) {
+          const yaw = Math.atan2(s.x, s.z);
+          for (const pace of [1, 4]) {
+            for (const opposed of [false, true]) {
+              for (const [r, dirs] of [[0, 1], [0.7, 4]]) {
+                for (let d = 0; d < dirs; d++) {
+                  back();
+                  sim.setPace(pace);
+                  plantPair(sim, a, b, s.x, s.z, yaw, r, (d / dirs) * Math.PI * 2 + 0.4, opposed);
+                  if (bodyGap(a, b) >= 1.2) continue;
+                  const res = runPair(sim, a, b);
+                  const where = `stag-moor ${h} beside ${what} at ${s.x.toFixed(2)},${s.z.toFixed(2)}, b ${r} m off at ${d}/${dirs}${opposed ? ' opposed' : ''}, ${pace}x`;
+                  expect(res.worse, where).toBe('');
+                  expect(res.walked, `${where}: one walks off at once`).toBe(true);
+                  expect(res.under, `${where}: seconds inside 1.2 m`).toBeLessThan(1.8);
+                  expect(res.gap, where).toBeGreaterThanOrEqual(1.2);
+                  tried++;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(200);
   });
 });

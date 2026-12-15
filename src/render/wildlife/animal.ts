@@ -181,7 +181,7 @@ export interface Animal {
   rch: number;
   /** How far the never-touch net moved it this update (m). */
   nudge: number;
-  /** A deer's ways out of another (bits, deer.ts squeezeOut) that failed it where it stands, and the one it is trying. */
+  /** A deer's ways out of another (bits, deer.ts planClear) that failed it where it stands, and the one it is trying. */
   nogo: number;
   sqTry: number;
 }

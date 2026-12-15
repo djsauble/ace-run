@@ -586,6 +586,24 @@ export class Habitat {
     return true;
   }
 
+  /** How far (x, z) is inside the brush grown by `pad` m, clearOfBrush's crowns (walls aside): 0 or less when clear (m). */
+  brushIn(x: number, z: number, pad: number): number {
+    const near = this.world.treesNear(x, z, 5, this.near);
+    let d = -Infinity;
+    for (let i = 0; i < near.length; i++) {
+      const t = near[i];
+      let r: number;
+      if (t.archetype === 'shrub') r = t.canopyRadius + pad;
+      else if (t.canopyBottom < LOW_CROWN) r = crownAt(t, BODY_Y) + pad;
+      else continue;
+      const dx = x - t.x;
+      const dz = z - t.z;
+      const v = r - Math.sqrt(dx * dx + dz * dz);
+      if (v > d) d = v;
+    }
+    return d;
+  }
+
   /** No wall box's footprint within `pad` m. */
   clearOfWalls(x: number, z: number, pad: number): boolean {
     return !this.walled || this.world.wallsNear(x, z, pad, this.wallsScratch).length === 0;

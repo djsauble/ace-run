@@ -37,15 +37,14 @@ export const ROLE_BUCK = 1;
 const W_STEP = 0;
 const W_OFF = 1;
 const W_HOME = 2;
-/** Out from another it has come to stand inside (see part), by every rule. */
+/** Out from another it has come to stand inside (see part); a sure parter's is W_CLEAR + its tier (planClear). */
 const W_CLEAR = 3;
-/** The same when a few tries found no way: squeezeOut's walk, W_SQ + its tier (T_RULES, T_NEAR, T_ANY). */
-const W_SQ = 4;
 
 /*
- * What a walk clear of another may do, in the order they are tried: keep every rule; step into the
- * margin of a wall's keep-out (never nearer the wall than WALL_NEAR); and also into the rings round
- * the tees and the basket. Never water, out of bounds, a hazard, the brush, the green, or a trunk.
+ * What a sure parter's walk clear of another may do, in the order they are tried: keep every rule;
+ * step into the margin of a wall's keep-out (never nearer the wall than WALL_NEAR); and also cross
+ * the rings round the tees and the basket, to stop no deeper in one than it started. Never further
+ * into water, out of bounds, a hazard, the brush, or against a trunk.
  */
 const T_RULES = 0;
 const T_NEAR = 1;
@@ -54,13 +53,13 @@ const T_ANY = 2;
 const WALL_NEAR = 1;
 /** Spacing of the checks along a walk clear (m): finer than the corner of a hazard or a shrub's edge. */
 const LINE_STEP = 0.1;
+/**
+ * The same for planClear's lines, which only ever have to go no deeper: a chord this long cuts no
+ * more than a few millimeters into a shrub's padding, a ring, or a wall's keep-out.
+ */
+const PL_STEP = 0.2;
 /** The first LINE_STEP of a walk clear is checked this finely (m), near the size of a walker's first steps. */
 const FIRST_STEP = 0.01;
-/**
- * How much further into a ring or a wall's keep-out a squeezeOut walk may go per meter walked: its
- * line was checked, and a step off it by a hair, along a ring's edge, say, must not stop it dead.
- */
-const SLACK = 0.02;
 /** A walk clear does not pass nearer a trunk or a rock than this (m). */
 const TRUNK_PAD = 0.3;
 
@@ -102,8 +101,6 @@ const MIN_GAP = 1.2;
 const ARRIVE = 0.35;
 /** How long (s) a walk clear has before it is judged stuck and tried again. */
 const CLEAR_T = 2.5;
-/** How long (s) a walk clear waits on another in its way before it stops and parts afresh. */
-const CLEAR_STUCK = 0.6;
 
 const DRY_OPEN = F_DRY | F_OPEN;
 /** How far from the tee no deer stops on or beside the fairway (m). */
@@ -137,9 +134,9 @@ function trespass(sim: WildlifeSim, x: number, z: number, rings = true): number 
   return o;
 }
 
-/** On squeezeOut's walk clear of another. */
-function squeezing(a: Animal): boolean {
-  return a.mode === D_WALK && a.sub >= W_SQ;
+/** Parts from another as `surePart` says (kinds.ts). */
+function sure(a: Animal): boolean {
+  return a.kind.surePart === true;
 }
 
 /**
@@ -148,29 +145,19 @@ function squeezing(a: Animal): boolean {
  * with a disc coming has nowhere to go.
  */
 function canStep(sim: WildlifeSim, a: Animal, x: number, z: number): boolean {
-  return squeezing(a) ? stepOk(sim, a.x, a.z, x, z, a.sub - W_SQ, true) : stepOk(sim, a.x, a.z, x, z, T_RULES, false);
+  return stepOk(sim, a.x, a.z, x, z);
 }
 
-/**
- * canStep from (px, pz), under tier t: past T_RULES the keep-out of walls shrinks to WALL_NEAR, and
- * at T_ANY the rings go. `lax` is squeezeOut's walk: SLACK further in per meter, and off ground
- * it may not stand on (never from dry into water), never nearer than WALL_NEAR to a wall.
- */
-function stepOk(sim: WildlifeSim, px: number, pz: number, x: number, z: number, t: number, lax: boolean): boolean {
-  if (!passable(sim, x, z) && (!lax || passable(sim, px, pz) || (sim.wet(x, z) && !sim.wet(px, pz)))) return false;
-  const slack = lax ? SLACK * len2(x - px, z - pz) : 0;
+/** canStep from (px, pz). */
+function stepOk(sim: WildlifeSim, px: number, pz: number, x: number, z: number): boolean {
+  if (!passable(sim, x, z)) return false;
   const h = sim.habitat;
   if (h.walled) {
-    const m = t >= T_NEAR ? WALL_NEAR : KEEP_DEER;
-    const g = h.wallGap(x, z, m);
-    if (g < m) {
-      const g0 = h.wallGap(px, pz, m);
-      if (g <= g0 - slack || (lax && g < WALL_NEAR && g < g0)) return false;
-    }
+    const g = h.wallGap(x, z, KEEP_DEER);
+    if (g < KEEP_DEER && g <= h.wallGap(px, pz, KEEP_DEER)) return false;
   }
-  const rings = t !== T_ANY;
-  const o = trespass(sim, x, z, rings);
-  return o <= 0 || o < trespass(sim, px, pz, rings) + slack;
+  const o = trespass(sim, x, z);
+  return o <= 0 || o < trespass(sim, px, pz);
 }
 
 /** A spot a deer may go to: passable, in bounds, gentle, away from the tee, the basket, the golfer, and a resting disc. */
@@ -411,9 +398,8 @@ function travel(sim: WildlifeSim, a: Animal, speed: number, stot: boolean, dt: n
   a.ch -= dt;
   if (a.ch <= 0) {
     a.ch = 0.15;
-    // The mark itself is known clear: close to it, head straight for it; so too a squeezeOut walk,
-    // whose whole line is.
-    a.cr = d < 1.6 + 0.3 * a.spd || squeezing(a) ? 0 : steer(sim, a, base, stot);
+    // The mark itself is known clear: close to it, head straight for it.
+    a.cr = d < 1.6 + 0.3 * a.spd ? 0 : steer(sim, a, base, stot);
   }
   const want = base + a.cr;
   const y0 = a.yaw;
@@ -434,13 +420,12 @@ function travel(sim: WildlifeSim, a: Animal, speed: number, stot: boolean, dt: n
     // Brush or the stakes ahead: turn to find a way round, and give up only if there is none.
     a.spd = 0;
     a.ch = 0.15;
-    a.cr = squeezing(a) ? 0 : steer(sim, a, base, false);
+    a.cr = steer(sim, a, base, false);
     gait(sim, a, false, dt);
     return false;
   }
-  if (blocked === BLOCK_DEER && clearing(a) && (a.gt += dt) < CLEAR_STUCK) {
-    // Still turning away from the one it is inside: no step toward it, but no giving up either,
-    // unless a third has come into its way; then it stops, and parts afresh from there.
+  if (blocked === BLOCK_DEER && clearing(a)) {
+    // Still turning away from the one it is inside: no step toward it, but no giving up either.
     a.spd = 0;
     gait(sim, a, false, dt);
     return false;
@@ -457,9 +442,8 @@ function travel(sim: WildlifeSim, a: Animal, speed: number, stot: boolean, dt: n
   if (!stot) a.gt = 0;
   if (step > 0 && !canStep(sim, a, nx, nz)) {
     a.spd = 0;
-    // Still turning toward its mark (its back to a bank or the stakes): turn where it stands. A
-    // squeezeOut walk turns until it faces straight down the line that was checked.
-    if (c < 0.9 || (squeezing(a) && c < 0.9999)) {
+    // Still turning toward its mark (its back to a bank or the stakes): turn where it stands.
+    if (c < 0.9) {
       gait(sim, a, false, dt);
       return false;
     }
@@ -617,7 +601,7 @@ export function deerBrain(sim: WildlifeSim, a: Animal, dt: number): void {
   a.t2 -= dt;
   // It never stays by a wall: found inside its keep-out, not running (pushed there, say), it bounds
   // off out of it; once it has stepped clear of another, if that took it in.
-  if (a.mode !== D_FLEE && sim.habitat.walled && (sim.frame + a.id) % 6 === 0 && !(clearing(a) && a.sub > W_SQ) && sim.inKeep(a) && runOut(sim, a)) setMode(a, D_FLEE, 14);
+  if (a.mode !== D_FLEE && sim.habitat.walled && (sim.frame + a.id) % 6 === 0 && !(clearing(a) && a.sub > W_CLEAR) && sim.inKeep(a) && runOut(sim, a)) setMode(a, D_FLEE, 14);
   if (a.mode !== D_FLEE) part(sim, a);
   // Come to stand too close to another (a run cut short, a step into its way) or in the brush:
   // step off. Alarmed, walk off from the trouble instead.
@@ -705,9 +689,10 @@ export function deerBrain(sim: WildlifeSim, a: Animal, dt: number): void {
       ease(P, o + M_TAIL, off ? 0.25 : 0, 4, dt);
       fidget(sim, a, dt, off ? -0.2 : 0);
       // Out of another's body it steps smartly, as from a nudge; a bigger deer's stride covers more.
-      if (travel(sim, a, off ? 1.4 : a.sub >= W_CLEAR ? 1.6 * (k.size ?? 1) : 0.8, false, dt, a.sub >= W_CLEAR) || a.mt > a.md) {
-        // A squeezeOut walk that ended still inside another is not tried that way again from here.
-        if (a.sub >= W_SQ) a.nogo = groupGap(a) < MIN_GAP ? a.nogo | a.sqTry : 0;
+      const clear = a.sub >= W_CLEAR && sure(a);
+      if ((clear ? clearStep(sim, a, dt) : travel(sim, a, off ? 1.4 : a.sub >= W_CLEAR ? 1.6 * (k.size ?? 1) : 0.8, false, dt, a.sub >= W_CLEAR)) || a.mt > a.md) {
+        // A walk clear that ended still inside another is not tried that way again from here.
+        if (clear) a.nogo = groupGap(a) < MIN_GAP ? a.nogo | a.sqTry : 0;
         a.cx = a.x;
         a.cz = a.z;
         if (off) {
@@ -760,15 +745,17 @@ export function deerBrain(sim: WildlifeSim, a: Animal, dt: number): void {
   ease(P, o + M_SPINE, 0, 6, dt);
 }
 
-/** On its way out from another it stood inside, and not yet given up. */
+/** On its way out from another it stood inside, and not yet given up; a sure parter keeps on to its mark. */
 function clearing(a: Animal): boolean {
-  return a.mode === D_WALK && a.sub >= W_CLEAR && a.mt < CLEAR_T;
+  return a.mode === D_WALK && a.sub >= W_CLEAR && (a.mt < CLEAR_T || sure(a));
 }
 
 /**
  * Two deer that are not running never stay inside MIN_GAP of each other: the later of the two
  * walks clear at once, or the earlier when the later has nowhere to go. The same at every pace,
- * after a run, a nudge from the net, or a step that went wrong.
+ * after a run, a nudge from the net, or a step that went wrong. A sure parter (kinds.ts) takes the
+ * walk, by either of the two, that gets them apart soonest keeping every rule, and bends the rules
+ * (as little as will do) only when no walk keeps them all.
  */
 function part(sim: WildlifeSim, a: Animal): void {
   const g = a.group;
@@ -777,15 +764,21 @@ function part(sim: WildlifeSim, a: Animal): void {
     const b = g.members[i];
     if (b.id >= a.id || b.mode === D_FLEE || b.hidden || len2(b.x - a.x, b.z - a.z) > space(a) + 1) continue;
     if (clearing(b) || bodyGap(a, b) >= MIN_GAP) continue;
-    if (walkClear(sim, a, b) || walkClear(sim, b, a)) return hold(a, b);
+    if (!sure(a)) {
+      if (!walkClear(sim, a, b)) walkClear(sim, b, a);
+      return;
+    }
     if (sim.time < a.spell) return;
-    // Nothing in a few tries: every way, keeping every rule, then bending them as little as will do.
-    for (let t = T_RULES; t <= T_ANY; t++) if (squeezeOut(sim, a, b, t) || squeezeOut(sim, b, a, t)) return hold(a, b);
-    // Every way tried has failed: a while, then all of them afresh.
-    a.nogo = 0;
-    b.nogo = 0;
-    a.spell = sim.time + SQ_WAIT;
-    return;
+    if (!planClear(sim, a, b)) {
+      // Nowhere at all: a while, then every way afresh.
+      a.nogo = 0;
+      b.nogo = 0;
+      a.spell = sim.time + SQ_WAIT;
+      return;
+    }
+    hold(a, b);
+    // The other walked off: on to the next it stands inside, the same frame.
+    if (clearing(a)) return;
   }
 }
 
@@ -800,11 +793,6 @@ function hold(a: Animal, b: Animal): void {
     s.tz = s.z;
   }
 }
-
-/** walkClear's candidates: where, and how good. */
-const wcX = new Float64Array(20);
-const wcZ = new Float64Array(20);
-const wcS = new Float64Array(20);
 
 /** A short walk for `a` straight out from `b`, turning as little as it can. False when there is none. */
 function walkClear(sim: WildlifeSim, a: Animal, b: Animal): boolean {
@@ -822,8 +810,8 @@ function walkClear(sim: WildlifeSim, a: Animal, b: Animal): boolean {
   }
   const h = sim.habitat;
   let best = -Infinity;
-  let k = -1;
-  let n = 0;
+  let bx = 0;
+  let bz = 0;
   for (let i = 0; i < 20; i++) {
     const ang = a.rng.range(0, Math.PI * 2);
     const dx = Math.sin(ang);
@@ -833,163 +821,402 @@ function walkClear(sim: WildlifeSim, a: Animal, b: Animal): boolean {
     const r = a.rng.range(2.5, 4.5);
     const x = a.x + dx * r;
     const z = a.z + dz * r;
-    if (!stepOk(sim, a.x, a.z, x, z, T_RULES, false) || !h.clearOfObstacles(x, z, 0.5) || !h.clearOfBrush(x, z, BRUSH_PAD) || !dryLine(sim, a.x, a.z, x, z) || !clearWalk(sim, a.x, a.z, x, z)) continue;
-    wcX[n] = x;
-    wcZ[n] = z;
-    wcS[n] = away + 1.5 * (dx * fx + dz * fz) - (crowded(a, x, z) ? 2 : 0) - (deerGround(sim, a.kind, x, z, 0.6) ? 0 : 1) + a.rng.next() * 0.2;
-    if (wcS[n] > best) {
-      best = wcS[n];
-      k = n;
+    if (!canStep(sim, a, x, z) || !h.clearOfObstacles(x, z, 0.5) || !h.clearOfBrush(x, z, BRUSH_PAD) || !dryLine(sim, a.x, a.z, x, z) || !clearWalk(sim, a.x, a.z, x, z)) continue;
+    const score = away + 1.5 * (dx * fx + dz * fz) - (crowded(a, x, z) ? 2 : 0) - (deerGround(sim, a.kind, x, z, 0.6) ? 0 : 1) + a.rng.next() * 0.2;
+    if (score > best) {
+      best = score;
+      bx = x;
+      bz = z;
     }
-    n++;
   }
-  if (k < 0) return false;
-  // The best of them, if it gets there, is soon clear, and stays clear of the others once there;
-  // else the best that does all that a little sooner.
-  if (!apart(a, wcX[k], wcZ[k]) || !wayOut(sim, a.x, a.z, wcX[k], wcZ[k], T_RULES, false) || partTime(a, wcX[k], wcZ[k], PART_OK) > PART_OK) {
-    k = -1;
-    best = -Infinity;
-    for (let i = 0; i < n; i++) {
-      if (wcS[i] > best && apart(a, wcX[i], wcZ[i]) && partTime(a, wcX[i], wcZ[i], PART_T) <= PART_T && wayOut(sim, a.x, a.z, wcX[i], wcZ[i], T_RULES, false)) {
-        best = wcS[i];
-        k = i;
-      }
-    }
-    if (k < 0) return false;
-  }
-  const bx = wcX[k];
-  const bz = wcZ[k];
+  if (best === -Infinity) return false;
   setMode(a, D_WALK, 10);
   a.sub = W_CLEAR;
   a.tx = bx;
   a.tz = bz;
   a.cr = 0;
   a.ch = 0;
-  a.gt = 0;
   return true;
 }
 
-/** Ways and distances (m) squeezeOut weighs: near first, then on out to well clear. */
-const SQ_DIRS = 24;
-const SQ_R = [1.5, 2, 2.5, 3, 3.5, 4.5, 6, 9];
-const sqSoon = new Float64Array(SQ_DIRS);
-/** After squeezeOut finds nothing at all, how long (s) before that deer looks again (it costs). */
+/** After planClear finds nothing at all, how long (s) before that pair is looked at again (it costs). */
 const SQ_WAIT = 0.5;
+/**
+ * planClear's ways round (every 7.5 degrees: along a strip of ground that curves with a ring's edge,
+ * a coarser way would cut into the ring or run off the strip), the longest walk clear (m), and the
+ * longest it may take to part (s).
+ */
+const PL_DIRS = 48;
+const PL_FAR = 9;
+const PL_CAP = 4;
+/** The shortest walk clear (m): a stride or two past what parting needs, so it steps off rather than shuffles. */
+const PL_MIN = 2.5;
+/**
+ * What a walker in a bog, the water, or out of bounds is charged (s): the other walks if it can,
+ * and it goes out by about the nearest way.
+ */
+const PL_OFF = 1;
+/** Per way, the later deer's and then the earlier's: seconds to part, and how far before a third is in the way (m). */
+const plT = new Float64Array(2 * PL_DIRS);
+const plR = new Float64Array(2 * PL_DIRS);
+/** plT as weighed, for each tier afresh. */
+const plT0 = new Float64Array(2 * PL_DIRS);
+/** How far out of a bog or the water each way is (m), for a walker standing in one. */
+const plE = new Float64Array(PL_DIRS);
+/** How far a walker clear has gone at the end of each frame of walking: from a stand, and from the later's and the earlier's speed. */
+const PL_FRAMES = 1024;
+const cum0 = new Float64Array(PL_FRAMES);
+const cumA = new Float64Array(PL_FRAMES);
+const cumB = new Float64Array(PL_FRAMES);
+/** The others of the group as rods (rump end, rump to nose), and their radius and the walker's together. */
+const O_MAX = 16;
+const oX = new Float64Array(O_MAX);
+const oZ = new Float64Array(O_MAX);
+const oUx = new Float64Array(O_MAX);
+const oUz = new Float64Array(O_MAX);
+const oR = new Float64Array(O_MAX);
+let oN = 0;
 
 /**
- * Every way out for `a` from `b` under tier t, the soonest 1.2 m clear first; along it the nearest
- * spot it can walk to and stand clear of the others at, one no other is headed for if it can.
- * The ground is only walked for the ways worth it. False when there is none.
+ * A sure parter's pace walking clear (m/s): a brisk step, so even two on the very same spot facing
+ * the same way, with room only straight ahead, are apart well inside the 1.8 s the tests allow.
  */
-function squeezeOut(sim: WildlifeSim, a: Animal, b: Animal, t: number): boolean {
-  let ux = a.x - b.x;
-  let uz = a.z - b.z;
-  const ul = len2(ux, uz);
-  if (ul < 0.05) {
-    ux = Math.sin(a.yaw);
-    uz = Math.cos(a.yaw);
-  } else {
-    ux /= ul;
-    uz /= ul;
-  }
-  const far = SQ_R[SQ_R.length - 1];
-  for (let i = 0; i < SQ_DIRS; i++) {
-    const ang = (i / SQ_DIRS) * Math.PI * 2;
-    const dx = Math.sin(ang);
-    const dz = Math.cos(ang);
-    // Never back through the one it stands inside, nor a way that has failed it here.
-    sqSoon[i] = dx * ux + dz * uz <= 0 || (a.nogo & (1 << i)) !== 0 ? Infinity : partTime(a, a.x + dx * far, a.z + dz * far, SQ_T);
-  }
-  for (;;) {
-    let k = -1;
-    let best = Infinity;
-    for (let i = 0; i < SQ_DIRS; i++) {
-      if (sqSoon[i] < best) {
-        best = sqSoon[i];
-        k = i;
-      }
-    }
-    if (k < 0) return false;
-    sqSoon[k] = Infinity;
-    const ang = (k / SQ_DIRS) * Math.PI * 2;
-    const dx = Math.sin(ang);
-    const dz = Math.cos(ang);
-    const reach = wayLen(sim, a.x, a.z, dx, dz, far, t, true);
-    let pick = -1;
-    for (let j = 0; j < SQ_R.length && SQ_R[j] <= reach; j++) {
-      const x = a.x + dx * SQ_R[j];
-      const z = a.z + dz * SQ_R[j];
-      if (!passable(sim, x, z) || !clearSpot(sim, x, z) || !apart(a, x, z)) continue;
-      if (pick < 0) pick = j;
-      if (!crowded(a, x, z)) {
-        pick = j;
-        break;
-      }
-    }
-    if (pick < 0) continue;
-    setMode(a, D_WALK, 10);
-    a.sub = W_SQ + t;
-    a.sqTry = 1 << k;
-    a.tx = a.x + dx * SQ_R[pick];
-    a.tz = a.z + dz * SQ_R[pick];
-    a.cr = 0;
-    a.ch = 0;
-    a.gt = 0;
-    return true;
+const clearSpeed = (a: Animal) => 2 * (a.kind.size ?? 1);
+
+/** How far a walker has gone after each frame of clearStep's walking, from speed s0, into `cum` (n frames of dt). */
+function profile(cum: Float64Array, s0: number, v: number, dt: number, n: number): void {
+  const k = 1 - Math.exp(-7 * dt);
+  let spd = s0;
+  let d = 0;
+  for (let j = 0; j < n; j++) {
+    spd += (v - spd) * k;
+    d += spd * dt;
+    cum[j] = d;
   }
 }
 
-/**
- * Seconds a walk clear has to be 1.2 m clear by (by partTime, which runs a little long): walkClear's
- * first choice, any other it takes, and the most squeezeOut weighs.
- */
-const PART_OK = 1.6;
-const PART_T = 1.5;
-const SQ_T = 4;
-/** partTime's time step (s). */
-const PART_DT = 1 / 30;
+/** The others of w's group that are not running, as rods, into oX..oR. */
+function rods(w: Animal): void {
+  oN = 0;
+  const g = w.group;
+  if (!g) return;
+  for (let i = 0; i < g.members.length && oN < O_MAX; i++) {
+    const b = g.members[i];
+    if (b === w || b.mode === D_FLEE || b.hidden || len2(b.x - w.x, b.z - w.z) > space(w) + 1 + PL_FAR) continue;
+    const fx = Math.sin(b.yaw) * b.s;
+    const fz = Math.cos(b.yaw) * b.s;
+    oX[oN] = b.x - fx * 0.5;
+    oZ[oN] = b.z - fz * 0.5;
+    oUx[oN] = fx * 1.3;
+    oUz[oN] = fz * 1.3;
+    oR[oN] = 0.18 * (w.s + b.s);
+    oN++;
+  }
+}
+
+/** bodyGap of a walker standing at (x, z), its body along (fx, fz) (a unit times its size), to rod o. */
+function rodGap(x: number, z: number, fx: number, fz: number, o: number): number {
+  return segGap(x - fx * 0.5, z - fz * 0.5, fx * 1.3, fz * 1.3, oX[o], oZ[o], oUx[o], oUz[o]) - oR[o];
+}
 
 /**
- * How long (s) a walk clear from where it stands toward (x, z) takes, turning and speeding up as
- * travel has it, to bring its body MIN_GAP clear of every other of the group that is not running;
- * Infinity when it gets there first or `cap` passes.
+ * How far along (ux, uz) from (x, z) a walker turned that way first stands `gap` clear of rod o, the
+ * gap never shrinking on the way (two convex bodies, one moving straight); Infinity past PL_FAR.
  */
-function partTime(a: Animal, x: number, z: number, cap: number): number {
+function gapAt(x: number, z: number, ux: number, uz: number, fx: number, fz: number, o: number, gap: number): number {
+  if (rodGap(x + ux * PL_FAR, z + uz * PL_FAR, fx, fz, o) < gap) return Infinity;
+  let lo = 0;
+  let hi = PL_FAR;
+  for (let i = 0; i < 11; i++) {
+    const m = (lo + hi) / 2;
+    if (rodGap(x + ux * m, z + uz * m, fx, fz, o) >= gap) hi = m;
+    else lo = m;
+  }
+  return hi;
+}
+
+/** Walking along (ux, uz) from (x, z) past rod o, closing on it at first: how far before it comes within GAP of it (m, PL_FAR if never). */
+function passBy(x: number, z: number, ux: number, uz: number, fx: number, fz: number, o: number): number {
+  let lo = 0;
+  let hi = PL_FAR;
+  for (let i = 0; i < 24; i++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    if (rodGap(x + ux * m1, z + uz * m1, fx, fz, o) < rodGap(x + ux * m2, z + uz * m2, fx, fz, o)) hi = m2;
+    else lo = m1;
+  }
+  const near = (lo + hi) / 2;
+  if (rodGap(x + ux * near, z + uz * near, fx, fz, o) >= GAP) return PL_FAR;
+  lo = 0;
+  hi = near;
+  for (let i = 0; i < 14; i++) {
+    const m = (lo + hi) / 2;
+    if (rodGap(x + ux * m, z + uz * m, fx, fz, o) >= GAP) lo = m;
+    else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * For walker w, every way round, into plT and plR from `base`: how soon (s) it would stand MIN_GAP
+ * clear of the others, turning where it stands and then walking straight as clearStep does, the
+ * others standing as they are; Infinity when it would close on one first, or not in PL_CAP.
+ */
+function weigh(sim: WildlifeSim, w: Animal, base: number, cum: Float64Array, n: number, dt: number): void {
+  rods(w);
+  const turn = 8 * dt;
+  const off = mired(sim, w.x, w.z) ? PL_OFF : 0;
+  for (let i = 0; i < PL_DIRS; i++) {
+    const k = base + i;
+    plT[k] = Infinity;
+    if ((w.nogo & (1 << (i >> 1))) !== 0) continue;
+    const ang = (i / PL_DIRS) * Math.PI * 2;
+    const ux = Math.sin(ang);
+    const uz = Math.cos(ang);
+    const fx = ux * w.s;
+    const fz = uz * w.s;
+    let part = 0;
+    let reach = PL_FAR;
+    let ok = true;
+    for (let o = 0; o < oN && ok; o++) {
+      const f0 = rodGap(w.x, w.z, fx, fz, o);
+      if (rodGap(w.x + ux * 0.02, w.z + uz * 0.02, fx, fz, o) < f0 - 1e-6) {
+        // Closing on it: only past one it is clear of, and only so far.
+        if (f0 < GAP) ok = false;
+        else reach = Math.min(reach, passBy(w.x, w.z, ux, uz, fx, fz, o));
+        continue;
+      }
+      if (f0 < MIN_GAP) part = Math.max(part, gapAt(w.x, w.z, ux, uz, fx, fz, o, MIN_GAP));
+    }
+    if (!ok || !(part < reach)) continue;
+    // Frames turning (the last of them a step too), then frames walking until it is clear.
+    const f1 = Math.max(1, Math.ceil((Math.abs(wrap(ang - w.yaw)) - 1e-6) / turn));
+    const c = f1 > 1 ? cum0 : cum;
+    if (c[n - 1] < part) continue;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (c[m] >= part) hi = m;
+      else lo = m + 1;
+    }
+    plT[k] = (f1 + (part > 0 ? lo : 0)) * dt + off;
+    plR[k] = reach;
+  }
+}
+
+/** In water, out of bounds, or in a hazard (a bog). */
+function mired(sim: WildlifeSim, x: number, z: number): boolean {
+  return sim.world.obAt(x, z) !== 0 || sim.wet(x, z);
+}
+
+/** How far along (ux, uz) from (x, z) it is out of what mires it (m; Infinity past 1.5). */
+function exitAt(sim: WildlifeSim, x: number, z: number, ux: number, uz: number): number {
+  for (let s = 0.05; s <= 1.5; s += 0.05) if (!mired(sim, x + ux * s, z + uz * s)) return s;
+  return Infinity;
+}
+
+/**
+ * A sure parter's walk clear: of every way either of a and b could walk, the one that gets them
+ * apart soonest whose line keeps the rules (lineLen) to a spot to stand at, GAP clear of the
+ * others; under T_RULES, else T_NEAR, else T_ANY. A walker in a bog or the water goes out by about
+ * the nearest way. The ground is only walked for the ways worth it. False when there is
+ * none at all.
+ */
+function planClear(sim: WildlifeSim, a: Animal, b: Animal): boolean {
+  const dt = stepDt;
+  const n = Math.min(PL_FRAMES, Math.ceil(PL_CAP / dt));
+  const v = clearSpeed(a);
+  profile(cum0, 0, v, dt, n);
+  profile(cumA, a.spd, v, dt, n);
+  profile(cumB, b.spd, v, dt, n);
+  weigh(sim, a, 0, cumA, n, dt);
+  weigh(sim, b, PL_DIRS, cumB, n, dt);
+  plT0.set(plT);
+  let exitW: Animal | null = null;
+  let exitMax = Infinity;
+  for (let t = T_RULES; t <= T_ANY; t++) {
+    if (t > T_RULES) plT.set(plT0);
+    for (;;) {
+      let k = -1;
+      let best = Infinity;
+      for (let i = 0; i < 2 * PL_DIRS; i++) {
+        if (plT[i] < best) {
+          best = plT[i];
+          k = i;
+        }
+      }
+      if (k < 0) break;
+      plT[k] = Infinity;
+      const w = k < PL_DIRS ? a : b;
+      const i = k % PL_DIRS;
+      const ang = (i / PL_DIRS) * Math.PI * 2;
+      const ux = Math.sin(ang);
+      const uz = Math.cos(ang);
+      if (mired(sim, w.x, w.z)) {
+        if (exitW !== w) {
+          exitW = w;
+          let m = Infinity;
+          for (let j = 0; j < PL_DIRS; j++) {
+            const q = (j / PL_DIRS) * Math.PI * 2;
+            plE[j] = exitAt(sim, w.x, w.z, Math.sin(q), Math.cos(q));
+            if (plE[j] < m) m = plE[j];
+          }
+          exitMax = m * 1.1 + 0.05;
+        }
+        if (plE[i] > exitMax) continue;
+      }
+      // How far it walks to stand GAP clear of every other; then the nearest spot to stand at, and
+      // the line to it: a line short of one is short of all past it.
+      rods(w);
+      const fx = ux * w.s;
+      const fz = uz * w.s;
+      let gap = 0;
+      for (let o = 0; o < oN; o++) if (rodGap(w.x, w.z, fx, fz, o) < GAP + 0.05) gap = Math.max(gap, gapAt(w.x, w.z, ux, uz, fx, fz, o, GAP + 0.05));
+      const need = Math.max(PL_MIN, gap + ARRIVE + 0.1);
+      for (let l = need; l <= Math.min(plR[k], need + 3) + 1e-9; l += 0.5) {
+        if (!standOk(sim, w, ux, uz, l, t) || !apart(w, w.x + ux * l, w.z + uz * l)) continue;
+        if (lineLen(sim, w.x, w.z, ux, uz, l, t) < l) break;
+        setMode(w, D_WALK, 10);
+        w.sub = W_CLEAR + t;
+        w.sqTry = 1 << (i >> 1);
+        w.tx = w.x + ux * l;
+        w.tz = w.z + uz * l;
+        w.cr = 0;
+        w.ch = 0;
+        w.gt = 0;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Where a walk clear of l m along (ux, uz) stops (ARRIVE short of its mark): ground it may stand on,
+ * in bounds, off the green, clear of trunks; under T_ANY, which may cross a ring, no deeper in one
+ * there or at its mark than it started.
+ */
+function standOk(sim: WildlifeSim, w: Animal, ux: number, uz: number, l: number, t: number): boolean {
+  const x = w.x + ux * (l - ARRIVE);
+  const z = w.z + uz * (l - ARRIVE);
+  if (!passable(sim, x, z) || sim.world.obAt(x, z) !== 0 || sim.world.surfaceAt(x, z) === 'green' || !sim.habitat.clearOfObstacles(x, z, 0.5)) return false;
+  if (t !== T_ANY) return true;
+  const o = trespass(sim, w.x, w.z);
+  return trespass(sim, x, z) <= o && trespass(sim, w.x + ux * l, w.z + uz * l) <= o;
+}
+
+/**
+ * How far (m, up to l) the straight walk from (x0, z0) along the unit (ux, uz) keeps a walk clear's
+ * rules under tier t, checked every PL_STEP (half that for water and the stakes): never onto ground it may not stand on, out of
+ * bounds, a hazard, or against a trunk from off them, and never deeper into a ring, the bounds'
+ * margin, a wall's keep-out, or the brush (by BRUSH_PAD) than it already is. Past T_RULES a wall's
+ * keep-out shrinks to WALL_NEAR; at T_ANY the rings go, and the green counts.
+ */
+function lineLen(sim: WildlifeSim, x0: number, z0: number, ux: number, uz: number, l: number, t: number): number {
+  const h = sim.habitat;
+  const w = sim.world;
+  const km = t >= T_NEAR ? WALL_NEAR : KEEP_DEER;
+  const rings = t !== T_ANY;
+  let pas = passable(sim, x0, z0);
+  let ob = w.obAt(x0, z0);
+  let tr = trespass(sim, x0, z0, rings);
+  let wl = h.walled ? km - h.wallGap(x0, z0, km) : 0;
+  let br = h.brushIn(x0, z0, BRUSH_PAD);
+  let open = h.clearOfObstacles(x0, z0, TRUNK_PAD);
+  const green = !rings && w.surfaceAt(x0, z0) === 'green';
+  // Water's and a bog's edges are ragged, so they are looked at twice as often as the rest.
+  const n = 2 * Math.ceil(l / PL_STEP);
+  let u0 = 0;
+  for (let i = 1; i <= n; i++) {
+    const u = (l * i) / n;
+    const x = x0 + ux * u;
+    const z = z0 + uz * u;
+    const p = passable(sim, x, z);
+    const o = w.obAt(x, z);
+    if ((pas && !p) || (o !== 0 && o !== ob)) return u0;
+    pas = p;
+    ob = o;
+    if (i & 1 && i < n) continue;
+    const r = trespass(sim, x, z, rings);
+    if (r > 0 && r > tr) return u0;
+    const g = h.walled ? km - h.wallGap(x, z, km) : 0;
+    if (g > 0 && g > wl) return u0;
+    const bi = h.brushIn(x, z, BRUSH_PAD);
+    if (bi > 0 && bi > br) return u0;
+    const c = h.clearOfObstacles(x, z, TRUNK_PAD);
+    if (open && !c) return u0;
+    if (!rings && !green && w.surfaceAt(x, z) === 'green') return u0;
+    tr = r;
+    wl = g;
+    br = bi;
+    open = c;
+    u0 = u;
+  }
+  return l;
+}
+
+/**
+ * A frame of a sure parter's walk clear, down the line planClear checked: it turns where it stands
+ * until it faces straight along it, then walks, stopping short only if a third comes into its way
+ * (it parts afresh from there). True when it is there, or stopped.
+ */
+function clearStep(sim: WildlifeSim, a: Animal, dt: number): boolean {
+  const dx = a.tx - a.x;
+  const dz = a.tz - a.z;
+  const d = len2(dx, dz);
+  if (d < ARRIVE) {
+    a.spd = 0;
+    gait(sim, a, false, dt);
+    return true;
+  }
+  const want = Math.atan2(dx, dz);
+  turnToward(a, want, 8, dt);
+  if (Math.abs(wrap(want - a.yaw)) > 1e-6) {
+    // Stepping round where it stands.
+    a.spd = 0;
+    gait(sim, a, false, dt);
+    ease(sim.poses, a.o + M_GAITA, 0.45, 6, dt);
+    a.ph += 5 * dt;
+    sim.poses[a.o + M_GAIT] = a.ph;
+    return false;
+  }
+  a.spd += (clearSpeed(a) - a.spd) * (1 - Math.exp(-7 * dt));
+  const step = Math.min(d, a.spd * dt);
+  const nx = a.x + Math.sin(a.yaw) * step;
+  const nz = a.z + Math.cos(a.yaw) * step;
+  if (closes(a, nx, nz)) {
+    a.spd = 0;
+    a.tx = a.x;
+    a.tz = a.z;
+    gait(sim, a, false, dt);
+    return true;
+  }
+  a.x = nx;
+  a.z = nz;
+  gait(sim, a, false, dt);
+  return false;
+}
+
+/** A step to (nx, nz) brings its body nearer than GAP to another of the group that is not running, and nearer than it is (as planClear judges a way). */
+function closes(a: Animal, nx: number, nz: number): boolean {
+  const g = a.group;
+  if (!g) return false;
   const ox = a.x;
   const oz = a.z;
-  const oy = a.yaw;
-  const v = 1.6 * (a.kind.size ?? 1);
-  let spd = a.spd;
-  let t = 0;
-  let res = Infinity;
-  for (;;) {
-    if (groupGap(a) >= MIN_GAP) {
-      res = t;
-      break;
-    }
-    const dx = x - a.x;
-    const dz = z - a.z;
-    const d = len2(dx, dz);
-    if (t >= cap || d < ARRIVE) break;
-    const want = Math.atan2(dx, dz);
-    turnToward(a, want, 8, PART_DT);
-    const c = Math.max(0, Math.cos(wrap(want - a.yaw)));
-    spd += (v * c * c * c * c - spd) * (1 - Math.exp(-7 * PART_DT));
-    const step = Math.min(d, spd * PART_DT);
-    const nx = a.x + Math.sin(a.yaw) * step;
-    const nz = a.z + Math.cos(a.yaw) * step;
-    // A step that would close on another is not taken, and its speed is lost (as travel has it).
-    if (step > 0 && bumps(a, nx, nz)) spd = 0;
-    else {
-      a.x = nx;
-      a.z = nz;
-    }
-    t += PART_DT;
+  let hit = false;
+  for (let i = 0; i < g.members.length && !hit; i++) {
+    const b = g.members[i];
+    if (b === a || b.mode === D_FLEE || b.hidden || len2(b.x - nx, b.z - nz) > space(a) + 1) continue;
+    const now = bodyGap(a, b);
+    a.x = nx;
+    a.z = nz;
+    const then = bodyGap(a, b);
+    a.x = ox;
+    a.z = oz;
+    hit = then < GAP && then < now - 1e-4;
   }
-  a.x = ox;
-  a.z = oz;
-  a.yaw = oy;
-  return res;
+  return hit;
 }
 
 /** The least gap between its body and any other of the group that is not running (m). */
@@ -1053,16 +1280,16 @@ function apart(a: Animal, x: number, z: number): boolean {
 
 /**
  * The straight walk from (x0, z0) to (x1, z1), checked as a walker's steps are: every LINE_STEP,
- * and every FIRST_STEP over the first, each step one stepOk takes under tier t (and `lax`), and none
- * from clear ground into the brush, a hazard, out of bounds, or against a trunk or a rock.
+ * and every FIRST_STEP over the first, each step one stepOk takes, and none from clear ground into
+ * the brush, a hazard, out of bounds, or against a trunk or a rock.
  */
-function wayOut(sim: WildlifeSim, x0: number, z0: number, x1: number, z1: number, t: number, lax: boolean): boolean {
+function wayOut(sim: WildlifeSim, x0: number, z0: number, x1: number, z1: number): boolean {
   const l = len2(x1 - x0, z1 - z0);
-  return l < 1e-6 || wayLen(sim, x0, z0, (x1 - x0) / l, (z1 - z0) / l, l, t, lax) >= l;
+  return l < 1e-6 || wayLen(sim, x0, z0, (x1 - x0) / l, (z1 - z0) / l, l) >= l;
 }
 
 /** How far (m, up to `l`) the straight walk from (x0, z0) along the unit (dx, dz) goes as wayOut checks it. */
-function wayLen(sim: WildlifeSim, x0: number, z0: number, dx: number, dz: number, l: number, t: number, lax: boolean): number {
+function wayLen(sim: WildlifeSim, x0: number, z0: number, dx: number, dz: number, l: number): number {
   const h = sim.habitat;
   const w = sim.world;
   // A step at a ring's or a wall's edge can go in at first and out after: judged as a walker's
@@ -1080,7 +1307,7 @@ function wayLen(sim: WildlifeSim, x0: number, z0: number, dx: number, dz: number
     if (u <= u0) continue;
     const x = x0 + dx * u;
     const z = z0 + dz * u;
-    if (!stepOk(sim, px, pz, x, z, t, lax)) return u0;
+    if (!stepOk(sim, px, pz, x, z)) return u0;
     const b = h.clearOfBrush(x, z, BRUSH_PAD);
     const o = w.obAt(x, z) === 0;
     const c = h.clearOfObstacles(x, z, TRUNK_PAD);
@@ -1112,7 +1339,7 @@ export function roomFor(sim: WildlifeSim, k: KindDef, x: number, z: number): boo
     for (let r = s + 0.3; r < s + 1.5; r += 1) {
       const tx = x + Math.sin(ang) * r;
       const tz = z + Math.cos(ang) * r;
-      if (clearSpot(sim, tx, tz) && wayOut(sim, x, z, tx, tz, T_RULES, false)) {
+      if (clearSpot(sim, tx, tz) && wayOut(sim, x, z, tx, tz)) {
         ways |= 1 << i;
         break;
       }
@@ -1338,7 +1565,7 @@ let stepDt = 1 / 60;
  * every frame while the trouble lasts, never moving, and never part from the other.
  */
 function headway(sim: WildlifeSim, a: Animal, ex: number, ez: number): void {
-  if (!inside(a) || !stalls(sim, a)) return;
+  if (!sure(a) || !inside(a) || !stalls(sim, a)) return;
   const ox = a.tx;
   const oz = a.tz;
   const el = len2(ex, ez) || 1;
@@ -1346,7 +1573,7 @@ function headway(sim: WildlifeSim, a: Animal, ex: number, ez: number): void {
     const ang = (i / FREE_DIRS) * Math.PI * 2;
     const ux = Math.sin(ang);
     const uz = Math.cos(ang);
-    freeR[i] = wayLen(sim, a.x, a.z, ux, uz, FREE_MAX, T_RULES, false);
+    freeR[i] = wayLen(sim, a.x, a.z, ux, uz, FREE_MAX);
     freeS[i] = freeR[i] < FREE_MIN ? -Infinity : (2 * (ux * ex + uz * ez)) / el + freeR[i] / FREE_MAX;
   }
   for (;;) {

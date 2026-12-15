@@ -58,6 +58,12 @@ export interface KindDef {
    * disc that comes down inside `landing`.
    */
   wary?: { golfer: number; golferFlee: number; disc: number; discFlee: number; landing: number };
+  /**
+   * Deer: two of a group that come to stand inside each other always part, whichever can soonest
+   * walking straight out by every rule (deer.ts planClear). Unset, they part as the first courses'
+   * deer always have, so those courses play exactly as they did.
+   */
+  surePart?: boolean;
 }
 
 /** Height of the body center above level ground when standing with the body at `pitch`. */
@@ -195,7 +201,7 @@ export const KINDS: Record<KindId, KindDef> = {
   // The park's house sparrows hop and flit as the juncos do.
   sparrow: redress(BASE.junco, { id: 'sparrow', spec: HOUSE_SPARROW }),
   // Highland red deer: a little larger than a black-tail, a stag's antlers spread wide.
-  reddeer: redress(BASE.deer, { id: 'reddeer', spec: RED_DEER, size: 1.1, drawM: 560 }),
+  reddeer: redress(BASE.deer, { id: 'reddeer', spec: RED_DEER, size: 1.1, drawM: 560, surePart: true }),
   // A mountain hare lies up in the heather.
   hare: redress(BASE.jackrabbit, { id: 'hare', spec: MOUNTAIN_HARE, need: F_DEEP | F_ROUGH }),
   // Red grouse: a quail's habits at half again its size, feeding in the heather.
