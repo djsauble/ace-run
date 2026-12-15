@@ -6,10 +6,9 @@
 import { Group, Object3D, type PerspectiveCamera } from 'three';
 import type { BasketView, GameRenderer, HoleView, HoleWorld, Vec3, WindState } from '../core/types';
 import type { PropsView } from './props';
-import { job } from './jobs';
 import { pace } from './pace';
 import { createTerrainView } from './terrain';
-import { createHoleWildlife, type WildlifeView } from './wildlife';
+import { buildHoleWildlife, type WildlifeView } from './wildlife';
 
 function nullBasket(): BasketView {
   const object = new Object3D();
@@ -18,9 +17,9 @@ function nullBasket(): BasketView {
 }
 
 /** Wildlife is cosmetic: if it fails to build, the hole plays without it. */
-function loadWildlife(gr: GameRenderer, world: HoleWorld): WildlifeView | null {
+async function loadWildlife(gr: GameRenderer, world: HoleWorld): Promise<WildlifeView | null> {
   try {
-    return createHoleWildlife(gr, world);
+    return await buildHoleWildlife(gr, world);
   } catch (err) {
     console.warn('Hole view: wildlife unavailable.', err);
     return null;
@@ -50,7 +49,7 @@ export async function buildHoleView(gr: GameRenderer, world: HoleWorld): Promise
   object.add(terrain.object);
   if (props) object.add(props.object);
   await pace();
-  const wildlife = job('build: wildlife', () => loadWildlife(gr, world));
+  const wildlife = await loadWildlife(gr, world);
   if (wildlife) object.add(wildlife.object);
   const basket = props?.basket ?? nullBasket();
   let disposed = false;

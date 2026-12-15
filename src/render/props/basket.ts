@@ -7,6 +7,7 @@
  * are thin rods; past that a faint shell, since single links would only shimmer.
  */
 import {
+  BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   CylinderGeometry,
@@ -103,6 +104,56 @@ function bandTexture(hole: number): CanvasTexture {
   return t;
 }
 
+/** The frame's merged arrays, made once a page: the same for every hole. */
+let rigidArrays: { name: string; array: Float32Array; itemSize: number; normalized: boolean }[] | null = null;
+
+/** The pole, tray, collar, and lid as one geometry, over arrays shared by every hole's basket. */
+function rigidGeometry(): BufferGeometry {
+  if (!rigidArrays) {
+    const B = BASKET;
+    const parts: BufferGeometry[] = [];
+    const poleTop = B.bandTop + 0.012;
+    parts.push(rod(new Vector3(0, -0.3, 0), new Vector3(0, poleTop, 0), B.poleRadius, 14));
+    // A sleeve where the pole meets the ground.
+    parts.push(rod(new Vector3(0, -0.05, 0), new Vector3(0, 0.12, 0), B.poleRadius * 1.6, 14));
+    const floorY = B.trayRimHeight - B.trayDepth;
+    const floorR = B.trayRadius - 0.02;
+    parts.push(ring(B.trayRadius, B.trayRimHeight, 0.0065));
+    parts.push(ring((B.trayRadius + floorR) / 2, (B.trayRimHeight + floorY) / 2, 0.004));
+    parts.push(ring(floorR, floorY, 0.0055));
+    parts.push(ring(0.12, floorY, 0.0035, 24));
+    parts.push(ring(0.22, floorY, 0.0035, 32));
+    const BARS = 20;
+    for (let i = 0; i < BARS; i++) {
+      const a = (i / BARS) * Math.PI * 2;
+      const cx = Math.cos(a);
+      const sz = Math.sin(a);
+      parts.push(rod(new Vector3(cx * floorR, floorY, sz * floorR), new Vector3(cx * B.trayRadius, B.trayRimHeight, sz * B.trayRadius), 0.0035, 5));
+      parts.push(rod(new Vector3(cx * 0.03, floorY, sz * 0.03), new Vector3(cx * floorR, floorY, sz * floorR), 0.003, 5));
+    }
+    // Chain collar on the pole, and the hanging rings under the band.
+    parts.push(ring(B.chainBottomRadius, B.chainBottomHeight, 0.007, 24));
+    parts.push(rod(new Vector3(0, B.chainBottomHeight - 0.02, 0), new Vector3(0, B.chainBottomHeight + 0.02, 0), 0.03, 12));
+    parts.push(ring(B.chainTopRadius, B.chainTopHeight, 0.006));
+    parts.push(ring(B.innerChainTopRadius, B.chainTopHeight, 0.005, 32));
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      parts.push(rod(new Vector3(0, B.chainTopHeight + 0.01, 0), new Vector3(Math.cos(a) * B.chainTopRadius, B.chainTopHeight, Math.sin(a) * B.chainTopRadius), 0.005, 5));
+    }
+    // Lid over the band.
+    const lid = new CylinderGeometry(B.bandRadius * 0.35, B.bandRadius + 0.006, 0.035, 40, 1, false);
+    lid.translate(0, B.bandTop + 0.0175, 0);
+    parts.push(lid);
+    const merged = mergeGeometries(parts.map((g) => g.toNonIndexed()), false);
+    for (const g of parts) g.dispose();
+    rigidArrays = Object.entries(merged.attributes).map(([name, a]) => ({ name, array: a.array as Float32Array, itemSize: a.itemSize, normalized: a.normalized }));
+  }
+  // Own attributes per hole, so each hole's buffers upload and free on their own.
+  const g = new BufferGeometry();
+  for (const a of rigidArrays) g.setAttribute(a.name, new BufferAttribute(a.array, a.itemSize, a.normalized));
+  return g;
+}
+
 export function createBasketView(hole: number): AceBasketView {
   const B = BASKET;
   const root = new Group();
@@ -115,41 +166,7 @@ export function createBasketView(hole: number): AceBasketView {
   const shellMat = new MeshStandardMaterial({ name: 'ace-basket-chain-far', color: '#a8acb0', metalness: 0.6, roughness: 0.5, transparent: true, opacity: 0.4, depthWrite: false, side: DoubleSide });
 
   /* ── Rigid parts, merged into one mesh. ── */
-  const parts: BufferGeometry[] = [];
-  const poleTop = B.bandTop + 0.012;
-  parts.push(rod(new Vector3(0, -0.3, 0), new Vector3(0, poleTop, 0), B.poleRadius, 14));
-  // A sleeve where the pole meets the ground.
-  parts.push(rod(new Vector3(0, -0.05, 0), new Vector3(0, 0.12, 0), B.poleRadius * 1.6, 14));
-  const floorY = B.trayRimHeight - B.trayDepth;
-  const floorR = B.trayRadius - 0.02;
-  parts.push(ring(B.trayRadius, B.trayRimHeight, 0.0065));
-  parts.push(ring((B.trayRadius + floorR) / 2, (B.trayRimHeight + floorY) / 2, 0.004));
-  parts.push(ring(floorR, floorY, 0.0055));
-  parts.push(ring(0.12, floorY, 0.0035, 24));
-  parts.push(ring(0.22, floorY, 0.0035, 32));
-  const BARS = 20;
-  for (let i = 0; i < BARS; i++) {
-    const a = (i / BARS) * Math.PI * 2;
-    const cx = Math.cos(a);
-    const sz = Math.sin(a);
-    parts.push(rod(new Vector3(cx * floorR, floorY, sz * floorR), new Vector3(cx * B.trayRadius, B.trayRimHeight, sz * B.trayRadius), 0.0035, 5));
-    parts.push(rod(new Vector3(cx * 0.03, floorY, sz * 0.03), new Vector3(cx * floorR, floorY, sz * floorR), 0.003, 5));
-  }
-  // Chain collar on the pole, and the hanging rings under the band.
-  parts.push(ring(B.chainBottomRadius, B.chainBottomHeight, 0.007, 24));
-  parts.push(rod(new Vector3(0, B.chainBottomHeight - 0.02, 0), new Vector3(0, B.chainBottomHeight + 0.02, 0), 0.03, 12));
-  parts.push(ring(B.chainTopRadius, B.chainTopHeight, 0.006));
-  parts.push(ring(B.innerChainTopRadius, B.chainTopHeight, 0.005, 32));
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-    parts.push(rod(new Vector3(0, B.chainTopHeight + 0.01, 0), new Vector3(Math.cos(a) * B.chainTopRadius, B.chainTopHeight, Math.sin(a) * B.chainTopRadius), 0.005, 5));
-  }
-  // Lid over the band.
-  const lid = new CylinderGeometry(B.bandRadius * 0.35, B.bandRadius + 0.006, 0.035, 40, 1, false);
-  lid.translate(0, B.bandTop + 0.0175, 0);
-  parts.push(lid);
-  const rigid = new Mesh(mergeGeometries(parts.map((g) => g.toNonIndexed()), false), steel);
-  for (const g of parts) g.dispose();
+  const rigid = new Mesh(rigidGeometry(), steel);
   rigid.castShadow = true;
   rigid.receiveShadow = true;
   rigid.name = 'ace-basket-frame';

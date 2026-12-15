@@ -28,7 +28,7 @@ export interface GroundData {
   splat?: SplatTransfer | null;
 }
 
-function toData(g: BufferGeometry): GeometryData {
+export function toData(g: BufferGeometry): GeometryData {
   const attributes: GeometryData['attributes'] = [];
   for (const name of Object.keys(g.attributes)) {
     const a = g.attributes[name] as BufferAttribute;

@@ -159,6 +159,28 @@ function instrument() {
   };
 }
 
+/**
+ * Holds the preview worker's turn plans until window.__releasePlans(), so a test can act in the
+ * frames before a plan lands, however fast the worker is.
+ */
+function holdPlans() {
+  window.__holdPlans = true;
+  const queue = [];
+  window.__releasePlans = () => {
+    window.__holdPlans = false;
+    for (const [deliver, id, plan] of queue.splice(0)) deliver(id, plan);
+  };
+  const wrap = () => {
+    const p = window.__game?.director?.previews;
+    if (p && !p.__held && typeof p.onPlan === 'function') {
+      const deliver = p.onPlan;
+      p.onPlan = (id, plan) => (window.__holdPlans ? queue.push([deliver, id, plan]) : deliver(id, plan));
+      p.__held = true;
+    }
+  };
+  setInterval(wrap, 0);
+}
+
 /** A standard-mapping pad the test drives through window.__pad. */
 function fakeGamepad() {
   const pad = {
@@ -1387,6 +1409,128 @@ const SCENARIOS = {
   },
 
   /**
+   * A putter changed while the turn's plan is still out (DESIGN §8): when the plan lands, the
+   * player's putter stands and its putt is solved (heading, launch, the caddie's power as the tick,
+   * the make chance), as for a putter changed after the plan. Two quick changes solve only the last;
+   * a change away and back solves the one in hand; a swing begun first is planned on the spot.
+   */
+  async 'putter-plan'({ h, c, page }) {
+    const T = tickHelpers(h, page);
+    const URL8 = '/?quick=1&startDistanceM=8&course=cedar-hollow&holes=1&seed=11';
+    const makeShown = () => page.evaluate(() => {
+      const el = document.querySelector('.hud-lie__make');
+      return !!el && !el.hidden && getComputedStyle(el).display !== 'none' && /Make chance/.test(el.textContent ?? '');
+    });
+    const same = (a, b) => a.discId === b.discId && a.style === b.style && a.shot === b.shot && a.hyzerDeg === b.hyzerDeg && a.launchDeg === b.launchDeg && a.noseDeg === b.noseDeg;
+    /** Load the putt with its plan held, and wait in aim with the plan still out. */
+    const heldTurn = async () => {
+      await h.load(URL8, 180000);
+      await h.waitStage('aim', { holdMs: 600 });
+      const a = await T.aim();
+      c.ok(a.setup.shot === 'putt' && a.advicePower === null && a.tick === null, 'the turn shows with its plan still out', T.brief(a));
+      return a;
+    };
+    /** After the plans are let go: the putt solved for `disc` and shown. */
+    const solvedFor = async (disc, what) => {
+      try {
+        await page.waitForFunction((d) => {
+          const a = window.__game.director.debug.aim();
+          const s = window.__game.snapshot().setup;
+          return a.adviceSetup?.discId === d && s?.discId === d && a.makeChance !== null && a.tick === a.advicePower && a.prediction !== null;
+        }, disc, { timeout: 10000, polling: 50 });
+      } catch {
+        // Falls through to the checks, which name what is wrong.
+      }
+      await h.sleep(200);
+      const a = await T.aim();
+      c.ok(a.setup.discId === disc && a.adviceSetup?.discId === disc, `${what}: the player's putter stands and the caddie's putt is for it`, { setup: a.setup.discId, advice: a.adviceSetup?.discId, disc });
+      c.ok(same(a.setup, a.adviceSetup) && Math.abs(a.setup.heading - a.adviceSetup.heading) < 1e-9, `${what}: the putt in hand is the solved one`, { setup: a.setup, advice: a.adviceSetup });
+      c.ok(a.tick === a.advicePower && a.makeChance !== null && (await makeShown()), `${what}: the solved power is the tick and the make chance shows`, { ...T.brief(a), make: a.makeChance });
+      return a;
+    };
+
+    // One putter change while the plan is out.
+    let a0 = await heldTurn();
+    const p0 = a0.setup.discId;
+    await h.tap('KeyE');
+    await h.sleep(150);
+    let a = await T.aim();
+    const p1 = a.setup.discId;
+    c.ok(p1 !== p0, 'the player picks another putter', { p0, p1 });
+    await page.evaluate(() => window.__releasePlans());
+    await solvedFor(p1, 'one change');
+    await h.shot('1-one-change');
+
+    // Two quick changes: only the last one's putt lands.
+    await heldTurn();
+    await h.tap('KeyE');
+    await h.sleep(80);
+    await h.tap('KeyE');
+    await h.sleep(150);
+    a = await T.aim();
+    const p2 = a.setup.discId;
+    c.ok(p2 !== p1, 'two quick changes move on twice', { p1, p2 });
+    await page.evaluate(() => window.__releasePlans());
+    await solvedFor(p2, 'two changes');
+
+    // Away and back: the putter in hand is solved.
+    await heldTurn();
+    await h.tap('KeyE');
+    await h.sleep(80);
+    await h.tap('KeyQ');
+    await h.sleep(150);
+    await page.evaluate(() => window.__releasePlans());
+    await solvedFor(p0, 'away and back');
+
+    // A swing begun before the plan lands: planned on the spot, the new putter's putt thrown.
+    await heldTurn();
+    await h.tap('KeyE');
+    await h.sleep(150);
+    await h.threeClick(0.5);
+    await h.waitStage('outcome', { timeout: 30000 });
+    const thrown = await page.evaluate(() => window.__game.director.debug.lastThrow());
+    a = await T.aim();
+    c.ok(thrown && thrown.setup.discId === p1 && a.adviceSetup?.discId === p1 && same(thrown.setup, a.adviceSetup) && thrown.setup.heading === a.adviceSetup.heading,
+      'a swing before the plan throws the new putter\'s solved putt', { thrown: thrown?.setup, advice: a.adviceSetup });
+
+    // The worker fails while the turn's plan is out: the plan and the new putter's putt are made here.
+    await heldTurn();
+    await h.tap('KeyE');
+    await h.sleep(150);
+    await page.evaluate(() => window.__game.director.previews.giveUp());
+    await solvedFor(p1, 'worker failed under the plan');
+
+    // The worker fails while the new putter's own solve is out: that solve is made here.
+    await heldTurn();
+    await h.tap('KeyE');
+    await h.sleep(150);
+    await page.evaluate(() => {
+      window.__releasePlans();
+      window.__holdPlans = true;
+    });
+    await h.sleep(300);
+    a = await T.aim();
+    c.ok(a.adviceSetup?.discId === p0 && a.setup.discId === p1, 'the turn\'s plan landed and the putter\'s solve is out', { advice: a.adviceSetup?.discId, setup: a.setup.discId });
+    await page.evaluate(() => window.__game.director.previews.giveUp());
+    await solvedFor(p1, 'worker failed under the putter\'s solve');
+
+    // No worker at all: the plan is made at once, and a new putter is solved here.
+    await page.addInitScript(() => {
+      const W = window.Worker;
+      window.Worker = class extends W {
+        constructor(url, opts) {
+          if (opts?.name === 'ace-preview') throw new Error('e2e: no preview worker');
+          super(url, opts);
+        }
+      };
+    });
+    await h.load(URL8, 180000);
+    await h.waitStage('aim', { holdMs: 600 });
+    await h.tap('KeyE');
+    await solvedFor(p1, 'no worker');
+  },
+
+  /**
    * Aim frames stay cheap while the tick is solved: with the worker, nothing simulates on the main
    * thread and posting a request costs next to nothing; without it, never more than one simulation
    * a frame. Prints the worker's solve times for a putter approach, a driver, and a roller.
@@ -1730,6 +1874,7 @@ async function runOnce(browser, base, name, fn, fake) {
   if (name === 'gamepad-analog') await context.addInitScript(fakeGamepad);
   if (name === 'lobby' || name === 'pad-drop') await context.addInitScript(fakeGamepads);
   if (name === 'meter-press') await context.addInitScript(chromeGamepad, 4);
+  if (name === 'putter-plan') await context.addInitScript(holdPlans);
   const page = await context.newPage();
   const shots = [];
   const c = new Check();

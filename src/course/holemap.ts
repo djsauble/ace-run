@@ -236,19 +236,116 @@ function fold(v: number, lo: number, hi: number): number {
 
 const GROUND_CACHE = new WeakMap<HoleWorld, { key: string; image: OffscreenCanvas }>();
 
+/** Raster rows painted between the steps of holeMapGroundSteps. */
+const RASTER_ROWS = 12;
+
+/**
+ * A map's ground raster made elsewhere (the preview worker builds its own copy of the world), with
+ * the hillshade it was painted from, for drawHoleMap to take instead of painting its own.
+ */
+export interface HoleMapGround {
+  key: string;
+  w: number;
+  h: number;
+  pixels: Uint8ClampedArray;
+  rot: number;
+  shade: Float32Array;
+  depth: Float32Array;
+}
+
+const GIVEN_GROUND = new WeakMap<HoleWorld, HoleMapGround>();
+
+function rasterSize(f: MapFrame, pr: number): { w: number; h: number; key: string } {
+  return { w: Math.max(1, Math.round(f.width * pr)), h: Math.max(1, Math.round(f.height * pr)), key: `${f.key}|${pr}` };
+}
+
+/** The ground raster drawHoleMap would paint for these options, as plain data. */
+export function holeMapGround(world: HoleWorld, opts: HoleMapOptions, canvasW: number, canvasH: number): HoleMapGround {
+  const steps = holeMapGroundSteps(world, opts, canvasW, canvasH);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The same raster as holeMapGround, painted a few rows per next(). */
+export function* holeMapGroundSteps(world: HoleWorld, opts: HoleMapOptions, canvasW: number, canvasH: number): Generator<void, HoleMapGround, void> {
+  const f = holeMapFrame(world, opts, canvasW, canvasH);
+  const pr = Math.max(0.25, opts.pixelRatio ?? 1);
+  const { w, h, key } = rasterSize(f, pr);
+  const pixels = new Uint8ClampedArray(w * h * 4);
+  const paint = groundPainter(world, f, pr, w, h, pixels);
+  const s = SHADE_CACHE.get(world)!;
+  for (let j = 0; j < h; j += RASTER_ROWS) {
+    yield;
+    paint(j, Math.min(h, j + RASTER_ROWS));
+  }
+  return { key, w, h, pixels, rot: s.rot, shade: s.shade, depth: s.depth };
+}
+
+/** A raster made elsewhere for this world, taken (once) by the next draw with the same framing. */
+export function giveHoleMapGround(world: HoleWorld, g: HoleMapGround): void {
+  GIVEN_GROUND.set(world, g);
+}
+
+/** True when the next draw of this world with these options will take a given raster. */
+export function hasHoleMapGround(world: HoleWorld, opts: HoleMapOptions, canvasW: number, canvasH: number): boolean {
+  const g = GIVEN_GROUND.get(world);
+  return !!g && g.key === rasterSize(holeMapFrame(world, opts, canvasW, canvasH), Math.max(0.25, opts.pixelRatio ?? 1)).key;
+}
+
+/**
+ * Paints, a few rows per next(), the ground the next drawHoleMap of this world with these options
+ * would paint, and leaves it where that draw looks first, so the draw only copies it. The HUD's
+ * first map of a hole is made ahead this way.
+ */
+export function* cacheHoleMapGroundSteps(world: HoleWorld, opts: HoleMapOptions, canvasW: number, canvasH: number): Generator<void, void, void> {
+  if (typeof OffscreenCanvas === 'undefined' || typeof ImageData === 'undefined') return;
+  const { w, h, key } = rasterSize(holeMapFrame(world, opts, canvasW, canvasH), Math.max(0.25, opts.pixelRatio ?? 1));
+  if (GROUND_CACHE.get(world)?.key === key) return;
+  const g = yield* holeMapGroundSteps(world, opts, canvasW, canvasH);
+  const oc = new OffscreenCanvas(w, h);
+  const octx = oc.getContext('2d');
+  if (!octx) return;
+  octx.putImageData(new ImageData(g.pixels as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0);
+  GROUND_CACHE.set(world, { key, image: oc });
+}
+
 function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFrame, pr: number): void {
   if (typeof ctx.createImageData !== 'function') return;
-  const w = Math.max(1, Math.round(f.width * pr));
-  const h = Math.max(1, Math.round(f.height * pr));
+  const { w, h, key } = rasterSize(f, pr);
   // The HUD redraws for every aim change; the ground under it only changes with the framing.
-  const key = `${f.key}|${pr}`;
   const hit = GROUND_CACHE.get(world);
   if (hit && hit.key === key) {
     ctx.drawImage(hit.image, f.x, f.y, f.width, f.height);
     return;
   }
   const img = ctx.createImageData(w, h);
-  const data = img.data;
+  const given = GIVEN_GROUND.get(world);
+  if (given && given.key === key && given.w === w && given.h === h) {
+    GIVEN_GROUND.delete(world);
+    img.data.set(given.pixels);
+    // The hillshade as shading() would have left it, for the maps drawn after this one.
+    const had = SHADE_CACHE.get(world);
+    if (!had || had.rot !== given.rot) SHADE_CACHE.set(world, { rot: given.rot, shade: given.shade, depth: had?.depth ?? given.depth });
+  } else {
+    groundPainter(world, f, pr, w, h, img.data)(0, h);
+  }
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const oc = new OffscreenCanvas(w, h);
+    const octx = oc.getContext('2d');
+    if (octx) {
+      octx.putImageData(img, 0, 0);
+      GROUND_CACHE.set(world, { key, image: oc });
+      ctx.drawImage(oc, f.x, f.y, f.width, f.height);
+      return;
+    }
+  }
+  ctx.putImageData(img, Math.round(f.x), Math.round(f.y));
+}
+
+/** Paints rows [j0, j1) of the ground raster for a frame into `data` (w × h RGBA). */
+function groundPainter(world: HoleWorld, f: MapFrame, pr: number, w: number, h: number, data: Uint8ClampedArray): (j0: number, j1: number) => void {
   const g = world.grid;
   const { shade, depth } = shading(world, f.rot);
   const internals = worldInternals(world);
@@ -376,38 +473,29 @@ function paintGround(ctx: CanvasRenderingContext2D, world: HoleWorld, f: MapFram
     out[0] = col[0] * k; out[1] = col[1] * k; out[2] = col[2] * k;
   };
   const acc = [0, 0, 0];
-  for (let j = 0; j < h; j++) {
-    for (let i = 0; i < w; i++) {
-      let r = 0, gg = 0, bb = 0;
-      for (let sj = 0; sj < sub; sj++) {
-        for (let si = 0; si < sub; si++) {
-          const pu = i + (si + 0.5) / sub;
-          const pv = j + (sj + 0.5) / sub;
-          const x = p0.x + ux * pu + vx * pv;
-          const z = p0.z + uz * pu + vz * pv;
-          sampleNode(x, z, acc);
-          r += acc[0]; gg += acc[1]; bb += acc[2];
+  return (j0, j1) => {
+    for (let j = j0; j < j1; j++) {
+      for (let i = 0; i < w; i++) {
+        let r = 0, gg = 0, bb = 0;
+        for (let sj = 0; sj < sub; sj++) {
+          for (let si = 0; si < sub; si++) {
+            const pu = i + (si + 0.5) / sub;
+            const pv = j + (sj + 0.5) / sub;
+            const x = p0.x + ux * pu + vx * pv;
+            const z = p0.z + uz * pu + vz * pv;
+            sampleNode(x, z, acc);
+            r += acc[0]; gg += acc[1]; bb += acc[2];
+          }
         }
+        const n = sub * sub;
+        const o = (j * w + i) * 4;
+        data[o] = r / n;
+        data[o + 1] = gg / n;
+        data[o + 2] = bb / n;
+        data[o + 3] = 255;
       }
-      const n = sub * sub;
-      const o = (j * w + i) * 4;
-      data[o] = r / n;
-      data[o + 1] = gg / n;
-      data[o + 2] = bb / n;
-      data[o + 3] = 255;
     }
-  }
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const oc = new OffscreenCanvas(w, h);
-    const octx = oc.getContext('2d');
-    if (octx) {
-      octx.putImageData(img, 0, 0);
-      GROUND_CACHE.set(world, { key, image: oc });
-      ctx.drawImage(oc, f.x, f.y, f.width, f.height);
-      return;
-    }
-  }
-  ctx.putImageData(img, Math.round(f.x), Math.round(f.y));
+  };
 }
 
 /* ───────────────────────── Vector layers ───────────────────────── */

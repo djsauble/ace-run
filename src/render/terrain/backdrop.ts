@@ -1119,6 +1119,15 @@ function quadStrips(runs: number[]): BufferAttribute {
 }
 
 export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null): BackdropView {
+  const steps = backdropSteps(ace, world, sea);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The same backdrop as createBackdrop, a layer per next(), so a build can spread it over frames. */
+export function* backdropSteps(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null): Generator<void, BackdropView, void> {
   const fogColor = new Color();
   const inscatter = new Vector3();
   const sun = new Vector4(0, -1, 8, 0);
@@ -1146,7 +1155,9 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
   const standCover = { value: new Vector4(sb.minX - look.skirtReach, sb.minZ - look.skirtReach, sb.maxX + look.skirtReach, sb.maxZ + look.skirtReach) };
   const stand = { value: new Vector2(0, FAR_EYE) };
   // Farthest first, so nearer ridges draw over them.
-  layers.forEach((L, li) => {
+  for (let li = 0; li < layers.length; li++) {
+    yield;
+    const L = layers[li];
     const isWorld = L.kind === 'world';
     const geo = isWorld ? worldGeometry(L) : ringGeometry(L);
     const uniforms: Record<string, IUniform> = {
@@ -1180,9 +1191,10 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
     mesh.raycast = () => {};
     mesh.renderOrder = -10 + li;
     meshes.push(mesh);
-  });
+  }
 
   // The town or the moor: one mesh, its own shader, and a few uniforms the time of day sets.
+  yield;
   const farItems = farScenery(world);
   const farTheme = world.theme === 'urban' || world.theme === 'highlands' ? world.theme : null;
   const lit = { value: new Vector3() };
@@ -1210,6 +1222,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
       defines: farTheme === 'urban' ? { TOWN: '' } : { MOOR: '' },
     });
     mat.name = 'ace-backdrop-far';
+    yield;
     const mesh = new Mesh(farGeometry(farItems), mat);
     mesh.name = 'ace-backdrop-far';
     mesh.frustumCulled = false;

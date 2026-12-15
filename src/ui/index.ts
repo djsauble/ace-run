@@ -10,13 +10,13 @@ import '../styles/ui.css';
 import { createEmitter } from '../core/events';
 import { saveJSON } from '../core/storage';
 import type {
-  DeviceState, InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UI, UiDeps, UiEvents,
+  DeviceState, HoleWorld, InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UI, UiDeps, UiEvents, Vec3,
 } from '../core/types';
 import type { LobbyState } from './lobbyModel';
 import type { Screen, UiCtx } from './ctx';
 import { h } from './dom';
 import { activeGlyphKind, hintRow, type GlyphKind } from './glyphs';
-import { createHud } from './hud';
+import { createHud, type Hud } from './hud';
 import { controlsScreen, loadingScreen, mainScreen, pauseScreen, settingsScreen, titleScreen } from './menus';
 import { createCallouts, createHoleCard } from './overlays';
 import { createPerfOverlay, type PerfOverlay } from './perf';
@@ -67,6 +67,14 @@ export function perfOverlay(ui: UI): PerfOverlay | null {
   return PERF.get(ui) ?? null;
 }
 
+/**
+ * The HUD map's ground for a hole, painted ahead a step at a time (see Hud.prepareMap), or null.
+ * The contract has no slot for it.
+ */
+export function prepareHudMap(ui: UI, world: HoleWorld, lies: { position: Vec3; color: string }[]): Generator<void, void, void> | null {
+  return MAP_PREP.get(ui)?.(world, lies) ?? null;
+}
+
 /** True once after the HUD's Next hint was clicked. The contract has no slot for it. */
 export function takeHudNext(ui: UI): boolean {
   return NEXT.get(ui)?.() ?? false;
@@ -78,6 +86,7 @@ const LOBBY = new WeakMap<UI, { state(): LobbyState; apply(fn: (s: LobbyState) =
 const CLEAR = new WeakMap<UI, () => void>();
 const SIDE = new WeakMap<UI, (side: 'left' | 'right') => void>();
 const NEXT = new WeakMap<UI, () => boolean>();
+const MAP_PREP = new WeakMap<UI, Hud['prepareMap']>();
 const PERF = new WeakMap<UI, PerfOverlay>();
 
 const ANY_ACTIONS: InputAction[] = ['confirm', 'back', 'pause', 'swing', 'skip', 'menuUp', 'menuDown', 'menuLeft', 'menuRight', 'tabPrev', 'tabNext'];
@@ -334,6 +343,7 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
   CLEAR.set(api, () => callouts.clear());
   SIDE.set(api, (side) => hud.setGolferSide(side));
   NEXT.set(api, () => hud.takeNext());
+  MAP_PREP.set(api, (world, lies) => hud.prepareMap(world, lies));
   PERF.set(api, perf);
   return api;
 }

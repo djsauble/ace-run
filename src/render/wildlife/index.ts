@@ -7,9 +7,11 @@
  */
 import { Vector3, type Object3D, type PerspectiveCamera } from 'three';
 import type { AudioEngine, GameRenderer, HoleView, HoleWorld } from '../../core/types';
+import { paced } from '../pace';
 import { isAceRenderer } from '../renderer';
+import { takeHabitat } from './habitat';
 import type { WildlifeSound } from './sim';
-import { createWildlifeView, type WildlifeView, type WildlifeViewOptions } from './view';
+import { createWildlifeView, wildlifeViewSteps, type WildlifeView, type WildlifeViewOptions } from './view';
 
 export { createWildlifeView, type WildlifeView, type WildlifeStats, type WildlifeViewOptions } from './view';
 export { WildlifeSim, type WildlifeSound } from './sim';
@@ -32,6 +34,18 @@ declare global {
 export function createHoleWildlife(gr: GameRenderer, world: HoleWorld, opts: Partial<WildlifeViewOptions> = {}): WildlifeView {
   const quality = opts.quality ?? (isAceRenderer(gr) ? gr.quality().id : 'high');
   const view = createWildlifeView(world, { ...opts, quality });
+  VIEWS.set(view.object, view);
+  if (typeof window !== 'undefined') window.__aceWildlife = { view, sounds: pumpStats };
+  return view;
+}
+
+/**
+ * The same wildlife as createHoleWildlife, built a piece at a time under pace() for a hole built in
+ * the background, from the habitat data the worker made for it when there is some.
+ */
+export async function buildHoleWildlife(gr: GameRenderer, world: HoleWorld): Promise<WildlifeView> {
+  const quality = isAceRenderer(gr) ? gr.quality().id : 'high';
+  const view = await paced('build: wildlife', wildlifeViewSteps(world, { quality }, takeHabitat(world)));
   VIEWS.set(view.object, view);
   if (typeof window !== 'undefined') window.__aceWildlife = { view, sounds: pumpStats };
   return view;

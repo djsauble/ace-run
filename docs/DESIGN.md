@@ -1,6 +1,6 @@
 # Ace Run — design
 
-A disc golf simulator for the browser. Real flight physics, three 18-hole courses, a roster of golfers, local multiplayer for one to four, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
+A disc golf simulator for the browser. Real flight physics, five 18-hole courses, a roster of golfers, local multiplayer for one to four, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
 
 This document is the source of truth for the build. `src/core/types.ts` holds the frozen contracts. Read both in full before you write code.
 
@@ -379,7 +379,7 @@ What shows depends on `difficulty.preview`: `full` draws the arc with wind, the 
 - **Budget.** 32 air probes, 12 more for escapes and 10 for a rescue, and 4 full previews plus 2 for a rescue, per plan; a bank or a wall in front of the lie may add up to 3 priced lines to the rescue, and a plan whose every finalist meets a wall previews up to 3 wall-free probes in their place. It must finish in under 150 ms for a full throw.
 - `note` is one short line in the game's voice: "Tempest, flat, right edge. It fades home." It names the play it describes and never contradicts the shot: "Keep it low through the gap." only for a low line, "Up and over the trouble." for a lofted one.
 
-With `difficulty.caddieAuto` the caddie sets every new lie. The player may change anything. The shot for a new turn is planned in the preview worker: the turn shows at once with the golfer's last disc and style aimed at the basket (a putt inside circle 2), with no tick and no arc until the plan lands a few frames later. A setup the player changed meanwhile stands, and a swing begun before the plan lands is planned on the spot.
+With `difficulty.caddieAuto` the caddie sets every new lie. The player may change anything. The shot for a new turn is planned in the preview worker: the turn shows at once with the golfer's last disc and style aimed at the basket (a putt inside circle 2), with no tick and no arc until the plan lands a few frames later. A setup the player changed meanwhile stands, and a swing begun before the plan lands is planned on the spot. A putter picked while the plan is out stands too, and its putt is solved when the plan lands, exactly as for a putter picked afterwards. Only the last putter picked is solved.
 
 ### The power tick
 
@@ -658,7 +658,11 @@ Every sound effect and ambience is synthesized with Web Audio. No samples. The s
 
 ## 17. Game flow
 
-No stall between holes: the next hole is made while the current one is played and behind its summary. Its world is built a few milliseconds a frame; the ground's geometry, the splat data, and the water's horizon map are made in the preview worker; the view is built in pieces paced to 4 ms a frame (50 ms on the loading screen, where the scene is not drawn); then its shaders are compiled and its textures and buffers uploaded before it shows. Programs compiled in a round are kept until the round ends. `tools/hitch.mjs` measures the worst frame at each of these moments with the frame-rate limit off.
+No stall between holes: the next hole is made while the current one is played and behind its summary. Its world is built a few milliseconds a frame. The preview worker makes, from its own copy of the world, everything that is plain data: the ground's geometry, the splat data, the water's horizon map and surface, the tee sign map's ground, the wood past the bounds, the wildlife's habitat, and where the ferns and reeds grow. The build waits at most 2.5 s for the worker, then makes what is missing itself, with the same result. The view is built in pieces paced to 4 ms a frame (16 ms on the loading screen between holes, and 50 ms on the round's first, where the scene is not drawn); then its shaders are compiled and its textures and buffers uploaded before it shows. Programs compiled in a round are kept until the round ends.
+
+No stall at the start of a turn: the mini map's ground for a hole is painted a few rows a frame during the flyover, so a turn's first frame only copies it; the turn's HUD is written in that first frame; and each golfer's reach is simulated while the round loads.
+
+`tools/hitch.mjs` measures the worst frame at each of these moments with the frame-rate limit off. The targets, in its main-thread time: under 50 ms for every frame of the next hole's build, and under 20 ms at the start of a turn. Main-thread time leaves out waits on the GPU process. With those left in (`--no-drain`), one frame of 150 to 250 ms remains behind the summary, where the next hole's programs are first used, and a 54 ms texture upload remains in Cedar Hollow's flyover.
 
 The director (`src/app`) owns the frame loop and the sequence. It reads input, runs the round engine, calls physics, and drives the renderer, cameras, UI, and audio.
 

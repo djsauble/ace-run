@@ -3,6 +3,7 @@
  * milliseconds of each frame. A build calls pace() between its pieces; once this frame's share is
  * spent, pace() waits for the next frame.
  */
+import { job } from './jobs';
 
 /** Main-thread time a frame gives to building in the background while the scene shows (ms). */
 export const BUILD_BUDGET_MS = 4;
@@ -46,4 +47,16 @@ export function nextFrame(): Promise<void> {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
     setTimeout(go, 50);
   });
+}
+
+/**
+ * Runs a stepped job (a generator that yields between pieces) to its end, a piece at a time under
+ * pace(), each piece timed as the named job (jobs.ts) when hitch timing is on.
+ */
+export async function paced<T>(name: string, steps: Generator<void, T, void>): Promise<T> {
+  for (;;) {
+    const r = job(name, () => steps.next());
+    if (r.done) return r.value;
+    await pace();
+  }
 }

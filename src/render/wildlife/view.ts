@@ -6,9 +6,13 @@
 import { Frustum, Group, Matrix4, Sphere, type PerspectiveCamera } from 'three';
 import type { GraphicsQuality, HoleWorld, Vec3, WindState } from '../../core/types';
 import { createAnimalBatch, type AnimalBatch } from './batch';
+import { Habitat, type HabitatData } from './habitat';
 import { reach, type KindDef, type KindId } from './kinds';
 import { WildlifeSim } from './sim';
 import { spawnWildlife } from './spawn';
+
+/** Warm-up updates of the sim run between the steps of wildlifeViewSteps. */
+const WARM_PER_STEP = 10;
 
 export interface WildlifeStats {
   animals: number;
@@ -56,7 +60,39 @@ interface KindBatch {
 }
 
 export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions): WildlifeView {
-  const sim = new WildlifeSim(world, { quality: opts.quality, seed: opts.seed, only: opts.only });
+  const steps = wildlifeViewSteps(world, opts);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * The same view as createWildlifeView, made a piece per next(), so a build can spread it over
+ * frames. `habitat`: the habitat's data made ahead for this world (the preview worker's).
+ */
+export function* wildlifeViewSteps(world: HoleWorld, opts: WildlifeViewOptions, habitat?: HabitatData | null): Generator<void, WildlifeView, void> {
+  const batches: KindBatch[] = [];
+  let made = false;
+  try {
+    const view = yield* makeView(world, opts, habitat ?? null, batches);
+    made = true;
+    return view;
+  } finally {
+    // A build that failed or was dropped part way leaves nothing behind.
+    if (!made) {
+      for (const kb of batches) {
+        kb.batch.dispose();
+        kb.far?.dispose();
+      }
+    }
+  }
+}
+
+function* makeView(world: HoleWorld, opts: WildlifeViewOptions, given: HabitatData | null, batches: KindBatch[]): Generator<void, WildlifeView, void> {
+  const habitat = yield* Habitat.steps(world, given);
+  yield;
+  const sim = new WildlifeSim(world, { quality: opts.quality, seed: opts.seed, only: opts.only, habitat });
   spawnWildlife(sim, opts.only);
   const root = new Group();
   root.name = 'ace-wildlife';
@@ -66,8 +102,9 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
     list.push(i);
     byKind.set(a.kind.id, list);
   });
-  const batches: KindBatch[] = [];
   for (const [id, list] of byKind) {
+    // A kind's first batch on the page builds its shapes.
+    yield;
     const kind = sim.animals[list[0]].kind;
     const batch = createAnimalBatch(kind.spec, list.length, `ace-wildlife-${id}`);
     root.add(batch.mesh);
@@ -81,7 +118,12 @@ export function createWildlifeView(world: HoleWorld, opts: WildlifeViewOptions):
   }
   const warm = opts.warm ?? 4;
   const calm: WindState = { heading: 0, speed: 3, gust: 0.2 };
-  for (let t = 0; t < warm; t += 0.1) sim.update(0.1, calm);
+  let n = 0;
+  for (let t = 0; t < warm; t += 0.1) {
+    if (n > 0 && n % WARM_PER_STEP === 0) yield;
+    n++;
+    sim.update(0.1, calm);
+  }
   // The trees' sway clock starts with the view; keep perched birds on the same beat.
   sim.time = 0;
 

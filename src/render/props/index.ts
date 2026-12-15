@@ -4,13 +4,14 @@
  * adds nothing to the scene itself; the caller adds `object`. createDiscView makes a flying disc.
  */
 import { Group, type Object3D, type PerspectiveCamera } from 'three';
-import type { BasketView, DiscDef, DiscView, GameRenderer, HoleWorld, WindState } from '../../core/types';
+import type { BasketView, DiscDef, DiscView, GameRenderer, HoleWorld, TreeInstance, WindState } from '../../core/types';
 import { job } from '../jobs';
-import { pace } from '../pace';
+import { pace, paced } from '../pace';
 import { asAceRenderer } from '../renderer';
 import { createBasketView, type AceBasketView } from './basket';
 import { createDiscView as makeDiscView } from './disc';
-import { farForestTrees } from './farForest';
+import { farForestBudget, farForestSteps, takeFarForest } from './farForest';
+import { fernSpotsSteps, takeFernSpots } from './fernSpots';
 import { createHedges, findHedges } from './hedges';
 import { createFernLayer, type FernLayer } from './ferns';
 import { createRockSystem, type RockSystem } from './rocks';
@@ -41,25 +42,47 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
   root.name = `ace-props-${world.courseId}-${world.number}`;
   const basket = job('build: basket', () => createBasketView(world.number));
   // The wood past the bounds joins the hole's own trees, drawn only; cheaper tiers get less of it.
-  const far = job('build: far forest', () => farForestTrees(world, { budget: ace.quality().treeFullDetailM / 80 }));
+  // The worker made it for this tier while the summary showed, or it is made here a piece at a time.
+  const budget = farForestBudget(ace.quality());
+  let far: TreeInstance[];
+  try {
+    await pace();
+    far = takeFarForest(world, budget) ?? await paced('build: far forest', farForestSteps(world, { budget }));
+  } catch (err) {
+    basket.dispose();
+    throw err;
+  }
   // Shrubs in a clipped row are drawn as one hedge instead.
   const hedgeRuns = findHedges(world);
   const inHedge = new Set(hedgeRuns.flatMap((r) => r.members));
   const own = inHedge.size ? world.trees.filter((_, i) => !inHedge.has(i)) : world.trees;
-  const parts = await Promise.allSettled([
-    createTreeSystem(ace, far.length ? [...own, ...far] : own, world, { sceneryFrom: own.length }),
-    job('build: rocks', () => createRockSystem(ace, world.rocks, world.theme)),
-    job('build: tee kit', () => createTeeKit(ace, world)),
-    // Most holes have no walls; they build nothing for them.
-    (world.walls?.length ?? 0) > 0 ? job('build: walls', () => createWallSystem(ace, world)) : Promise.resolve(null),
-  ]);
+  // Each started in its own slice; they finish together.
+  const started: Promise<{ dispose(): void } | null>[] = [];
+  const start = <T extends { dispose(): void } | null>(f: () => T | Promise<T>): void => {
+    try {
+      started.push(Promise.resolve(f()));
+    } catch (err) {
+      started.push(Promise.reject(err));
+    }
+  };
+  start(() => createTreeSystem(ace, far.length ? [...own, ...far] : own, world, { sceneryFrom: own.length }));
+  await pace();
+  start(() => job('build: rocks', () => createRockSystem(ace, world.rocks, world.theme)));
+  await pace();
+  start(() => job('build: tee kit', () => createTeeKit(ace, world)));
+  await pace();
+  // Most holes have no walls; they build nothing for them.
+  start(() => ((world.walls?.length ?? 0) > 0 ? job('build: walls', () => createWallSystem(ace, world)) : null));
+  const parts = await Promise.allSettled(started);
   const built = parts.flatMap((p) => (p.status === 'fulfilled' && p.value ? [p.value] : []));
   await pace();
   let ferns: FernLayer | null = null;
   try {
     const failed = parts.find((p): p is PromiseRejectedResult => p.status === 'rejected');
     if (failed) throw failed.reason;
-    ferns = job('build: ferns', () => createFernLayer(world, (built[0] as TreeSystem).wind, Math.min(4, ace.quality().anisotropy)));
+    const spots = takeFernSpots(world) ?? await paced('build: fern spots', fernSpotsSteps(world));
+    await pace();
+    ferns = job('build: ferns', () => createFernLayer(world, (built[0] as TreeSystem).wind, Math.min(4, ace.quality().anisotropy), spots));
   } catch (err) {
     // Free whatever did build, so a failed hole leaves nothing on the GPU.
     for (const b of built) b.dispose();

@@ -21,11 +21,15 @@ import {
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { headingToDir } from '../../core/math';
 import type { HoleWorld, MandoGate, TeeId, TeePlacement, TreeInstance, Vec2 } from '../../core/types';
-import { drawHoleMap } from '../../course/holemap';
+import type { HoleMapOptions } from '../../course/holemap';
+import { drawHoleMap, giveHoleMapGround, hasHoleMapGround, holeMapGroundSteps } from '../../course/holemap';
+import { job } from '../jobs';
+import { pace, paced } from '../pace';
 import type { AceRenderer } from '../renderer';
 import { triplanarMaterial } from './rocks';
 import { ownShadowDepth } from './shadowDepth';
-import { acquireSet, trySet } from './textures';
+import { SIGN_H, SIGN_MAP, SIGN_PANEL, SIGN_W } from './signMap';
+import { acquireSet, trySet, type SetRef } from './textures';
 
 export interface TeeKit {
   readonly object: Group;
@@ -57,9 +61,22 @@ function texture(c: HTMLCanvasElement, bag: Bag): CanvasTexture {
 
 const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
 
-function signFace(world: HoleWorld, tee: TeeId, bag: Bag): CanvasTexture {
-  const W = 900;
-  const H = 600;
+async function signFace(world: HoleWorld, tee: TeeId, bag: Bag): Promise<CanvasTexture> {
+  const map = { ...SIGN_MAP, tee };
+  // The map's ground is the slow part: the worker's, or made here a few rows at a time. The face is
+  // then drawn in one go, as before.
+  try {
+    if (!hasHoleMapGround(world, map, SIGN_W, SIGN_H)) giveHoleMapGround(world, await paced('build: sign map', holeMapGroundSteps(world, map, SIGN_W, SIGN_H)));
+  } catch (err) {
+    console.warn('Tee sign: hole map failed.', err);
+  }
+  return job('build: sign face', () => drawSignFace(world, map, bag));
+}
+
+function drawSignFace(world: HoleWorld, map: HoleMapOptions, bag: Bag): CanvasTexture {
+  const W = SIGN_W;
+  const H = SIGN_H;
+  const tee = map.tee ?? 'pro';
   const { c, ctx } = canvas(W, H);
   ctx.fillStyle = '#2e2a26';
   ctx.fillRect(0, 0, W, H);
@@ -81,14 +98,10 @@ function signFace(world: HoleWorld, tee: TeeId, bag: Bag): CanvasTexture {
   const name = world.name.length > 22 ? `${world.name.slice(0, 21)}…` : world.name;
   ctx.fillText(name, 52, 545);
   // The hole map on the right, as on real tee signs.
-  const mx = 420;
-  const my = 40;
-  const mw = W - mx - 40;
-  const mh = H - 80;
   ctx.fillStyle = '#e8e4da';
-  ctx.fillRect(mx, my, mw, mh);
+  ctx.fillRect(SIGN_PANEL.x, SIGN_PANEL.y, SIGN_PANEL.w, SIGN_PANEL.h);
   try {
-    drawHoleMap(ctx, world, { x: mx + 6, y: my + 6, width: mw - 12, height: mh - 12, tee, showScale: false, padding: 10 });
+    drawHoleMap(ctx, world, map);
   } catch (err) {
     console.warn('Tee sign: hole map failed.', err);
   }
@@ -197,11 +210,29 @@ function paintMaterial(map: Texture | null, color: string, bag: Bag): MeshStanda
 }
 
 export async function createTeeKit(ace: AceRenderer, world: HoleWorld): Promise<TeeKit> {
-  const root = new Group();
-  root.name = 'ace-tee-kit';
   const bag: Bag = { geos: [], mats: [], texs: [] };
   const concreteRef = acquireSet(ace, 'props/concrete');
   const woodRef = acquireSet(ace, 'props/wood');
+  const free = () => {
+    for (const g of bag.geos) g.dispose();
+    for (const m of bag.mats) m.dispose();
+    for (const t of bag.texs) t.dispose();
+    concreteRef.release();
+    woodRef.release();
+  };
+  try {
+    return await buildTeeKit(world, bag, concreteRef, woodRef, free);
+  } catch (err) {
+    free();
+    throw err;
+  }
+}
+
+async function buildTeeKit(
+  world: HoleWorld, bag: Bag, concreteRef: SetRef, woodRef: SetRef, free: () => void,
+): Promise<TeeKit> {
+  const root = new Group();
+  root.name = 'ace-tee-kit';
   const [concrete, wood] = await Promise.all([trySet(concreteRef), trySet(woodRef)]);
 
   const padMat = triplanarMaterial({ name: 'ace-tee-pad', map: concrete?.albedo ?? null, normalMap: concrete?.normal ?? null, roughnessMap: concrete?.roughness ?? null, color: concrete ? '#ffffff' : '#a8a49c', tileM: 1.8 });
@@ -254,7 +285,8 @@ export async function createTeeKit(ace: AceRenderer, world: HoleWorld): Promise<
       post.position.x += Math.cos(-t.heading + 0.5) * s * (boardW / 2 - 0.08);
       post.position.z -= Math.sin(-t.heading + 0.5) * s * (boardW / 2 - 0.08);
     }
-    const face = id === 'pro' ? signFace(world, 'pro', bag) : teeFace(String(world.number), ['AMATEUR', 'TEE'], `${Math.round(world.lengthM.am * FT)} FT · ${Math.round(world.lengthM.am)} M`, bag);
+    await pace();
+    const face = id === 'pro' ? await signFace(world, 'pro', bag) : teeFace(String(world.number), ['AMATEUR', 'TEE'], `${Math.round(world.lengthM.am * FT)} FT · ${Math.round(world.lengthM.am)} M`, bag);
     const faceMat = new MeshStandardMaterial({ map: face, roughness: 0.7 });
     bag.mats.push(faceMat);
     // Box faces: +x, -x, +y, -y, +z (front), -z.
@@ -282,7 +314,11 @@ export async function createTeeKit(ace: AceRenderer, world: HoleWorld): Promise<
   }
 
   /* ── Mandos. ── */
-  for (const m of world.mandos) addMando(world, m, bag, steel, add);
+  for (const m of world.mandos) {
+    await pace();
+    addMando(world, m, bag, steel, add);
+  }
+  await pace();
 
   /* ── Drop zones. ── */
   const zones: Vec2[] = [];
@@ -327,11 +363,7 @@ export async function createTeeKit(ace: AceRenderer, world: HoleWorld): Promise<
       if (disposed) return;
       disposed = true;
       root.removeFromParent();
-      for (const g of bag.geos) g.dispose();
-      for (const m of bag.mats) m.dispose();
-      for (const t of bag.texs) t.dispose();
-      concreteRef.release();
-      woodRef.release();
+      free();
     },
   };
 }

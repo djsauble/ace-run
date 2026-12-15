@@ -106,6 +106,35 @@ export interface Coast {
 }
 
 const SHORE_STEP = 8;
+/** Raster rows, and trees, worked through between the steps of Habitat.steps. */
+const ROWS_PER_STEP = 8;
+const TREES_PER_STEP = 300;
+
+/**
+ * The parts of a Habitat that cost the most and are plain data (the rasters and the coast), as the
+ * preview worker makes them from its own copy of the world; the main thread then works out only
+ * the rest (new Habitat(world, data)).
+ */
+export interface HabitatData {
+  flags: Uint16Array;
+  shade: Float32Array;
+  paved: boolean;
+  coast: Coast | null;
+}
+
+const GIVEN = new WeakMap<HoleWorld, HabitatData>();
+
+/** Habitat data made elsewhere for this world (the worker's), for its wildlife to take when it builds. */
+export function giveHabitat(world: HoleWorld, data: HabitatData): void {
+  GIVEN.set(world, data);
+}
+
+/** The data given for this world, once; null when none was given. */
+export function takeHabitat(world: HoleWorld): HabitatData | null {
+  const d = GIVEN.get(world);
+  GIVEN.delete(world);
+  return d ?? null;
+}
 
 export class Habitat {
   readonly world: HoleWorld;
@@ -118,10 +147,10 @@ export class Habitat {
   readonly perches: Perch[] = [];
   readonly rocks: RockInstance[] = [];
   readonly cover: TreeInstance[] = [];
-  readonly coast: Coast | null;
+  coast: Coast | null = null;
   /** The sea as the terrain draws it past the hole's bounds (pushed out to the horizon), for tests out there. */
-  private readonly farSea: Vec2[] | null;
-  private readonly farBox: [number, number, number, number];
+  private farSea: Vec2[] | null = null;
+  private farBox: [number, number, number, number] = [0, 0, 0, 0];
   /** Canopy shade 0..1 on the 2 m raster, as the ground shader darkens the floor under crowns. */
   readonly shade: Float32Array;
   /** Fairway direction from the tee, for keeping the line in front of a tee clear. */
@@ -130,26 +159,77 @@ export class Habitat {
   private readonly wallsScratch: WallBox[] = [];
   /** The hole has walls, or paving: only then do the checks for them cost anything. */
   readonly walled: boolean;
-  readonly paved: boolean;
+  paved = false;
 
-  constructor(world: HoleWorld) {
+  /** The rasters and coast as given (HabitatData), or null when this habitat makes its own. */
+  private readonly given: HabitatData | null;
+
+  /**
+   * `data`: the rasters and coast made elsewhere for this world (HabitatData); else all made here.
+   * With `fill` false the caller fills it (Habitat.steps).
+   */
+  constructor(world: HoleWorld, data?: HabitatData | null, fill = true) {
     this.world = world;
     const b = world.bounds;
     this.x0 = b.minX;
     this.z0 = b.minZ;
     this.cols = Math.max(1, Math.ceil((b.maxX - b.minX) / CELL));
     this.rows = Math.max(1, Math.ceil((b.maxZ - b.minZ) / CELL));
-    this.flags = new Uint16Array(this.cols * this.rows);
-    const band = THEME_LIFE[world.theme].band;
     this.walled = world.walls.length > 0;
-    let paved = false;
+    this.given = data && data.flags.length === this.cols * this.rows && data.shade.length === this.cols * this.rows ? data : null;
+    this.flags = this.given ? this.given.flags : new Uint16Array(this.cols * this.rows);
+    this.shade = this.given ? this.given.shade : new Float32Array(this.cols * this.rows);
+    if (!fill) return;
+    const steps = this.fill();
+    while (!steps.next().done);
+  }
+
+  /** The same habitat as new Habitat(world, data), made a piece per next(), so a build can spread it over frames. */
+  static *steps(world: HoleWorld, data?: HabitatData | null): Generator<void, Habitat, void> {
+    const h = new Habitat(world, data, false);
+    yield* h.fill();
+    return h;
+  }
+
+  /** The parts the worker hands over (HabitatData). */
+  data(): HabitatData {
+    return { flags: this.flags, shade: this.shade, paved: this.paved, coast: this.coast };
+  }
+
+  private *fill(): Generator<void, void, void> {
+    const given = this.given;
+    const world = this.world;
     const seas = world.water.filter((w) => w.kind === 'sea');
+    if (given) this.paved = given.paved;
+    else yield* this.raster(seas);
+    const far = seas.length > 0 ? seaOutline(world) : null;
+    this.farSea = far ? far.coarse : null;
+    this.farBox = far ? box(far.coarse) : [0, 0, 0, 0];
+    if (given) this.coast = given.coast;
+    else {
+      yield;
+      this.coast = seas.length > 0 ? this.fitCoast(seas[0].level) : null;
+    }
+    yield;
+    yield* this.places();
+    if (!given) {
+      yield;
+      yield* this.shadeRaster();
+    }
+  }
+
+  /** The ground flags, and whether the hole is paved anywhere. */
+  private *raster(seas: HoleWorld['water']): Generator<void, void, void> {
+    const world = this.world;
+    const band = THEME_LIFE[world.theme].band;
+    let paved = false;
     const seaBoxes = seas.map((w) => box(w.polygon));
     const surfBit: Partial<Record<SurfaceType, number>> = {
       fairway: F_FAIR, green: F_FAIR, rough: F_ROUGH, deepRough: F_DEEP, forestFloor: F_FOREST,
       sand: F_SAND, dirt: F_DIRT, rock: F_ROCK, path: F_PAVE,
     };
     for (let r = 0; r < this.rows; r++) {
+      if (r > 0 && r % ROWS_PER_STEP === 0) yield;
       for (let c = 0; c < this.cols; c++) {
         const x = this.x0 + (c + 0.5) * CELL;
         const z = this.z0 + (r + 0.5) * CELL;
@@ -201,12 +281,14 @@ export class Habitat {
       }
     }
     this.paved = paved;
-    const far = seas.length > 0 ? seaOutline(world) : null;
-    this.farSea = far ? far.coarse : null;
-    this.farBox = far ? box(far.coarse) : [0, 0, 0, 0];
-    this.coast = seas.length > 0 ? this.fitCoast(seas[0].level) : null;
+  }
 
-    for (const t of world.trees) {
+  /** Cover, perches, climbable trunks, and warm rocks. */
+  private *places(): Generator<void, void, void> {
+    const world = this.world;
+    for (let i = 0; i < world.trees.length; i++) {
+      if (i > 0 && i % TREES_PER_STEP === 0) yield;
+      const t = world.trees[i];
       if (!this.isNear(t.x, t.z)) continue;
       if (t.archetype === 'shrub') {
         this.cover.push(t);
@@ -241,13 +323,15 @@ export class Habitat {
       if (b.kind === 'railing' || b.bottom > 0 || !this.isNear(b.x, b.z)) continue;
       this.perches.push({ x: b.x, y: b.y + b.top, z: b.z, tree: null, h: b.top, kind: 'wall' });
     }
-    this.shade = this.shadeRaster();
   }
 
   /** The terrain's canopy-shade rule (terrain/splat.ts), on this raster. */
-  private shadeRaster(): Float32Array {
-    const out = new Float32Array(this.cols * this.rows);
-    for (const t of this.world.trees) {
+  private *shadeRaster(): Generator<void, void, void> {
+    const out = this.shade;
+    const trees = this.world.trees;
+    for (let ti = 0; ti < trees.length; ti++) {
+      if (ti > 0 && ti % TREES_PER_STEP === 0) yield;
+      const t = trees[ti];
       let R: number;
       let k: number;
       if (t.archetype === 'snag') { R = Math.max(0.8, t.trunkRadius * 4); k = 0.15; }
@@ -271,7 +355,6 @@ export class Habitat {
         }
       }
     }
-    return out;
   }
 
   /** Canopy shade at a point, bilinear over the raster. */

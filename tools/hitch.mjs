@@ -19,7 +19,8 @@
  * default one per theme), --runs N (default 8), --seed N (default 3), --speed N (bot time scale,
  * default 1), --threshold ms (default 20), --size WxH (default 1920x1080), --timeout s per run
  * (default 240), --out file.json, --report file.json (print the tables of an earlier run, no browser),
- * --no-drain (see below).
+ * --no-drain (see below), --cool N (before each run, wait up to 3 minutes for the 1-minute load
+ * average to fall under N, so a run does not start on the last one's tail).
  *
  * Moments, in order of precedence, for the interval ending at each frame:
  *   impact       a flight event (trunk, chains, ...) fired in it
@@ -52,7 +53,7 @@ const DEFAULT_COURSES = 'saltgrass-links:11,12;cedar-hollow:7,8;copper-mesa:16,1
 const STAGES = ['none', 'idle', 'loading', 'intro', 'aim', 'swing', 'throw', 'flight', 'outcome', 'holeSummary', 'results'];
 
 function parseArgs(argv) {
-  const o = { targets: [], courses: DEFAULT_COURSES, runs: 8, seed: 3, speed: 1, threshold: 20, size: '1920x1080', timeout: 240, out: null, report: null, drain: true };
+  const o = { targets: [], courses: DEFAULT_COURSES, runs: 8, seed: 3, speed: 1, threshold: 20, size: '1920x1080', timeout: 240, out: null, report: null, drain: true, cool: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const v = () => {
@@ -71,6 +72,7 @@ function parseArgs(argv) {
     else if (a === '--out') o.out = v();
     else if (a === '--report') o.report = v();
     else if (a === '--no-drain') o.drain = false;
+    else if (a === '--cool') o.cool = Number(v());
     else if (a === '--help' || a === '-h') {
       console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0]);
       process.exit(0);
@@ -218,6 +220,10 @@ function recorder([stages, drainOn]) {
 
 async function playRun(chromium, target, course, holes, o) {
   const [w, h] = o.size.split('x').map(Number);
+  if (o.cool > 0) {
+    const until = Date.now() + 180000;
+    while (loadavg()[0] >= o.cool && Date.now() < until) await new Promise((r) => setTimeout(r, 2000));
+  }
   const browser = await chromium.launch({
     channel: 'chrome',
     headless: true,

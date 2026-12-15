@@ -42,7 +42,75 @@ export interface FarForestOptions {
   budget?: number;
 }
 
+/** The budget a quality tier builds the wood with. */
+export function farForestBudget(q: { treeFullDetailM: number }): number {
+  return q.treeFullDetailM / 80;
+}
+
+/** The wood as plain data the worker can hand over: 12 numbers a tree and the names they index. */
+export interface FarForestData {
+  budget: number;
+  names: string[];
+  nums: Float64Array;
+}
+
+const PER_TREE = 12;
+
+export function packFarForest(trees: TreeInstance[], budget: number): FarForestData {
+  const names: string[] = [];
+  const index = (n: string) => {
+    let i = names.indexOf(n);
+    if (i < 0) i = names.push(n) - 1;
+    return i;
+  };
+  const nums = new Float64Array(trees.length * PER_TREE);
+  trees.forEach((t, k) => {
+    nums.set([t.id, index(t.species), index(t.archetype), t.x, t.y, t.z, t.height, t.trunkRadius, t.canopyRadius, t.canopyBottom, t.variant, t.rotation], k * PER_TREE);
+  });
+  return { budget, names, nums };
+}
+
+export function unpackFarForest(d: FarForestData): TreeInstance[] {
+  const out: TreeInstance[] = [];
+  const n = d.nums;
+  for (let o = 0; o < n.length; o += PER_TREE) {
+    out.push({
+      id: n[o], species: d.names[n[o + 1]] as TreeInstance['species'], archetype: d.names[n[o + 2]] as TreeInstance['archetype'],
+      x: n[o + 3], y: n[o + 4], z: n[o + 5], height: n[o + 6], trunkRadius: n[o + 7], canopyRadius: n[o + 8], canopyBottom: n[o + 9],
+      variant: n[o + 10], rotation: n[o + 11],
+    });
+  }
+  return out;
+}
+
+const GIVEN = new WeakMap<HoleWorld, FarForestData>();
+
+/** The wood made elsewhere for this world (the worker's), for the props to take when they build. */
+export function giveFarForest(world: HoleWorld, data: FarForestData): void {
+  GIVEN.set(world, data);
+}
+
+/** The wood given for this world at this budget, once; undefined when none was given. */
+export function takeFarForest(world: HoleWorld, budget: number): TreeInstance[] | undefined {
+  const d = GIVEN.get(world);
+  if (!d || d.budget !== budget) return undefined;
+  GIVEN.delete(world);
+  return unpackFarForest(d);
+}
+
 export function farForestTrees(world: HoleWorld, opts: FarForestOptions = {}): TreeInstance[] {
+  const steps = farForestSteps(world, opts);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** Darts thrown between the steps of farForestSteps. */
+const DARTS_PER_STEP = 2048;
+
+/** The same trees as farForestTrees, made a piece per next(), so a build can spread them over frames. */
+export function* farForestSteps(world: HoleWorld, opts: FarForestOptions = {}): Generator<void, TreeInstance[], void> {
   const look = LOOKS[world.theme];
   if (!look) return [];
   const budget = Math.max(0.2, Math.min(1, opts.budget ?? 1));
@@ -105,6 +173,7 @@ export function farForestTrees(world: HoleWorld, opts: FarForestOptions = {}): T
   const area = (x1 - x0) * (z1 - z0);
   const darts = Math.min(80000, Math.ceil(area * edgeDensity * OVERSAMPLE));
   for (let n = 0; n < darts; n++) {
+    if (n > 0 && n % DARTS_PER_STEP === 0) yield;
     const x = rng.range(x0, x1);
     const z = rng.range(z0, z1);
     const roll = rng.next();

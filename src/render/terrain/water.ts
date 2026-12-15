@@ -140,13 +140,17 @@ export function creekRise(poly: Vec2[], level: (i: number) => number, heightAt: 
   return { x, z, lift };
 }
 
-function bodyGeometry(bodies: { kind: WaterBody['kind']; level: number; polygon: Vec2[] }[], center: Vec2, seaCoarse?: Vec2[], heightAt?: (x: number, z: number) => number): BufferGeometry {
+function* bodyGeometry(
+  bodies: { kind: WaterBody['kind']; level: number; polygon: Vec2[] }[], center: Vec2, seaCoarse?: Vec2[], heightAt?: (x: number, z: number) => number,
+): Generator<void, BufferGeometry, void> {
   const pos: number[] = [];
   const kind: number[] = [];
   const far: number[] = [];
   const lifts: number[] = [];
   const joins = creekJoins(bodies);
-  for (const body of bodies) {
+  for (let bi = 0; bi < bodies.length; bi++) {
+    if (bi > 0) yield;
+    const body = bodies[bi];
     const outline = dedupe(body.polygon);
     if (outline.length < 3) continue;
     const yAt = (i: number) => {
@@ -174,7 +178,10 @@ function bodyGeometry(bodies: { kind: WaterBody['kind']; level: number; polygon:
         lifts.push(rise ? rise.lift[i] : 0);
       }
     }
-    if (body.kind === 'sea') seaRim(seaCoarse ?? body.polygon, body.level, center, pos, kind, far);
+    if (body.kind === 'sea') {
+      yield;
+      seaRim(seaCoarse ?? body.polygon, body.level, center, pos, kind, far);
+    }
     // The sea's rim adds vertices without a lift.
     while (lifts.length < kind.length) lifts.push(0);
   }
@@ -670,6 +677,8 @@ export interface WaterInputs {
   shared: Record<string, IUniform>;
   /** Objects to hide while the mirror renders (grass). */
   hideInReflection: Object3D[];
+  /** The surface geometry made ahead (waterBodySteps, or the worker's); else made here. */
+  body?: BufferGeometry | null;
 }
 
 export interface WaterView {
@@ -679,16 +688,36 @@ export interface WaterView {
   dispose(): void;
 }
 
+function runSteps<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The water bodies as drawn: the sea pushed out to the horizon. */
+function drawnBodies(world: HoleWorld): { bodies: { kind: WaterBody['kind']; level: number; polygon: Vec2[] }[]; sea: ReturnType<typeof seaOutline> } {
+  const sea = seaOutline(world);
+  return { bodies: world.water.map((w) => (w.kind === 'sea' && sea ? { kind: w.kind, level: w.level, polygon: sea.polygon } : w)), sea };
+}
+
+/** The water's surface geometry for a world (null without water), a body per next(). */
+export function* waterBodySteps(world: HoleWorld): Generator<void, BufferGeometry | null, void> {
+  const { bodies, sea } = drawnBodies(world);
+  if (bodies.length === 0) return null;
+  const b = world.bounds;
+  return yield* bodyGeometry(bodies, { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 }, sea?.coarse, (x, z) => meshHeightAt(world, x, z));
+}
+
 export function createWater(inp: WaterInputs): WaterView {
   const { ace, world, splat } = inp;
-  const sea = seaOutline(world);
-  const bodies = world.water.map((w) => (w.kind === 'sea' && sea ? { kind: w.kind, level: w.level, polygon: sea.polygon } : w));
+  const { bodies } = drawnBodies(world);
   if (bodies.length === 0) {
+    inp.body?.dispose();
     return { mesh: null, setReflection() {}, update() {}, dispose() {} };
   }
   const look = THEME_GROUND[world.theme].water;
-  const b = world.bounds;
-  const geo = bodyGeometry(bodies, { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 }, sea?.coarse, (x, z) => meshHeightAt(world, x, z));
+  const geo = inp.body ?? runSteps(waterBodySteps(world))!;
   const horizon = horizonTexture(world, look.mirror.wall);
   const azimuth = new DataTexture(azimuthNoise(), AZIMUTH_SAMPLES, 1, RGBAFormat, UnsignedByteType);
   azimuth.wrapS = RepeatWrapping;

@@ -14,6 +14,7 @@ import { discById, golferById } from '../../data';
 import { createWindField, predictFlight } from '../../physics';
 import { RangeSearch } from '../../physics/solvePower';
 import { STILL_AIR } from '../../physics/wind';
+import { holePieces, holePiecesTransfer } from '../../render/holePieces';
 import { groundData, groundTransfer } from '../../render/terrain/groundData';
 import { splatData } from '../../render/terrain/splatData';
 import { horizonData } from '../../render/terrain/horizon';
@@ -93,6 +94,12 @@ function handle(m: PreviewRequest): void {
       const splat = splatData(w);
       data.splat = splat?.data ?? null;
       post({ kind: 'ground', id: m.id, data, ms: performance.now() - t0 }, [...groundTransfer(data), ...(splat?.transfer ?? [])]);
+      return;
+    }
+    if (m.kind === 'pieces') {
+      const t0 = performance.now();
+      const data = holePieces(w, m.farBudget);
+      post({ kind: 'pieces', id: m.id, data, ms: performance.now() - t0 }, holePiecesTransfer(data));
       return;
     }
     if (m.kind === 'plan') {

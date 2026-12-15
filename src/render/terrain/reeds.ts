@@ -278,9 +278,10 @@ function stemGeometry(seed: number, stems: number, segments: number, spread: num
   return geo;
 }
 
-export function createReeds(world: HoleWorld, shared: Record<string, IUniform>): ReedsView {
+/** `placed`: the clumps placed ahead (placeReeds, the worker's); else placed here. */
+export function createReeds(world: HoleWorld, shared: Record<string, IUniform>, placed?: Float32Array): ReedsView {
   const look = THEME_GROUND[world.theme].reeds;
-  return reedMesh('ace-reeds', placeReeds(world, look), look, stemGeometry(hashSeed('ace-reed-stems', world.theme), STEMS, SEGMENTS, 0.24), 0.022, [0.06, 0.2], shared);
+  return reedMesh('ace-reeds', placed ?? placeReeds(world, look), look, stemGeometry(hashSeed('ace-reed-stems', world.theme), STEMS, SEGMENTS, 0.24), 0.022, [0.06, 0.2], shared);
 }
 
 /**
@@ -288,11 +289,12 @@ export function createReeds(world: HoleWorld, shared: Record<string, IUniform>):
  * fewer segments, since there are thousands of them and none stands tall. Narrow blades spring
  * from a tight crown and arch out, a fountain rather than a bundle of spikes.
  */
-export function createMarshTufts(world: HoleWorld, field: MarshField | null, shared: Record<string, IUniform>): ReedsView {
+/** `placed`: the tussocks placed ahead (placeMarshTufts, the worker's); else placed here. */
+export function createMarshTufts(world: HoleWorld, field: MarshField | null, shared: Record<string, IUniform>, placed?: Float32Array | null): ReedsView {
   if (!field) return { mesh: null, count: 0, dispose() {} };
   const look = THEME_GROUND[world.theme].marsh.tufts;
   const geo = stemGeometry(hashSeed('ace-marsh-stems', world.theme), TUFT_STEMS, TUFT_SEGMENTS, 0.14);
-  const view = reedMesh('ace-marsh-tufts', placeMarshTufts(world, field, look), look, geo, 0.02, [0.25, 0.4], shared);
+  const view = reedMesh('ace-marsh-tufts', placed ?? placeMarshTufts(world, field, look), look, geo, 0.02, [0.25, 0.4], shared);
   // Stems are laid out one after another in the index, so the first n of each clump are a range.
   const perStem = (TUFT_SEGMENTS - 1) * 6 + 3;
   view.setStems = (n) => geo.setDrawRange(0, Math.max(1, Math.min(TUFT_STEMS, n)) * perStem);

@@ -5,10 +5,11 @@
  * director previews (and solves) on the main thread instead.
  */
 import type { ThrowResult } from '../../core/types';
+import type { HolePieces } from '../../render/holePieces';
 import type { GroundData } from '../../render/terrain/groundData';
 import type { HorizonData } from '../../render/terrain/horizon';
 import type { TurnPlan } from './plan';
-import type { GroundJob, HorizonJob, PlanJob, PredictJob, PredictionReply, PreviewReply, PreviewRequest, ThrowJob, WarmJob } from './previewProtocol';
+import type { GroundJob, HorizonJob, PiecesJob, PlanJob, PredictJob, PredictionReply, PreviewReply, PreviewRequest, ThrowJob, WarmJob } from './previewProtocol';
 
 type Predict = PredictJob;
 
@@ -22,8 +23,8 @@ export class PreviewClient {
   private nextId = 1;
   private errors = 0;
   private failed = false;
-  /** Work asked of the worker for a hole being built (horizon map, ground), by id: null when it failed. */
-  private readonly horizons = new Map<number, (d: HorizonData | GroundData | null) => void>();
+  /** Work asked of the worker for a hole being built (horizon map, ground, pieces), by id: null when it failed. */
+  private readonly horizons = new Map<number, (d: HorizonData | GroundData | HolePieces | null) => void>();
   /** Called with each finished preview, in request order. */
   onResult: ((reply: PredictionReply) => void) | null = null;
   /** Called once if the worker is given up on, so a waiting preview can be run another way. */
@@ -104,7 +105,7 @@ export class PreviewClient {
     if (!this.async) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
-      this.horizons.set(id, resolve as (d: HorizonData | GroundData | null) => void);
+      this.horizons.set(id, resolve as (d: HorizonData | GroundData | HolePieces | null) => void);
       this.worker!.postMessage({ kind: 'horizon', id, courseId, hole } satisfies HorizonJob);
     });
   }
@@ -117,8 +118,21 @@ export class PreviewClient {
     if (!this.async) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
-      this.horizons.set(id, resolve as (d: HorizonData | GroundData | null) => void);
+      this.horizons.set(id, resolve as (d: HorizonData | GroundData | HolePieces | null) => void);
       this.worker!.postMessage({ kind: 'ground', id, courseId, hole } satisfies GroundJob);
+    });
+  }
+
+  /**
+   * A hole view's plain-data pieces (render/holePieces.ts), made in the worker. Resolves with null
+   * without a worker or when it fails, so the view makes them itself.
+   */
+  pieces(courseId: string, hole: number, farBudget: number): Promise<HolePieces | null> {
+    if (!this.async) return Promise.resolve(null);
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.horizons.set(id, resolve as (d: HorizonData | GroundData | HolePieces | null) => void);
+      this.worker!.postMessage({ kind: 'pieces', id, courseId, hole, farBudget } satisfies PiecesJob);
     });
   }
 
@@ -166,7 +180,7 @@ export class PreviewClient {
     } else if (m.kind === 'plan') {
       this.errors = 0;
       this.onPlan?.(m.id, m.plan, m.ms);
-    } else if (m.kind === 'horizon' || m.kind === 'ground') {
+    } else if (m.kind === 'horizon' || m.kind === 'ground' || m.kind === 'pieces') {
       this.horizons.get(m.id)?.(m.data);
       this.horizons.delete(m.id);
     } else {

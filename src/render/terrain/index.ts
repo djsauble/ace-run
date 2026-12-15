@@ -9,20 +9,22 @@
 import { Group, type Object3D, type PerspectiveCamera, type Vector4 } from 'three';
 import type { GameRenderer, HoleWorld, WindState } from '../../core/types';
 import { job } from '../jobs';
-import { pace } from '../pace';
+import { pace, paced } from '../pace';
 import { asAceRenderer } from '../renderer';
-import { createBackdrop } from './backdrop';
+import { backdropSteps } from './backdrop';
 import { createGrass } from './grass';
 import { createLines } from './lines';
 import { createGroundMaterial, makeGroundMeshes, type SeaInfo } from './ground';
 import { takeGround } from './groundData';
 import { THEME_GROUND } from './layers';
 import { marshField } from './marsh';
+import { takeReeds } from './reedData';
 import { createMarshTufts, createReeds, REED_FOLD, TUFT_STEMS } from './reeds';
 import { buildSplat } from './splat';
 import { takeSplat } from './splatData';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
-import { createWater, seaOutline } from './water';
+import { createWater, seaOutline, waterBodySteps } from './water';
+import { takeWaterBody } from './waterData';
 
 /** Stems Low draws per marsh tussock, and where it folds half of them away (m; see REED_FOLD). */
 const LOW_TUFT_STEMS = 4;
@@ -82,17 +84,22 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     root.add(...grass.meshes);
 
     await pace();
+    // Made by the preview worker while the summary showed, when it was asked for; else made here a body at a time.
+    const body = waterNormals ? takeWaterBody(world) ?? await paced('build: water body', waterBodySteps(world)) : null;
+    await pace();
     const water = waterNormals
-      ? job('build: water', () => createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes }))
+      ? job('build: water', () => createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes, body }))
       : null;
     if (water?.mesh) root.add(water.mesh);
     if (water) disposers.push(() => water.dispose());
 
     await pace();
-    const reeds = job('build: reeds', () => createReeds(world, ground.uniforms));
+    const placed = takeReeds(world);
+    const reeds = job('build: reeds', () => createReeds(world, ground.uniforms, placed?.reeds));
     if (reeds.mesh) root.add(reeds.mesh);
     disposers.push(() => reeds.dispose());
-    const tufts = job('build: reeds', () => createMarshTufts(world, marsh, ground.uniforms));
+    await pace();
+    const tufts = job('build: reeds', () => createMarshTufts(world, marsh, ground.uniforms, placed?.tufts));
     if (tufts.mesh) root.add(tufts.mesh);
     disposers.push(() => tufts.dispose());
 
@@ -102,7 +109,7 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     disposers.push(() => lines.dispose());
 
     await pace();
-    const backdrop = job('build: backdrop', () => createBackdrop(ace, world, sea));
+    const backdrop = await paced('build: backdrop', backdropSteps(ace, world, sea));
     root.add(...backdrop.object);
     disposers.push(() => backdrop.dispose());
 

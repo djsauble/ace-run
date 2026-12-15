@@ -143,6 +143,9 @@ export interface TreeSystemOptions {
   sceneryFrom?: number;
 }
 
+/** Trees fitted between pace() checks while a tree system builds. */
+const TREES_PER_PIECE = 600;
+
 export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], world?: TreeWorld, opts: TreeSystemOptions = {}): Promise<TreeSystem> {
   const root = new Group();
   root.name = 'ace-trees';
@@ -191,7 +194,7 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
     }));
 
     await pace();
-    const buildJob = jobStart();
+    let buildJob = jobStart();
     // Group instances by species and variant.
     const groups: TreeGroup[] = [];
     const groupOf = new Int32Array(trees.length);
@@ -235,7 +238,14 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
     const m4 = new Matrix4();
     const c = new Color();
     const fit: TreeFit = { kC: 1, cA: 1, cB: 0, tA: 1, kT: 1, kB: 1, kL: 1, H: 1 };
-    trees.forEach((t, i) => {
+    for (let i = 0; i < trees.length; i++) {
+      // A wooded hole with its wood past the bounds has thousands.
+      if (i > 0 && i % TREES_PER_PIECE === 0) {
+        jobEnd('build: trees', buildJob);
+        await pace();
+        buildJob = jobStart();
+      }
+      const t = trees[i];
       const g = groups[groupOf[i]];
       const v = treeVariant(ez, t.species, g.variant);
       fitTree(v.metrics, t, fit);
@@ -256,7 +266,7 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
       height[i] = t.height;
       // Scenery stands in the fog past the bounds: it leaves full detail sooner.
       lodScale[i] = lodScaleFor(t) * (i < sceneryFrom ? 1 : SCENERY_LOD_SCALE);
-    });
+    }
     // Scenery is one species; tint it part way toward the hole's own mean crown color, so the wood
     // past the bounds does not read from above as a band of another tone.
     if (sceneryFrom < N) {

@@ -2,7 +2,7 @@
 export { SPECIES } from './species';
 export { THEMES, themeDef, type ThemeDef } from './themes';
 export { buildHoleWorld, worldInternals, type WorldInternals } from './world';
-export { drawHoleMap, holeMapFrame, surfaceColor, type HoleMapOptions, type MapFrame } from './holemap';
+export { cacheHoleMapGroundSteps, drawHoleMap, holeMapFrame, surfaceColor, type HoleMapOptions, type MapFrame } from './holemap';
 export { drawReliefMap, SLOPE_CLASSES, type ReliefInfo, type ReliefMapOptions } from './relief';
 export { validateCourse, validateHole, formatCourseTable, PAR_LENGTH, type CourseValidation, type HoleCheck } from './validate';
 export { STRESS_COURSE, STRESS_THEMES, stressCourse } from './stress';

@@ -63,6 +63,8 @@ export interface SimOptions {
   seed?: number;
   /** Debug: spawn only these kinds. */
   only?: string[];
+  /** The world's habitat, when it was made ahead (Habitat.steps, or from the worker's data). */
+  habitat?: Habitat;
 }
 
 export type Brain = (sim: WildlifeSim, a: Animal, dt: number) => void;
@@ -184,7 +186,7 @@ export class WildlifeSim {
     this.world = world;
     this.quality = opts.quality;
     this.rng = createRng(hashSeed('wildlife', world.courseId, world.number, opts.seed ?? 0));
-    this.habitat = new Habitat(world);
+    this.habitat = opts.habitat?.world === world ? opts.habitat : new Habitat(world);
     this.tame = THEME_LIFE[world.theme].tame;
     for (let i = 0; i < 16; i++) this.queue.push({ id: '', x: 0, y: 0, z: 0, intensity: 0 });
   }

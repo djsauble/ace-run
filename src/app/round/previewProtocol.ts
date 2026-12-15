@@ -1,5 +1,6 @@
 /** Messages between the director and the preview worker. Plain data only. */
 import type { DifficultyDef, FlightPrediction, LieInfo, ShotSetup, SwingResult, ThrowResult, WindState } from '../../core/types';
+import type { HolePieces } from '../../render/holePieces';
 import type { GroundData } from '../../render/terrain/groundData';
 import type { HorizonData } from '../../render/terrain/horizon';
 import type { BotSpec, TurnPlan } from './plan';
@@ -118,7 +119,17 @@ export interface GroundJob {
   hole: number;
 }
 
-export type PreviewRequest = { kind: 'hole'; courseId: string; hole: number } | PredictJob | ThrowJob | PlanJob | WarmJob | HorizonJob | GroundJob;
+/** The view's pieces that are plain data (render/holePieces.ts), made here while the main thread builds the rest. */
+export interface PiecesJob {
+  kind: 'pieces';
+  id: number;
+  courseId: string;
+  hole: number;
+  /** The far wood's budget for the tier the view will build at. */
+  farBudget: number;
+}
+
+export type PreviewRequest = { kind: 'hole'; courseId: string; hole: number } | PredictJob | ThrowJob | PlanJob | WarmJob | HorizonJob | GroundJob | PiecesJob;
 
 export type PreviewReply =
   | { kind: 'ready'; courseId: string; hole: number }
@@ -127,4 +138,5 @@ export type PreviewReply =
   | { kind: 'plan'; id: number; plan: TurnPlan; ms: number }
   | { kind: 'horizon'; id: number; data: HorizonData; ms: number }
   | { kind: 'ground'; id: number; data: GroundData; ms: number }
+  | { kind: 'pieces'; id: number; data: HolePieces; ms: number }
   | { kind: 'error'; id: number; message: string };

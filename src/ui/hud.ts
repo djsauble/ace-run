@@ -13,7 +13,7 @@ import {
   carrierBox, drawMeterOver, drawMeterUnder, fillClip, fillPower, markerScaleOf, meterGeom, needlePower, needleSvg,
   powerToX, sameFrame, trackTransform, type MeterFrame, type MeterGeom,
 } from './meter';
-import { drawWorldMap, loadCourseMap, type MapLies } from './minimap';
+import { drawWorldMap, loadCourseMap, prepareWorldMap, type MapLies } from './minimap';
 
 interface Prev {
   units: string;
@@ -73,6 +73,11 @@ export interface Hud {
   setGolferSide(side: 'left' | 'right'): void;
   /** True once after the Next hint was clicked. */
   takeNext(): boolean;
+  /**
+   * The next setMap's ground for this world, painted ahead a step at a time while the HUD is still
+   * hidden (a hole's flyover), so a turn's first frame only copies it. Null when there is none to paint.
+   */
+  prepareMap(world: HoleWorld, lies: { position: Vec3; color: string }[]): Generator<void, void, void> | null;
 }
 
 /**
@@ -325,6 +330,7 @@ export function createHud(input: InputManager): Hud {
     }
     const mw = mapCanvas.clientWidth;
     const mh = mapCanvas.clientHeight;
+    if (mw > 0 && mh > 0) mapSized = true;
     if (mw > 0 && mh > 0 && fitCanvas(mapCanvas, mw, mh)) redrawMap();
   };
   /** Read the meter's box now; true when it has one. */
@@ -354,6 +360,7 @@ export function createHud(input: InputManager): Hud {
     }
     const mw = mapCanvas.clientWidth;
     const mh = mapCanvas.clientHeight;
+    if (mw > 0 && mh > 0) mapSized = true;
     if (mw > 0 && mh > 0 && fitCanvas(mapCanvas, mw, mh)) redrawMap();
   });
   ro.observe(meterGauge);
@@ -370,6 +377,8 @@ export function createHud(input: InputManager): Hud {
   watchRatio();
 
   // Map state.
+  /** The map's canvas has been sized to its box at least once. */
+  let mapSized = false;
   let mapWorld: HoleWorld | null = null;
   const mapExtra: MapLies = { lies: [], aim: null };
   let mapUnits: 'ft' | 'm' = 'ft';
@@ -742,6 +751,24 @@ export function createHud(input: InputManager): Hud {
       const was = nextClicked;
       nextClicked = false;
       return was;
+    },
+    prepareMap(world, lies) {
+      if (!mapSized && el.hidden) {
+        // Never shown yet: lay the HUD out unseen for a moment to size the canvas as its first showing would.
+        const vis = el.style.visibility;
+        el.style.visibility = 'hidden';
+        el.hidden = false;
+        const mw = mapCanvas.clientWidth;
+        const mh = mapCanvas.clientHeight;
+        if (mw > 0 && mh > 0) {
+          mapSized = true;
+          fitCanvas(mapCanvas, mw, mh);
+        }
+        el.hidden = true;
+        el.style.visibility = vis;
+      }
+      if (!mapSized) return null;
+      return prepareWorldMap(mapCanvas, world, { lies, aim: null });
     },
   };
 }

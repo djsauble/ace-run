@@ -14,7 +14,9 @@ export interface MapLies {
 
 let courseMapBroken = false;
 type DrawHoleMap = typeof import('../course').drawHoleMap;
+type CacheGround = typeof import('../course').cacheHoleMapGroundSteps;
 let courseDraw: DrawHoleMap | null = null;
+let courseGround: CacheGround | null = null;
 let courseLoad: Promise<boolean> | null = null;
 
 /**
@@ -25,6 +27,7 @@ export function loadCourseMap(): Promise<boolean> {
   courseLoad ??= import('../course').then(
     (m) => {
       courseDraw = m.drawHoleMap;
+      courseGround = m.cacheHoleMapGroundSteps;
       return true;
     },
     (err) => {
@@ -33,6 +36,29 @@ export function loadCourseMap(): Promise<boolean> {
     },
   );
   return courseLoad;
+}
+
+function mapOptions(canvas: HTMLCanvasElement, extra: MapLies, units: 'ft' | 'm') {
+  return {
+    width: canvas.width,
+    height: canvas.height,
+    padding: Math.round(canvas.width * 0.06),
+    teeUp: true,
+    showTrees: true,
+    showOb: true,
+    lies: extra.lies,
+    aim: extra.aim,
+    units,
+  };
+}
+
+/**
+ * The ground the next drawWorldMap of this world at this canvas size will need, painted ahead a few
+ * rows per step. Null when the course module is not in yet (the draw then paints its own).
+ */
+export function prepareWorldMap(canvas: HTMLCanvasElement, world: HoleWorld, extra: MapLies): Generator<void, void, void> | null {
+  if (!courseGround || courseMapBroken) return null;
+  return courseGround(world, mapOptions(canvas, extra, 'm'), canvas.width, canvas.height);
 }
 
 /** Draws into a canvas already sized for the device pixel ratio. Returns false when it fell back. */
@@ -50,17 +76,7 @@ export function drawWorldMap(
   if (courseDraw && !courseMapBroken) {
     try {
       ctx.save();
-      courseDraw(ctx, world, {
-        width: canvas.width,
-        height: canvas.height,
-        padding: Math.round(canvas.width * 0.06),
-        teeUp: true,
-        showTrees: true,
-        showOb: true,
-        lies: extra.lies,
-        aim: extra.aim,
-        units,
-      });
+      courseDraw(ctx, world, mapOptions(canvas, extra, units));
       ctx.restore();
       return true;
     } catch (err) {
