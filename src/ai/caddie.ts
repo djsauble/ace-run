@@ -260,8 +260,10 @@ function chooseTargets(s: Search, reach: number): Target[] {
 
   const onShort = lie.surface === 'fairway' || lie.surface === 'tee' || lie.surface === 'green';
   let want = basketReach ? (basketBlock >= t.canopyClear ? t.layupTargets : trouble ? 1 : 0) : t.layupTargets;
-  // A wall the golfer's spread would meet on the way, or off the short grass a bank or cliff in
-  // front of the lie, blocks the basket as a crown does: look for other lines too.
+  // A wall this golfer's spread would likely meet on the way blocks the basket as a crown does:
+  // look for other lines too. Walls only: the typical arc of basketBlock can clear a wall that a
+  // real throw's scatter would not. Rising ground is not tested here; off the short grass the
+  // rescue below prices lines when a bank or a cliff face stands in front of the lie.
   if (want === 0 && hasWalls(w) && wallChance(lineModel(ctx, info), dirToHeading(B.x - lp.x, B.z - lp.z), Db) > t.wallBlockChance) want = t.layupTargets;
   // A wall in the way of the basket: the openings in it, each played through to the spot on its
   // line nearest the basket.

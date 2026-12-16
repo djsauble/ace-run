@@ -239,6 +239,12 @@ export function wallFootLoss(info: FieldInfo, x: number, z: number): number {
   return loss;
 }
 
+/** Height of the typical arc `s` m along its `len` m, from a meter over the lie to a meter over the end. */
+function arcY(s: number, len: number, ay: number, by: number, apex: number): number {
+  const u = clamp(s / len, 0, 1);
+  return ay + 1 + (by - ay) * u + 4 * apex * u * (1 - u);
+}
+
 /**
  * Whether a wall stands in the way of the typical arc from a to b: the arc meets a box with less
  * than wallLookClearM to spare over its top or under its bottom, or passes beside one closer than
@@ -251,10 +257,6 @@ function wallInWay(
   const w = info.world;
   const t = TUNING.caddie;
   const clear = t.wallLookClearM;
-  const fy = (s: number) => {
-    const u = clamp(s / len, 0, 1);
-    return ay + 1 + (by - ay) * u + 4 * apex * u * (1 - u);
-  };
   const stamp = wallStamp(info);
   const near = info.walls;
   const stepM = 6;
@@ -270,9 +272,9 @@ function wallInWay(
       const lo = b.y + b.bottom - clear;
       const hi = b.y + b.top + clear;
       if (clipBox(b, ax, az, ux, uz, len, t.rimM, clip)) {
-        const y0 = fy(clip.s0), y1 = fy(clip.s1);
+        const y0 = arcY(clip.s0, len, ay, by, apex), y1 = arcY(clip.s1, len, ay, by, apex);
         const yMin = Math.min(y0, y1);
-        const yMax = Math.max(y0, y1, fy((clip.s0 + clip.s1) / 2));
+        const yMax = Math.max(y0, y1, arcY((clip.s0 + clip.s1) / 2, len, ay, by, apex));
         if (yMin < hi && (b.bottom <= 0 || yMax > lo)) {
           // A lofted throw may still clear a wall standing on the ground.
           if (b.bottom <= 0 && Math.min(loftY(ay, clip.s0, len, by + 1), loftY(ay, clip.s1, len, by + 1)) >= hi) {
@@ -287,7 +289,7 @@ function wallInWay(
       passBox(b, ax, az, ux, uz, len, pass);
       // Nearest right at the lie: the line leaves a wall the lie stands beside.
       if (pass.a < 0.05) continue;
-      const y = fy(pass.a);
+      const y = arcY(pass.a, len, ay, by, apex);
       if (y >= hi || (b.bottom > 0 && y <= lo)) continue;
       // As beside a trunk: less room is needed right at the lie and at the landing.
       const ends = Math.min(pass.a, len - pass.a);
