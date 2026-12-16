@@ -60,10 +60,10 @@ export function skinBlend(asset: HumanAsset, frame: Frame, tone: string) {
  * falls in the tone curve's toe, and the sky's reflection is most of what shows its shape there; on
  * lighter skin the diffuse light already does, so the sheen fades out between these two linear
  * luminances of appearance.skinTone and leaves lighter skin as it was. The reflectance is above real
- * skin's on purpose: it stands in for what the toe takes away. Tuned so the shaded face at
- * Saltgrass 15 at midday comes as close as it can to the sunlit face over 1.8 without passing it.
+ * skin's on purpose: it stands in for what the toe takes away. Tuned so that at Saltgrass 15 at
+ * midday the sunlit face stays at least 1.7 times the shaded one.
  */
-export const SKIN_SKY_SHEEN = { f0: 0.114, f90: 0.61, tint: 0.7, fullBelow: 0.04, noneAbove: 0.13 } as const;
+export const SKIN_SKY_SHEEN = { f0: 0.0912, f90: 0.488, tint: 0.7, fullBelow: 0.04, noneAbove: 0.13 } as const;
 
 /**
  * Where the sheen applies. Skin turned from the sun: by the cosine to the sun, full below nlFull,
@@ -190,27 +190,37 @@ if (uSkinSky.w > 0.0) {
   vec3 lw = vec3(0.2126, 0.7152, 0.0722);
   float f = uSkinSky.w * EnvironmentBRDF(normal, geometryViewDir, vec3(uSkinSky.x), uSkinSky.y, material.roughness).x;
   vec3 r = transformDirectionByInverseViewMatrix(reflect(-geometryViewDir, normal), viewMatrix);
-  // A reflection that looks down sees the ground (under the jaw, the nose, the brow), not the sky.
-  float up = smoothstep(-0.35, 0.05, r.y);
-  r = normalize(vec3(r.x, max(r.y, 0.0) + 0.3, r.z));
-  vec3 sky = textureLod(envMap, envMapRotation * r, roughnessToMip(0.6)).rgb * envMapIntensity;
+  // A reflection that looks down (under the brow, the eyes, the nose) sees the ground, which is lit:
+  // dimmer than the sky, never black. Only its brightness is taken, in the sky's color, so a cheek
+  // keeps one hue where its reflection crosses the horizon.
+  float up = smoothstep(-0.6, 0.15, r.y);
+  vec3 sky = textureLod(envMap, envMapRotation * normalize(vec3(r.x, max(r.y, 0.0) + 0.3, r.z)), roughnessToMip(0.6)).rgb * envMapIntensity;
+  vec3 gnd = textureLod(envMap, envMapRotation * normalize(vec3(r.x, min(r.y, 0.0) - 0.3, r.z)), roughnessToMip(0.6)).rgb * envMapIntensity;
+  // Faded where the skin turns edge-on, or the jaw's underside glows along its edge.
+  vec3 down = sky * (dot(gnd, lw) / max(dot(sky, lw), 1e-6)) * smoothstep(0.05, 0.5, saturate(dot(normal, geometryViewDir)));
   float al = max(dot(material.diffuseContribution, lw), 1e-4);
   float skyE = dot(iblIrradiance, lw);
-  float shade;
+  float shade, shadeDown;
 #if NUM_SUN_LIGHTS > 0
   // Shade here is skin turned from the sun, not skin a visor or an arm shadows while it faces the
   // sun: those also hide the sky above it. And the sheen is for deep shade, where the sun is most
   // of the light; under an overcast sky the diffuse light already shows the face.
   float sunL = dot(sunLights[0].color, lw);
   float nl = dot(normal, sunLights[0].direction);
-  shade = (1.0 - smoothstep(uSkinShade.x, uSkinShade.y, nl)) * smoothstep(uSkinShade.z, uSkinShade.w, sunL / max(sunL + skyE, 1e-6));
+  float share = smoothstep(uSkinShade.z, uSkinShade.w, sunL / max(sunL + skyE, 1e-6));
+  shade = (1.0 - smoothstep(uSkinShade.x, uSkinShade.y, nl)) * share;
+  // The undersides of a face turned to the sun (nostrils, lips, chin) face only a little away from
+  // it; they keep their own shadow, so the sunlit face looks as it did.
+  shadeDown = (1.0 - smoothstep(-0.6, -0.25, nl)) * share;
 #else
   float sunE = dot(reflectedLight.directDiffuse, lw) * PI / al;
   shade = 1.0 - smoothstep(0.1, 0.5, sunE / max(sunE + skyE, 1e-6));
+  shadeDown = shade;
 #endif
-  shade *= up;
-  // The sky the image light holds is open sky. Under trees most of it is hidden: if the sun does not
-  // reach the air just in front of the skin, little sky does either.
+  vec3 seen = mix(shadeDown * down, shade * sky, up);
+  // Under trees part of the sky is hidden (if the sun does not reach the air just in front of the
+  // skin, less sky does too), but the renderer keeps the whole sky's diffuse light on everyone there;
+  // the sheen stands in for that light on dark skin, so it drops only a little.
   float open = 1.0;
 #if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0 && NUM_SUN_LIGHTS > 0
   if (receiveShadow) {
@@ -226,7 +236,7 @@ if (uSkinSky.w > 0.0) {
   }
 #endif
   vec3 tint = mix(vec3(1.0), material.diffuseContribution / al, uSkinSky.z);
-  reflectedLight.indirectSpecular += gSkin * shade * mix(0.2, 1.0, open) * f * sky * tint;
+  reflectedLight.indirectSpecular += gSkin * mix(0.7, 1.0, open) * f * seen * tint;
 }
 #endif
 #if NUM_DIR_LIGHTS > 0
@@ -240,7 +250,7 @@ if (uSkinSky.w > 0.0) {
 }
 #endif`);
   };
-  mat.customProgramCacheKey = () => `human-body-v5-${o.boneCount}-${layers.key}`;
+  mat.customProgramCacheKey = () => `human-body-v6-${o.boneCount}-${layers.key}`;
   // For debug scenes that tune the sheen live.
   mat.userData.skinSky = uniforms.uSkinSky;
   mat.userData.skinShade = uniforms.uSkinShade;
