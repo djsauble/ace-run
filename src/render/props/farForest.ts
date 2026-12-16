@@ -8,7 +8,8 @@
  */
 import { createRng, hashSeed } from '../../core/rng';
 import type { HoleWorld, ThemeId, TreeInstance } from '../../core/types';
-import { skirtRings } from '../terrain/layers';
+import { skirtFieldSteps, skirtFieldY, type SkirtField } from '../terrain/ground';
+import { seaOutline } from '../terrain/water';
 
 interface FarLook {
   /** Density at the bounds, as a share of the hole's own wood near its edge. */
@@ -146,7 +147,17 @@ export function* farForestSteps(world: HoleWorld, opts: FarForestOptions = {}): 
   const farthest = Math.max(reach, frame ? Math.max(b.minX - x0, x1 - b.maxX, b.minZ - z0, z1 - b.maxZ) : reach);
 
   const rng = createRng(hashSeed('far-forest', world.courseId, world.number));
-  const rings = skirtRings(world.theme);
+  // The far ground as it is drawn (the terrain's own, if it was built first), a ring a step.
+  const skirt = skirtFieldSteps(world, seaOutline(world));
+  let field: SkirtField;
+  for (;;) {
+    const r = skirt.next();
+    if (r.done) {
+      field = r.value;
+      break;
+    }
+    yield;
+  }
   const out: TreeInstance[] = [];
   // A coarse hash for spacing, as the world's own scatter keeps it.
   const CELL = 8;
@@ -209,7 +220,7 @@ export function* farForestSteps(world: HoleWorld, opts: FarForestOptions = {}): 
     }
     const k = out.length;
     out.push({
-      id: -1 - k, species: src.species, archetype: src.archetype, x, y: skirtY(world, rings, x, z), z,
+      id: -1 - k, species: src.species, archetype: src.archetype, x, y: skirtFieldY(world, field, x, z), z,
       height, trunkRadius: trunk, canopyRadius: canopy,
       canopyBottom: src.archetype === 'snag' ? height : Math.min(src.canopyBottom * jitter, height * 0.6),
       // One grown variant per species (see SPECIES_KEPT); the turn and fit vary it.
@@ -262,28 +273,6 @@ function mapFrame(world: HoleWorld): { corners: [number, number][]; contains(x: 
       return Math.abs(dx * fx + dz * fz) <= halfA && Math.abs(dx * rx + dz * rz) <= halfS;
     },
   };
-}
-
-/**
- * Ground height as the terrain's skirt draws it: rings pushed straight out from the bounds, so
- * between two rings the mesh is a straight line, not the world's curved height.
- */
-export function skirtY(world: HoleWorld, rings: number[], x: number, z: number): number {
-  const b = world.bounds;
-  const bx = Math.min(b.maxX, Math.max(b.minX, x));
-  const bz = Math.min(b.maxZ, Math.max(b.minZ, z));
-  const d = Math.hypot(x - bx, z - bz);
-  if (d < 1e-6) return world.heightAt(x, z);
-  const ux = (x - bx) / d;
-  const uz = (z - bz) / d;
-  let k = 0;
-  while (k < rings.length - 2 && rings[k + 1] <= d) k++;
-  const d0 = rings[k];
-  const d1 = rings[k + 1] ?? d0 + 1;
-  const t = Math.max(0, Math.min(1, (d - d0) / Math.max(1e-6, d1 - d0)));
-  const h0 = world.heightAt(bx + ux * d0, bz + uz * d0);
-  const h1 = world.heightAt(bx + ux * d1, bz + uz * d1);
-  return h0 + (h1 - h0) * t;
 }
 
 function inWater(world: HoleWorld, x: number, z: number, margin: number): boolean {

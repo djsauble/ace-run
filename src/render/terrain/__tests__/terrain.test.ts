@@ -3,11 +3,11 @@ import { SURFACE_TYPES } from '../../../core/constants';
 import type { ThemeId } from '../../../core/types';
 import { buildHoleWorld, stressCourse, STRESS_THEMES, worldInternals } from '../../../course';
 import { WALL_GROUND_PAD_M } from '../../../course/walls';
-import { buildGridGeometry, buildSkirtGeometry, skirtHeight } from '../ground';
+import { buildGridGeometry, buildSkirtGeometry, skirtField, skirtFieldY, skirtHeight, skirtSmoothing } from '../ground';
 import { SETS, SLOTS, THEME_GROUND, skirtRings, themeLayers } from '../layers';
 import { buildSplat, meshHeightAt, PAVE_SCALE, wallGroundDistance, wallGroundRects, wallHalfSizes } from '../splat';
 import { seaOutline } from '../water';
-import { COURSES } from '../../../courses';
+import { COURSES, courseById } from '../../../courses';
 
 const forest = buildHoleWorld(stressCourse('forest'), 1);
 const links = buildHoleWorld(stressCourse('links'), 1);
@@ -196,6 +196,84 @@ describe('mesh heights', () => {
     grid.dispose();
     skirt.dispose();
   }, 30_000);
+});
+
+describe('the far ground', () => {
+  /** How much a ring zigzags from vertex to vertex (m), over its straight runs (vertices a meter apart): what a fin is made of. */
+  const zigzag = (y: (j: number) => number, x: (j: number) => number, z: (j: number) => number, P: number): number => {
+    let sum = 0;
+    let n = 0;
+    for (let j = 1; j < P - 1; j++) {
+      const d0 = Math.hypot(x(j) - x(j - 1), z(j) - z(j - 1));
+      const d1 = Math.hypot(x(j + 1) - x(j), z(j + 1) - z(j));
+      if (d0 < 0.5 || d0 > 1.5 || d1 < 0.5 || d1 > 1.5) continue;
+      sum += Math.abs(y(j - 1) - 2 * y(j) + y(j + 1));
+      n++;
+    }
+    return sum / n;
+  };
+
+  it('filters a ring along itself over its gap to its neighbours, and not at all near the grid', () => {
+    const rings = skirtRings('desert');
+    const w = skirtSmoothing(rings);
+    expect(w).toHaveLength(rings.length);
+    rings.forEach((d, k) => {
+      if (d <= 4.5) expect(w[k]).toBe(0);
+      if (k > 0 && k < rings.length - 1 && d >= 6.5) expect(w[k]).toBeCloseTo((rings[k + 1] - rings[k - 1]) / 2, 6);
+      if (k > 0) expect(w[k]).toBeGreaterThanOrEqual(w[k - 1]);
+    });
+  });
+
+  it('draws a far cliff as one face, not a fin for every meter of a ring', () => {
+    const mesa = buildHoleWorld(courseById('copper-mesa'), 13);
+    const f = skirtField(mesa, null);
+    const { rings, P, pos } = f;
+    const widths = skirtSmoothing(rings);
+    for (let k = 0; k < rings.length; k++) {
+      const at = (j: number) => (k * P + j) * 3;
+      const raw = (j: number) => skirtHeight(mesa, null, pos[at(j)], pos[at(j) + 2]);
+      if (k > 0 && widths[k] === 0) {
+        // Near the grid the skirt is the world's own ground.
+        for (let j = 0; j < P; j += 7) expect(pos[at(j) + 1]).toBeCloseTo(raw(j), 3);
+        continue;
+      }
+      if (rings[k] < 150) continue;
+      const drawn = zigzag((j) => pos[at(j) + 1], (j) => pos[at(j)], (j) => pos[at(j) + 2], P);
+      const world = zigzag(raw, (j) => pos[at(j)], (j) => pos[at(j) + 2], P);
+      expect(drawn).toBeLessThan(world / 5);
+    }
+  }, 60_000);
+
+  it('leaves a creek its channel where it runs on past the bounds', () => {
+    const creekHole = buildHoleWorld(courseById('cedar-hollow'), 8);
+    const { rings, P, pos } = skirtField(creekHole, null);
+    let wet = 0;
+    for (let k = 1; k < rings.length; k++) {
+      for (let j = 0; j < P; j++) {
+        const o = (k * P + j) * 3;
+        const level = creekHole.waterLevelAt(pos[o], pos[o + 2]);
+        if (level === null || !Number.isFinite(level)) continue;
+        if (creekHole.heightAt(pos[o], pos[o + 2]) >= level) continue;
+        wet++;
+        expect(pos[o + 1]).toBeLessThan(level);
+      }
+    }
+    expect(wet).toBeGreaterThan(20);
+  }, 60_000);
+
+  it('gives the height of the drawn mesh to what stands on it', () => {
+    const f = skirtField(forest, null);
+    const { rings, P, pos } = f;
+    for (const [k, j] of [[5, 3], [14, 40], [17, Math.floor(P / 2)], [20, forest.grid.cols + 4], [rings.length - 2, P - 20]]) {
+      const a = (k * P + j) * 3;
+      const b = (k * P + j + 1) * 3;
+      const c = a + P * 3;
+      // On a vertex, on an edge along the ring, and inside the triangle a b c.
+      expect(skirtFieldY(forest, f, pos[a], pos[a + 2])).toBeCloseTo(pos[a + 1], 2);
+      expect(skirtFieldY(forest, f, (pos[a] + pos[b]) / 2, (pos[a + 2] + pos[b + 2]) / 2)).toBeCloseTo((pos[a + 1] + pos[b + 1]) / 2, 2);
+      expect(skirtFieldY(forest, f, (pos[a] + pos[b] + pos[c]) / 3, (pos[a + 2] + pos[b + 2] + pos[c + 2]) / 3)).toBeCloseTo((pos[a + 1] + pos[b + 1] + pos[c + 1]) / 3, 2);
+    }
+  });
 });
 
 describe('sea', () => {

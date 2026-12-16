@@ -80,6 +80,167 @@ function signedDistance(x: number, z: number, poly: Vec2[]): number {
   return inside ? -d : d;
 }
 
+/** A ring closer than this to its neighbours is left as the world has it: a median over fewer than three vertices takes nothing out (m). */
+const SMOOTH_MIN_M = 2;
+/** After the median, a mean over this share of a ring's width turns the steps it leaves into short ramps. */
+const SMOOTH_EDGE = 0.25;
+/** Height bins the running median sorts a ring's heights into: few, so its place moves a short way per vertex. */
+const MEDIAN_BINS = 256;
+
+/**
+ * How far along itself each ring's heights are filtered (m): its gap to its neighbours. A ring
+ * sampled every meter but farther than that from the next draws a cliff it crosses, or a rim that
+ * wanders across it, as a row of fins; the mesh can carry no detail finer than its coarser spacing.
+ * The first rings are a meter or two apart, so they and the seam with the grid keep the world's heights.
+ */
+export function skirtSmoothing(rings: number[]): number[] {
+  return rings.map((d, k) => {
+    if (k === 0) return 0;
+    const gap = k < rings.length - 1 ? (rings[k + 1] - rings[k - 1]) / 2 : d - rings[k - 1];
+    return gap < SMOOTH_MIN_M ? 0 : gap;
+  });
+}
+
+/**
+ * Filters each ring's heights along the ring, in place: the median over the ring's width, which
+ * drops what is narrower than half of it (the fins) and keeps a cliff a cliff and a canyon running
+ * out from the bounds a canyon, then a short mean so the steps left are ramps. Lengths are measured
+ * on the ground, so the wide steps of a corner fan count as they lie.
+ */
+function smoothSkirt(pos: Float32Array, rings: number[], P: number, widths: number[], keepRaw: ((x: number, z: number) => number) | null): void {
+  const s = new Float64Array(P + 1);
+  const area = new Float64Array(P + 1);
+  const raw = new Float64Array(P);
+  const mid = new Float64Array(P);
+  const pass = new Float64Array(P);
+  const out = new Float64Array(P);
+  const bin = new Int32Array(P);
+  const count = new Int32Array(MEDIAN_BINS);
+  const sum = new Float64Array(MEDIAN_BINS);
+
+  // mid[j]: the median of raw within `half` meters of vertex j along the closed ring.
+  const median = (half: number): void => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let j = 0; j < P; j++) {
+      if (raw[j] < lo) lo = raw[j];
+      if (raw[j] > hi) hi = raw[j];
+    }
+    const scale = hi > lo ? (MEDIAN_BINS - 1) / (hi - lo) : 0;
+    for (let j = 0; j < P; j++) bin[j] = Math.round((raw[j] - lo) * scale);
+    count.fill(0);
+    sum.fill(0);
+    const S = s[P];
+    // The window holds samples a..b, fewer than P of them, so an index wraps at most once either way.
+    const arcOf = (i: number) => (i < 0 ? s[i + P] - S : i >= P ? s[i - P] + S : s[i]);
+    let a = 0;
+    let b = -1;
+    let n = 0;
+    // m: the bin the median is in; under: samples in bins below it.
+    let m = 0;
+    let under = 0;
+    const put = (i: number, d: number) => {
+      const v = i < 0 ? i + P : i >= P ? i - P : i;
+      count[bin[v]] += d;
+      sum[bin[v]] += d * raw[v];
+      n += d;
+      if (bin[v] < m) under += d;
+    };
+    for (let j = 0; j < P; j++) {
+      const from = s[j] - half;
+      const to = s[j] + half;
+      while (b - a + 1 < P && arcOf(b + 1) <= to) put(++b, 1);
+      while (a > j - P + 1 && b - a + 1 < P && arcOf(a - 1) >= from) put(--a, 1);
+      while (a < j && arcOf(a) < from) put(a++, -1);
+      const want = (n + 1) >> 1;
+      while (under >= want) under -= count[--m];
+      while (under + count[m] < want) under += count[m++];
+      // The bin's own heights, so a window of one vertex gives that vertex's height back exactly.
+      mid[j] = sum[m] / count[m];
+    }
+  };
+  // to[j]: the mean of y (straight between vertices) within `half` meters of vertex j.
+  const mean = (y: Float64Array, half: number, to: Float64Array): void => {
+    const S = s[P];
+    // Each end of the window keeps its own place on the ring, so a ring costs one walk.
+    const at = [0, 0];
+    const upTo = (x: number, e: number): number => {
+      const turns = Math.floor(x / S);
+      x -= turns * S;
+      let i = at[e];
+      while (i > 0 && s[i] > x) i--;
+      while (i < P - 1 && s[i + 1] <= x) i++;
+      at[e] = i;
+      const ds = s[i + 1] - s[i];
+      const t = ds > 0 ? (x - s[i]) / ds : 0;
+      return turns * area[P] + area[i] + (y[i] + 0.5 * (y[(i + 1) % P] - y[i]) * t) * t * ds;
+    };
+    area[0] = 0;
+    for (let j = 0; j < P; j++) area[j + 1] = area[j] + 0.5 * (y[j] + y[(j + 1) % P]) * (s[j + 1] - s[j]);
+    for (let j = 0; j < P; j++) to[j] = (upTo(s[j] + half, 1) - upTo(s[j] - half, 0)) / (2 * half);
+  };
+  for (let k = 1; k < rings.length; k++) {
+    if (!(widths[k] > 0)) continue;
+    for (let j = 0; j < P; j++) {
+      const o = (k * P + j) * 3;
+      const n = (k * P + ((j + 1) % P)) * 3;
+      raw[j] = pos[o + 1];
+      s[j + 1] = s[j] + Math.hypot(pos[n] - pos[o], pos[n + 2] - pos[o + 2]);
+    }
+    const w = Math.min(widths[k], s[P]);
+    median(0.5 * w);
+    // Twice over (a tent), so a ramp meets the ground either side of it without a crease.
+    mean(mid, 0.5 * SMOOTH_EDGE * w, pass);
+    mean(pass, 0.5 * SMOOTH_EDGE * w, out);
+    for (let j = 0; j < P; j++) {
+      const o = (k * P + j) * 3;
+      let y = out[j];
+      if (keepRaw) {
+        const near = keepRaw(pos[o], pos[o + 2]);
+        if (near > 0) y += (raw[j] - y) * near;
+      }
+      pos[o + 1] = y;
+    }
+  }
+}
+
+/** Ground this near a creek or pond keeps the world's heights, fading out over the next stretch (m). */
+const WATER_KEEP_M = 5;
+const WATER_FADE_M = 12;
+
+/**
+ * 1 at a creek or pond and on its banks, 0 away from them; null for a world without either. A creek
+ * runs on past the bounds in a channel a few meters wide, and averaging along a ring would fill it
+ * and bury the water drawn there.
+ */
+function waterKeep(world: HoleWorld): ((x: number, z: number) => number) | null {
+  const reach = WATER_KEEP_M + WATER_FADE_M;
+  const bodies = world.water.filter((w) => w.kind !== 'sea').map((w) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const p of w.polygon) {
+      x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
+      z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z);
+    }
+    return { polygon: w.polygon, x0: x0 - reach, x1: x1 + reach, z0: z0 - reach, z1: z1 + reach };
+  });
+  if (bodies.length === 0) return null;
+  let X0 = Infinity, X1 = -Infinity, Z0 = Infinity, Z1 = -Infinity;
+  for (const b of bodies) {
+    X0 = Math.min(X0, b.x0); X1 = Math.max(X1, b.x1);
+    Z0 = Math.min(Z0, b.z0); Z1 = Math.max(Z1, b.z1);
+  }
+  return (x, z) => {
+    if (x < X0 || x > X1 || z < Z0 || z > Z1) return 0;
+    let best = Infinity;
+    for (const b of bodies) {
+      if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) continue;
+      best = Math.min(best, Math.max(0, signedDistance(x, z, b.polygon)));
+      if (best === 0) break;
+    }
+    const t = Math.min(1, Math.max(0, (best - WATER_KEEP_M) / WATER_FADE_M));
+    return 1 - t * t * (3 - 2 * t);
+  };
+}
 /** Grid mesh: a vertex per node, normals from the heights, the diagonal from (c+1, r) to (c, r+1). */
 export function buildGridGeometry(world: HoleWorld): BufferGeometry {
   const g = world.grid;
@@ -128,15 +289,10 @@ export function buildGridGeometry(world: HoleWorld): BufferGeometry {
   return geo;
 }
 
-/**
- * The skirt: rings around the bounds rectangle, each perimeter sample pushed out along its edge
- * normal (corners fan out). Ring 0 is the grid's own edge, so the seam shares vertices exactly.
- */
-export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: SeaInfo | null): BufferGeometry {
-  const g = world.grid;
-  const { cols, rows, cell } = g;
-  const gridNrm = grid.getAttribute('normal') as BufferAttribute;
-  type Sample = { c: number; r: number; dx: number; dz: number };
+type Sample = { c: number; r: number; dx: number; dz: number };
+
+/** The skirt's perimeter samples: the grid's edge walked with the outside on the left, a fan at each corner. */
+function skirtSamples(cols: number, rows: number): Sample[] {
   const samples: Sample[] = [];
   const fan = (c: number, r: number, a0: number, a1: number) => {
     for (let s = 0; s <= CORNER_STEPS; s++) {
@@ -144,7 +300,7 @@ export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: 
       samples.push({ c, r, dx: Math.sin(a), dz: -Math.cos(a) });
     }
   };
-  // Walk the edge with the outside on the left: z = min edge going +x, x = max edge going +z, ...
+  // z = min edge going +x, x = max edge going +z, ...
   for (let c = 0; c < cols - 1; c++) samples.push({ c, r: 0, dx: 0, dz: -1 });
   fan(cols - 1, 0, 0, Math.PI / 2);
   for (let r = 1; r < rows - 1; r++) samples.push({ c: cols - 1, r, dx: 1, dz: 0 });
@@ -153,15 +309,36 @@ export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: 
   fan(0, rows - 1, Math.PI, (3 * Math.PI) / 2);
   for (let r = rows - 2; r > 0; r--) samples.push({ c: 0, r, dx: -1, dz: 0 });
   fan(0, 0, (3 * Math.PI) / 2, 2 * Math.PI);
+  return samples;
+}
 
+/** The skirt's vertices as drawn: x, y, z, P to a ring, ring after ring from the grid's edge out. */
+export interface SkirtField {
+  rings: number[];
+  P: number;
+  pos: Float32Array;
+}
+
+const FIELDS = new WeakMap<HoleWorld, SkirtField>();
+
+/**
+ * The skirt's vertices, a ring a step so a build on the main thread can pace them. Kept per world:
+ * the mesh and whatever stands on the far ground (the wood past the bounds) read the same heights.
+ * `sea` is the world's own (seaOutline).
+ */
+export function* skirtFieldSteps(world: HoleWorld, sea: SeaInfo | null): Generator<void, SkirtField, void> {
+  const have = FIELDS.get(world);
+  if (have) return have;
+  const g = world.grid;
+  const { cols, rows, cell } = g;
+  const samples = skirtSamples(cols, rows);
   // Rings in meters past the bounds. The fog curtain is opaque well before the last one.
-  const SKIRT_RINGS = skirtRings(world.theme);
+  const rings = skirtRings(world.theme);
   const P = samples.length;
-  const R = SKIRT_RINGS.length;
+  const R = rings.length;
   const pos = new Float32Array(P * R * 3);
-  const nrm = new Float32Array(P * R * 3);
   for (let k = 0; k < R; k++) {
-    const d = SKIRT_RINGS[k];
+    const d = rings[k];
     for (let j = 0; j < P; j++) {
       const s = samples[j];
       const x = g.originX + s.c * cell + s.dx * d;
@@ -171,7 +348,96 @@ export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: 
       pos[o + 2] = z;
       pos[o + 1] = k === 0 ? g.heights[s.r * cols + s.c] : skirtHeight(world, sea, x, z);
     }
+    if (k > 0) yield;
   }
+  smoothSkirt(pos, rings, P, skirtSmoothing(rings), waterKeep(world));
+  const field = { rings, P, pos };
+  FIELDS.set(world, field);
+  return field;
+}
+
+export function skirtField(world: HoleWorld, sea: SeaInfo | null): SkirtField {
+  const steps = skirtFieldSteps(world, sea);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * Height of the drawn skirt at a point past the grid's edge: on the triangle the point lies in,
+ * so a tree out there stands on the mesh, not on the world's finer ground.
+ */
+export function skirtFieldY(world: HoleWorld, f: SkirtField, x: number, z: number): number {
+  const g = world.grid;
+  const X0 = g.originX;
+  const Z0 = g.originZ;
+  const X1 = X0 + (g.cols - 1) * g.cell;
+  const Z1 = Z0 + (g.rows - 1) * g.cell;
+  const bx = Math.min(X1, Math.max(X0, x));
+  const bz = Math.min(Z1, Math.max(Z0, z));
+  const d = Math.hypot(x - bx, z - bz);
+  if (d < 1e-6) return world.heightAt(x, z);
+  // Where along the ring, in samples (skirtSamples' order): four edges, each ending in its fan.
+  const edgeX = g.cols - 1;
+  const edgeZ = g.rows - 1;
+  const turn = (a0: number) => {
+    let a = Math.atan2(x - bx, bz - z);
+    if (a < 0) a += 2 * Math.PI;
+    return Math.max(0, Math.min(CORNER_STEPS, ((a - a0) * CORNER_STEPS * 2) / Math.PI));
+  };
+  const inX = x >= X0 && x <= X1;
+  const inZ = z >= Z0 && z <= Z1;
+  let u: number;
+  if (inX) u = z < Z0 ? (x - X0) / g.cell : edgeX + CORNER_STEPS + edgeZ + CORNER_STEPS + (X1 - x) / g.cell;
+  else if (inZ) u = x > X1 ? edgeX + CORNER_STEPS + (z - Z0) / g.cell : 2 * (edgeX + CORNER_STEPS) + edgeZ + CORNER_STEPS + (Z1 - z) / g.cell;
+  else if (x > X1) u = z < Z0 ? edgeX + turn(0) : edgeX + CORNER_STEPS + edgeZ + turn(Math.PI / 2);
+  else u = z > Z1 ? 2 * edgeX + CORNER_STEPS + edgeZ + CORNER_STEPS + turn(Math.PI) : 2 * (edgeX + CORNER_STEPS + edgeZ) + CORNER_STEPS + turn(1.5 * Math.PI);
+  const { rings, P, pos } = f;
+  let k = 0;
+  while (k < rings.length - 2 && rings[k + 1] <= d) k++;
+  const j = Math.min(P - 1, Math.floor(u));
+  const a = (k * P + j) * 3;
+  const b = (k * P + ((j + 1) % P)) * 3;
+  const c = a + P * 3;
+  const e = b + P * 3;
+  // The quad's two triangles as the index buffer cuts them: a b c, then b e c.
+  const on = (p: number, q: number, r: number): number => {
+    const qx = pos[q] - pos[p], qz = pos[q + 2] - pos[p + 2];
+    const rx = pos[r] - pos[p], rz = pos[r + 2] - pos[p + 2];
+    const det = qx * rz - qz * rx;
+    if (Math.abs(det) < 1e-9) return NaN;
+    const wq = ((x - pos[p]) * rz - (z - pos[p + 2]) * rx) / det;
+    const wr = (qx * (z - pos[p + 2]) - qz * (x - pos[p])) / det;
+    if (wq < -1e-3 || wr < -1e-3 || wq + wr > 1.001) return NaN;
+    return pos[p + 1] + (pos[q + 1] - pos[p + 1]) * wq + (pos[r + 1] - pos[p + 1]) * wr;
+  };
+  let y = on(a, b, c);
+  if (Number.isNaN(y)) y = on(b, e, c);
+  if (!Number.isNaN(y)) return y;
+  // On a seam or past the last ring: between the four vertices.
+  const t = Math.max(0, Math.min(1, (d - rings[k]) / (rings[k + 1] - rings[k])));
+  const fr = Math.max(0, Math.min(1, u - j));
+  const y0 = pos[a + 1] + (pos[b + 1] - pos[a + 1]) * fr;
+  const y1 = pos[c + 1] + (pos[e + 1] - pos[c + 1]) * fr;
+  return y0 + (y1 - y0) * t;
+}
+
+/**
+ * The skirt: rings around the bounds rectangle, each perimeter sample pushed out along its edge
+ * normal (corners fan out). Ring 0 is the grid's own edge, so the seam shares vertices exactly.
+ */
+export function buildSkirtGeometry(world: HoleWorld, grid: BufferGeometry, sea: SeaInfo | null): BufferGeometry {
+  const g = world.grid;
+  const { cols, rows } = g;
+  const gridNrm = grid.getAttribute('normal') as BufferAttribute;
+  const samples = skirtSamples(cols, rows);
+  const field = skirtField(world, sea);
+  const P = field.P;
+  const R = field.rings.length;
+  // A copy: the geometry's arrays leave the worker, the field stays.
+  const pos = field.pos.slice();
+  const nrm = new Float32Array(P * R * 3);
   // Normals from the mesh itself: along the ring crossed with outward.
   const at = (k: number, j: number, out: Vector3) => {
     const o = (k * P + ((j + P) % P)) * 3;

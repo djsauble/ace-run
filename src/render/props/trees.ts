@@ -85,6 +85,12 @@ const SCENERY_THIN = 0.5;
 const SCENERY_THIN_FROM_M = 30;
 /** How far scenery crowns are tinted toward the hole's own mean crown color (0 none, 1 all the way). */
 const SCENERY_TINT = 0.6;
+/**
+ * Each display level draws this much later than the one nearer the camera (renderOrder; three sorts
+ * opaque meshes by material before depth). Far trees, the wood past the bounds above all, stand
+ * behind the near ones and the ground, so most of their fragments are rejected before shading.
+ */
+const LEVEL_ORDER_STEP = 0.1;
 
 let ezPromise: Promise<EzModule> | null = null;
 
@@ -354,7 +360,10 @@ export async function createTreeSystem(ace: AceRenderer, trees: TreeInstance[], 
         m.onBeforeRender = (_r, _s, camera) => {
           m.count = (camera === mainCamera) === forMain ? b.count : 0;
         };
-        if (forMain) viewMeshes.push(m);
+        if (forMain) {
+          viewMeshes.push(m);
+          m.renderOrder = LEVEL_ORDER_STEP * level;
+        }
       }
       allMeshes.push(m);
       root.add(m);
