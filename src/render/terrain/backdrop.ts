@@ -30,7 +30,7 @@ import {
 } from './backdropForms';
 import { THEME_GROUND } from './layers';
 // The sea's distance curtain, as the water draws it: landforms in the sea take the same haze.
-import { SEA_CURTAIN } from './water';
+import { BANK_DIP_END, BANK_DIP_MAX, BANK_DIRS, SEA_CURTAIN, type FarMirror } from './water';
 
 /** A layer at infinity, profiled around the whole horizon. */
 interface RingLayer {
@@ -533,6 +533,10 @@ attribute vec4 aWin;  // pieces: storey, bay, window shares (or soot start); hil
 attribute vec2 aRows; // pieces: window rows run between these heights (m)
 uniform vec4 uCover;  // the hole's bounds grown by a margin (min x, min z, max x, max z): nothing far stands inside
 uniform vec2 uSkirt;  // the ground's base height, and the eye height the pieces were drawn for (m)
+#ifdef TOWN
+uniform vec2 uMirrorEye;                // the water mirror's pass: the eye's height over the water (0 in the view), the water's level
+uniform float uBank[ ${BANK_DIRS} ];    // one over the distance to the ponds' far bank, by heading
+#endif
 varying vec3 vDir;
 varying vec2 vUV;
 varying vec4 vFace;
@@ -561,6 +565,18 @@ void main() {
 	float Rp = min( R, 3800.0 );
 	float y = uSkirt.x + uSkirt.y + tan( aDir.y ) * R;
 	vRay = vec2( length( vec2( R, y - cameraPosition.y ) ), y - cameraPosition.y );
+#ifdef TOWN
+	// In the water's mirror a pond's far bank would hide the park's trees and the town's feet, which
+	// stand close behind it (water.ts, FarMirror): there the town is raised by what the bank hides,
+	// and not at all once the eye looks well down on the bank. Its haze stays the view's.
+	if ( uMirrorEye.x > 0.0 ) {
+		float u = fract( aDir.x / 6.2831853 ) * ${BANK_DIRS}.0;
+		int i = min( int( u ), ${BANK_DIRS - 1} );
+		float inv = mix( uBank[ i ], uBank[ ( i + 1 ) % ${BANK_DIRS} ], u - float( i ) );
+		float dip = uMirrorEye.x * inv;
+		y += max( 0.0, uMirrorEye.y - uSkirt.x + R * dip - uMirrorEye.x ) * ( 1.0 - smoothstep( ${BANK_DIP_MAX}, ${BANK_DIP_END}, dip ) ) * step( 1e-6, inv );
+	}
+#endif
 	vec3 wp = vec3( cameraPosition.x + h.x * Rp, cameraPosition.y + ( y - cameraPosition.y ) * ( Rp / R ), cameraPosition.z + h.y * Rp );
 	gl_Position = projectionMatrix * viewMatrix * vec4( wp, 1.0 );
 }
@@ -1118,8 +1134,8 @@ function quadStrips(runs: number[]): BufferAttribute {
   return new BufferAttribute(idx, 1);
 }
 
-export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null): BackdropView {
-  const steps = backdropSteps(ace, world, sea);
+export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null, farMirror?: FarMirror | null): BackdropView {
+  const steps = backdropSteps(ace, world, sea, farMirror);
   for (;;) {
     const r = steps.next();
     if (r.done) return r.value;
@@ -1127,7 +1143,7 @@ export function createBackdrop(ace: AceRenderer, world: HoleWorld, sea: Backdrop
 }
 
 /** The same backdrop as createBackdrop, a layer per next(), so a build can spread it over frames. */
-export function* backdropSteps(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null): Generator<void, BackdropView, void> {
+export function* backdropSteps(ace: AceRenderer, world: HoleWorld, sea: BackdropSea | null, farMirror?: FarMirror | null): Generator<void, BackdropView, void> {
   const fogColor = new Color();
   const inscatter = new Vector3();
   const sun = new Vector4(0, -1, 8, 0);
@@ -1216,6 +1232,9 @@ export function* backdropSteps(ace: AceRenderer, world: HoleWorld, sea: Backdrop
         uMist: mist,
         uCloud: cloud,
         uSkirt: skirt,
+        // Zero without a water mirror: the town stands where it stands.
+        uMirrorEye: farMirror?.eye ?? { value: new Vector2() },
+        uBank: farMirror?.bank ?? { value: new Float32Array(BANK_DIRS) },
       },
       vertexShader: FAR_VERTEX, fragmentShader: FAR_FRAGMENT, fog: false,
       transparent: true, blending: NoBlending, depthWrite: false, side: DoubleSide,

@@ -23,7 +23,7 @@ import { createMarshTufts, createReeds, REED_FOLD, TUFT_STEMS } from './reeds';
 import { buildSplat } from './splat';
 import { takeSplat } from './splatData';
 import { acquireGroundArrays, acquireNoiseTexture, acquireWaterNormals, setGroundAnisotropy } from './textures';
-import { createWater, seaOutline, waterBodySteps } from './water';
+import { createFarMirror, createWater, seaOutline, waterBodySteps } from './water';
 import { takeWaterBody } from './waterData';
 
 /** Stems Low draws per marsh tussock, and where it folds half of them away (m; see REED_FOLD). */
@@ -87,8 +87,10 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     // Made by the preview worker while the summary showed, when it was asked for; else made here a body at a time.
     const body = waterNormals ? takeWaterBody(world) ?? await paced('build: water body', waterBodySteps(world)) : null;
     await pace();
+    // The town stands differently in a pond's mirror (water.ts, FarMirror).
+    const farMirror = waterNormals && world.theme === 'urban' && world.water.some((w) => w.kind === 'pond') ? createFarMirror() : null;
     const water = waterNormals
-      ? job('build: water', () => createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes, body }))
+      ? job('build: water', () => createWater({ ace, world, splat, normals: waterNormals, shared: ground.uniforms, hideInReflection: grass.meshes, body, farMirror }))
       : null;
     if (water?.mesh) root.add(water.mesh);
     if (water) disposers.push(() => water.dispose());
@@ -109,7 +111,7 @@ export async function createTerrainView(gr: GameRenderer, world: HoleWorld): Pro
     disposers.push(() => lines.dispose());
 
     await pace();
-    const backdrop = await paced('build: backdrop', backdropSteps(ace, world, sea));
+    const backdrop = await paced('build: backdrop', backdropSteps(ace, world, sea, farMirror));
     root.add(...backdrop.object);
     disposers.push(() => backdrop.dispose());
 

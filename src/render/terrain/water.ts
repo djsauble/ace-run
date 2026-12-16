@@ -60,6 +60,113 @@ const HORIZON_DIP = 2e-4;
 /** While timing is critical (the swing), the mirror refreshes on one frame in this many. */
 export const MIRROR_EVERY_CRITICAL = 3;
 const KIND = { pond: 0, creek: 1, sea: 2 } as const;
+/**
+ * The sky path's land (crowns, trunks, banks, haze) is toned as a share of the sky behind it, which
+ * holds while that sky is about as bright as the whole sky's light on the land. Toward a low sun it
+ * is glare, several times brighter, and a far tree line came out as pale as the sky: a flat bright
+ * sheet. Land is never lit by more than this multiple of the sky's mean.
+ */
+const LAND_LIT_MAX = 1.25;
+/** The haze (1/m) the sky path's distance curves were tuned in: the forest's morning mist. */
+const HAZE_TUNED = 0.0022;
+
+/** Directions round the compass the far bank is measured in (farBank). */
+export const BANK_DIRS = 64;
+/**
+ * The far bank's dip below the eye (tangent) up to which the far scenery is raised over it in full.
+ * Past it the raise fades, to nothing at BANK_DIP_END: from high up, or with the far bank near, the
+ * mirror is the plain one.
+ */
+export const BANK_DIP_MAX = 0.04;
+export const BANK_DIP_END = 0.07;
+
+/**
+ * What the mirror's pass tells the far scenery (backdrop.ts). The town stands a little way behind a
+ * pond's far bank, and the mirrored eye is lower than the real one by twice its height over the
+ * water, so the bank hides the lawn, most of the park's tree line, and the town's feet: the houses
+ * reflect as if they stood at the waterline. In the mirror the far scenery is raised by what the
+ * bank hides, so the reflection keeps the view's order: the trees at the waterline, the town over them.
+ * Ponds only: a creek or a canal is narrow, its far bank is near, and the town raised over it took
+ * the sky out of the water.
+ */
+export interface FarMirror {
+  /** The eye's height over the mirror's water (0 outside the mirror's pass), and that water's level. */
+  eye: IUniform<Vector2>;
+  /** One over the distance (m) from the eye to the ponds' far bank, by heading (BANK_DIRS of them). */
+  bank: IUniform<Float32Array>;
+}
+
+export function createFarMirror(): FarMirror {
+  return { eye: { value: new Vector2() }, bank: { value: new Float32Array(BANK_DIRS) } };
+}
+
+/** At most this many outline points a body are read for the far bank: it is wanted to a few meters. */
+const BANK_OUTLINE = 64;
+
+/**
+ * One over the distance from (cx, cz) to the farthest waterline along each heading (k of BANK_DIRS
+ * round the compass, 0 at north, as headings run). A heading that crosses no water takes its
+ * nearest neighbor's, and the whole is smoothed, so the far scenery is not sheared at a pond's end.
+ */
+export function farBank(bodies: readonly { polygon: Vec2[] }[], cx: number, cz: number, out: Float32Array): Float32Array {
+  const n = out.length;
+  out.fill(0);
+  for (const b of bodies) {
+    const poly = b.polygon;
+    const step = Math.max(1, Math.ceil(poly.length / BANK_OUTLINE));
+    let px = poly[0].x - cx;
+    let pz = poly[0].z - cz;
+    for (let i = step; ; i += step) {
+      const last = i >= poly.length;
+      const q = poly[last ? 0 : i];
+      const qx = q.x - cx;
+      const qz = q.z - cz;
+      // The headings this edge spans, and where each one's ray meets it.
+      const vx = qx - px;
+      const vz = qz - pz;
+      const a0 = Math.atan2(px, -pz);
+      let da = Math.atan2(qx, -qz) - a0;
+      if (da > Math.PI) da -= 2 * Math.PI;
+      else if (da < -Math.PI) da += 2 * Math.PI;
+      const lo = Math.min(a0, a0 + da);
+      const hi = Math.max(a0, a0 + da);
+      const cross = px * vz - pz * vx;
+      for (let k = Math.ceil((lo / (2 * Math.PI)) * n); k <= Math.floor((hi / (2 * Math.PI)) * n); k++) {
+        const az = (k / n) * 2 * Math.PI;
+        const dx = Math.sin(az);
+        const dz = -Math.cos(az);
+        const denom = dx * vz - dz * vx;
+        if (Math.abs(denom) < 1e-9) continue;
+        const t = cross / denom;
+        const slot = ((k % n) + n) % n;
+        // The farthest crossing is the far bank.
+        if (t > 1 && (out[slot] === 0 || 1 / t < out[slot])) out[slot] = 1 / t;
+      }
+      if (last) break;
+      px = qx;
+      pz = qz;
+    }
+  }
+  // Fill the headings without water from the nearest with, then smooth.
+  let any = false;
+  for (let k = 0; k < n; k++) any ||= out[k] > 0;
+  if (!any) return out;
+  const src = Float32Array.from(out);
+  for (let k = 0; k < n; k++) {
+    if (src[k] > 0) continue;
+    for (let d = 1; d <= n / 2; d++) {
+      const a = src[(k + d) % n];
+      const b = src[(k - d + n) % n];
+      if (a > 0 || b > 0) {
+        out[k] = Math.max(a, b);
+        break;
+      }
+    }
+  }
+  src.set(out);
+  for (let k = 0; k < n; k++) out[k] = 0.25 * src[(k - 1 + n) % n] + 0.5 * src[k] + 0.25 * src[(k + 1) % n];
+  return out;
+}
 
 /** The sea outline with its far vertices pushed out toward the horizon. The skirt uses it too. */
 export function seaOutline(world: HoleWorld): { level: number; polygon: Vec2[]; coarse: Vec2[] } | null {
@@ -362,6 +469,10 @@ vec3 aceHzAbove;
 float aceHzClear;
 // The bank's own tone there: lit where no crowns stand near (lit, see the caller).
 vec3 aceHzBankC;
+// The reflected land's light as a share of the sky behind it: under 1 where that sky is glare (LAND_LIT_MAX).
+float aceHzLit = 1.0;
+// The day's haze at the water: as a share of the haze the distance curves were tuned in, and per meter.
+vec2 aceHzAir = vec2( 1.0, 0.0 );
 
 float aceWHash( vec2 p ) {
 	return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
@@ -392,7 +503,7 @@ float aceGroundBilinear( vec2 xz ) {
 // The sky path's reflection, relative to the sky behind it (1 is open sky): the bank, the forest
 // floor under the nearest crowns with trunks standing in it, the crowns, then sky, each read off the
 // horizon map (reflectField.ts) in the reflected ray's direction from where this pixel is.
-vec3 aceReflectHorizon( vec2 xz, vec3 r, float soft, inout float lift, float lit ) {
+vec3 aceReflectHorizon( vec2 xz, vec3 r, float soft, inout float lift, float over, float lit ) {
 	float lh = max( length( r.xz ), 1e-3 );
 	// Tangent of the ray's elevation, as the map stores.
 	float s = r.y / lh;
@@ -410,36 +521,49 @@ vec3 aceReflectHorizon( vec2 xz, vec3 r, float soft, inout float lift, float lit
 	// What varies around the compass (crown tops and shades, trunks) depends on the direction
 	// alone, so trunks stand upright and keep their place as the view turns. One read.
 	vec4 az = texture( tAzimuth, vec2( u / uHorizon.w, 0.5 ) );
+	vec3 canopy = uReflCanopy * aceHzLit;
+	vec3 hazeC = uReflHaze * aceHzLit;
 	// Crowns: an uneven top, each a little different in shade, fading to haze far off.
 	float top = h.b * ( 0.86 + 0.24 * az.r );
 	// Lit boughs and dark hollows through each crown, changing up the crown too.
 	float leaf = az.g * ( 0.8 + 0.2 * sin( s * 30.0 + az.b * 6.0 ) );
-	vec3 crown = uReflCanopy * ( 0.55 + 0.9 * leaf );
-	// Sky through the thinnest boughs, in flecks up the crown as the mirror shows it.
-	crown = mix( crown, vec3( 1.0 ), 0.8 * smoothstep( 0.2, 0.08, leaf ) * smoothstep( 0.2, 0.7, sin( s * 70.0 + az.b * 9.0 + az.r * 5.0 ) ) );
-	crown = mix( crown, uReflHaze, 0.75 * smoothstep( 40.0, 180.0, D ) );
+	vec3 crown = canopy * ( 0.55 + 0.9 * leaf );
+	// Sky through the thinner boughs, in flecks up the crown, over as much of it as the mirror shows:
+	// a tree line without them is a solid wall, and the water under it a green sheet.
+	crown = mix( crown, vec3( 1.0 ), 0.9 * smoothstep( 0.4, 0.3, leaf ) * smoothstep( 0.25, 0.6, sin( s * 70.0 + az.b * 9.0 + az.r * 5.0 ) ) );
+	// Haze is the day's air: the tuned curve in its share of the mist it was tuned in, and never less
+	// than that air over the way there. In mist near crowns pale too; on a clear evening a far tree
+	// line stays dark.
+	crown = mix( crown, hazeC, max( 0.75 * smoothstep( 40.0, 180.0, D ) * aceHzAir.x, 1.0 - exp( - aceHzAir.y * ( D + 30.0 ) ) ) );
 	// Under the crowns: low down, the wood's dim interior where it stands near, haze where the eye
 	// sees far between the trunks; the dark of the canopy's underside above, and trunks standing
 	// through both: near ones, and thinner, paler ones farther back between them.
 	float up = clamp( ( s - h.r ) / max( h.g - h.r, 1e-3 ), 0.0, 1.0 );
-	vec3 floorC = mix( mix( uReflCanopy * 0.9, uReflHaze, 0.05 + 0.35 * smoothstep( 40.0, 200.0, D ) ), uReflCanopy * 0.7, smoothstep( 0.2, 1.0, up ) );
+	// The eye looks on into a wood well past its first crowns: that much more of the day's air.
+	float deep = max( 0.05 + 0.35 * smoothstep( 40.0, 200.0, D ) * aceHzAir.x, 1.0 - exp( - aceHzAir.y * ( D + 80.0 ) ) );
+	vec3 floorC = mix( mix( canopy * 0.9, hazeC, deep ), canopy * 0.7, smoothstep( 0.2, 1.0, up ) );
 	float trunk = max( az.b, az.a );
 	trunk *= ( 1.0 - 0.6 * smoothstep( 60.0, 160.0, D ) ) * ( 1.0 - 0.45 * up );
 	// Between the trunks, low under the crowns, the open sky past the wood shows through in gaps: a
 	// still pond in a forest shines there, which more than anything tells it from a lawn.
-	float gap = smoothstep( 0.6, 0.68, az.g ) * ( 1.0 - smoothstep( 0.35, 0.9, up ) ) * smoothstep( 30.0, 70.0, D );
+	// Not one tall window a gap: broken up its height, as the mirror shows the sky through a wood, and
+	// from a wood standing a little nearer than before.
+	float gap = smoothstep( 0.5, 0.6, az.g ) * ( 1.0 - smoothstep( 0.35, 0.9, up ) ) * smoothstep( 15.0, 45.0, D );
+	gap *= 0.35 + 0.65 * smoothstep( - 0.3, 0.4, sin( up * 9.0 + az.r * 31.0 ) );
 	floorC = mix( floorC, vec3( 1.0 ), gap );
-	floorC = mix( floorC, uReflTrunk, trunk );
+	floorC = mix( floorC, uReflTrunk * aceHzLit, trunk );
 	vec3 c = mix( crown, floorC, 1.0 - smoothstep( h.g - e, h.g + e, s ) );
 	// soft: a share of the crowns' height over which they thin to sky (see the caller).
 	float et = e + soft * top;
 	float thin = smoothstep( top - et, top + 0.4 * et, s );
 	aceHzAbove = mix( c, vec3( 1.0 ), thin );
 	// Under the trees the reflection stays calm; out in the open ripples catch the sky over the bank.
-	lift *= 1.0 - aceHzNear;
+	// A surface drawn fuller than it lies (over) sees over its banks wherever it is: damped with the
+	// ripples under the trees, it mirrored only bank there and lay as dark as its own mud.
+	lift = lift * ( 1.0 - aceHzNear ) + over;
 	float eb = e + 0.7 * fwidth( lift );
 	aceHzClear = smoothstep( h.r - eb, h.r + eb, s + lift );
-	aceHzBankC = uReflBank * ( 1.0 + lit * ( 1.0 - aceHzNear ) );
+	aceHzBankC = uReflBank * aceHzLit * ( 1.0 + lit * ( 1.0 - aceHzNear ) );
 	c = mix( c, aceHzBankC, 1.0 - aceHzClear );
 	return mix( c, vec3( 1.0 ), thin );
 }
@@ -543,6 +667,16 @@ if ( uWaterLook.x > 0.5 ) {
 	// mirror's tiers do.
 	vec3 iblN = seaPx ? normalize( mix( calmN, aceWaterN, aceFar ) ) : calmN;
 	radiance = getIBLRadiance( geometryViewDir, normalize( ( viewMatrix * vec4( iblN, 0.0 ) ).xyz ), material.roughness );
+	#if defined( RE_IndirectDiffuse )
+	// The whole sky's light on the land, over the sky behind it (LAND_LIT_MAX). The sea mirrors only sky.
+	if ( ! seaPx ) aceHzLit = min( 1.0, ${LAND_LIT_MAX.toFixed(2)} * dot( iblIrradiance, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( PI * max( dot( radiance, vec3( 0.2126, 0.7152, 0.0722 ) ), 1e-4 ) ) );
+	#endif
+	#endif
+	#if defined( USE_FOG ) && defined( FOG_EXP2 )
+	{
+		float air = fogDensity * ( aceFogHeight.w > 0.0 ? exp( clamp( - aceFogHeight.x * ( vWaterWorld.y - aceFogHeight.y ), - 4.0, 4.0 ) ) : 1.0 );
+		aceHzAir = vec2( min( 1.0, air / ${HAZE_TUNED} ), air );
+	}
 	#endif
 	// The sea: haze along the horizon, open sky over it.
 	vec3 refl = mix( uReflHaze, vec3( 1.0 ), smoothstep( 0.5 * uWaterLook.w, uWaterLook.w + 0.14, rW.y ) );
@@ -554,16 +688,16 @@ if ( uWaterLook.x > 0.5 ) {
 		// tip it over the bank to sky in patches, and under it on the bank's side, as the mirror's
 		// ripples do. aceReflectHorizon damps it under the trees.
 		float lift = 0.0;
+		// The map's banks stand over the creek's own level; drawn fuller, it sees over them more.
+		float over = creekPx ? vLift * 1.2 : 0.0;
 		if ( creekPx ) {
 			vec3 rR = reflect( normalize( vWaterWorld - cameraPosition ), aceWaterN );
 			lift = ( rR.y / max( length( rR.xz ), 1e-3 ) - rW.y / max( length( rW.xz ), 1e-3 ) ) * 3.0;
-			// The map's banks stand over the creek's own level; drawn fuller, it sees over them more.
-			lift += vLift * 1.2;
 		}
 		// A creek's crowns thin to sky gradually: the map's straight edges between its nodes, close
 		// under a near canopy, drew a ruled line across the channel. Its banks out in the open are
 		// lit, twice the tone of the shaded ones a pond in the woods reflects.
-		vec3 hz = aceReflectHorizon( vWaterWorld.xz, rW, creekPx ? 0.35 : 0.0, lift, creekPx ? 1.0 : 0.0 );
+		vec3 hz = aceReflectHorizon( vWaterWorld.xz, rW, creekPx ? 0.35 : 0.0, lift, over, creekPx ? 1.0 : 0.0 );
 		// A creek runs in a channel whose walls fill more of what it reflects across it, at a grazing
 		// look or under the trees, than the map's few directions catch: mostly bank. Not along the
 		// channel, where the bank stays low and the water mirrors the wood and sky down its length,
@@ -574,7 +708,7 @@ if ( uWaterLook.x > 0.5 ) {
 		bankK *= 1.0 - 0.7 * smoothstep( 0.05, 0.3, vLift );
 		// A pond in the open mirrors the land along the horizon past the hole, as the sea does: without
 		// it the sky comes right down to its far bank and the pond is a bright, flat sheet.
-		refl = creekPx ? mix( hz, aceHzBankC, 0.8 * bankK ) : min( hz, mix( uReflHaze * 0.7, vec3( 1.0 ), smoothstep( 0.4 * uWaterLook.w, uWaterLook.w + 0.08, rW.y ) ) );
+		refl = creekPx ? mix( hz, aceHzBankC, 0.8 * bankK ) : min( hz, mix( uReflHaze * ( 0.7 * aceHzLit ), vec3( 1.0 ), smoothstep( 0.4 * uWaterLook.w, uWaterLook.w + 0.08, rW.y ) ) );
 	}
 	radiance *= refl;
 	aceReflRad = radiance;
@@ -679,6 +813,8 @@ export interface WaterInputs {
   hideInReflection: Object3D[];
   /** The surface geometry made ahead (waterBodySteps, or the worker's); else made here. */
   body?: BufferGeometry | null;
+  /** Where the mirror's pass tells the far scenery how to stand in it (the town); see FarMirror. */
+  farMirror?: FarMirror | null;
 }
 
 export interface WaterView {
@@ -776,6 +912,7 @@ export function createWater(inp: WaterInputs): WaterView {
   mesh.renderOrder = 2;
 
   const mirror = new PlanarMirror(ace, inp.hideInReflection, mesh);
+  const ponds = bodies.filter((b) => b.kind === 'pond');
   let time = 0;
   let held: MirrorPass | null = null;
   mesh.onBeforeRender = (renderer, scene, camera) => {
@@ -791,7 +928,14 @@ export function createWater(inp: WaterInputs): WaterView {
       held!.age++;
       return;
     }
+    const far = inp.farMirror;
+    if (far) {
+      farBank(ponds, camera.position.x, camera.position.z, far.bank.value);
+      far.eye.value.set(Math.max(0, camera.position.y - level), level);
+    }
     const ok = mirror.render(renderer, scene, camera as PerspectiveCamera, level, reflectMatrix);
+    // The view's own pass draws the far scenery where it stands.
+    if (far) far.eye.value.x = 0;
     (uniforms.uWaterLook.value as Vector4).x = ok ? 1 : 0;
     uniforms.tReflect.value = mirror.texture();
     held = ok ? { camera, level, age: 0 } : null;

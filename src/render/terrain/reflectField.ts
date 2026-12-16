@@ -237,9 +237,12 @@ export function horizonMap(world: HoleWorld, wall: number, field: ReflectField =
         // Past the hole: a distant tree line whose crowns start a third of the way up. Distant even
         // where water runs out to the field's edge: no crown stands over it there.
         const dw = Math.max(d, WALL_NEAR);
-        const t = (lastGround + wall - y0) / dw;
+        // It stands on land: where the water itself runs out to the field's edge, the last ground read
+        // is its bed, and the tree line sank by the water's depth.
+        const foot = Math.max(lastGround, y0);
+        const t = (foot + wall - y0) / dw;
         if (under < 0 && t > bank) {
-          under = Math.max(bank, (lastGround + wall * 0.35 - y0) / dw);
+          under = Math.max(bank, (foot + wall * 0.35 - y0) / dw);
           first = dw;
         }
         top = Math.max(top, t);
