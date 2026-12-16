@@ -81,13 +81,14 @@ function tableRing(cx: number, cz: number, r0: number, r1: number, openDeg: numb
 }
 
 /**
- * A stepped canyon wall: concentric sunken plateaus around (cx, cz), each a short riser and a
- * narrow bench. Steps stay low because a tall plateau's wobbling rim makes spikes in the ground.
+ * A sandstone escarpment: sunken plateaus on one centre, each [radius, drop, edge], from the rim
+ * down. A cliff band's edge is wider than its drop, since a tall plateau's wobbling rim makes spikes
+ * in the ground unless its edge widens with it; talus is a low band with a wide edge. Edges past
+ * about 7 m stretch a rim's wobble, so the big bands do not wobble in step and the ledges between
+ * them come and go.
  */
-function benches(cx: number, cz: number, r0: number, steps: number, stepH: number, spacing: number, edge: number): TerrainFeature[] {
-  const out: TerrainFeature[] = [];
-  for (let k = 0; k < steps; k++) out.push({ kind: 'plateau', x: cx, z: cz, radius: r0 - k * spacing, height: -stepH, edge });
-  return out;
+function escarpment(cx: number, cz: number, bands: [number, number, number][]): TerrainFeature[] {
+  return bands.map(([radius, drop, edge]) => ({ kind: 'plateau', x: cx, z: cz, radius, height: -drop, edge }));
 }
 
 function round(v: number): number {
@@ -215,7 +216,7 @@ export const copperMesa: CourseDef = {
     },
     {
       number: 7, name: 'Lookout', par: 3, seed: 307,
-      // The fairway pinches to a trail where it crosses the benches; nobody should land there.
+      // The fairway pinches to a trail where it crosses the escarpment; nobody should land there.
       path: [
         { x: 0, z: 0, w: 10 },
         { x: 0, z: -30, w: 10 },
@@ -225,8 +226,9 @@ export const copperMesa: CourseDef = {
         { x: -44.6, z: -125.2, w: 11 },
       ],
       amTeeAt: 0.17,
-      // Eight benches step down from the rim between 34 and 68 m out.
-      terrain: { features: [...benches(-30, -290, 254.5, 8, 3, 4.5, 3.5), { kind: 'plateau', x: -44.6, z: -125.2, radius: 9, height: 2.4, edge: 8 }] },
+      // The rim drops 24 m between 34 and 68 m out: a lip, two cliff bands, and talus. The ledges
+      // between them stay narrow.
+      terrain: { features: [...escarpment(-30, -290, [[254.5, 2.5, 3.5], [248, 5.5, 6], [238.5, 11, 12], [228.4, 5, 12]]), { kind: 'plateau', x: -44.6, z: -125.2, radius: 9, height: 2.4, edge: 8 }] },
       vegetation: { density: 3, mix: MIX, clearings: [{ x: -1, z: -50, radius: 18 }], groves: [{ x: -62, z: -124, radius: 9, density: 22, mix: GROVE }] },
       rocks: [{ x: -28, z: -90, radius: 2.8 }, { x: 16, z: -48, radius: 2 }],
       greenRadius: 10,
@@ -337,8 +339,9 @@ export const copperMesa: CourseDef = {
         { x: -30, z: -132, w: 10 },
       ],
       amTeeAt: 0.18,
-      // Ten sandstone benches step down from the rim between 30 and 79 m out.
-      terrain: { features: [...benches(-60, -300, 269, 10, 3.3, 4.5, 3.5), rimWash.feature] },
+      // The rim drops 33 m between 30 and 79 m out: a caprock lip, two cliff bands with a ledge
+      // between them, a low step, and talus.
+      terrain: { features: [...escarpment(-60, -300, [[269, 2, 3.5], [258, 9, 9.8], [243.8, 14, 15.2], [237.4, 4, 4.4], [233.2, 4, 10]]), rimWash.feature] },
       vegetation: { density: 3, mix: MIX, clearings: [{ x: -5, z: -56, radius: 22 }] },
       sand: rimWash.sand,
       ob: [rimWash.ob],
@@ -377,9 +380,9 @@ export const copperMesa: CourseDef = {
         { x: -56, z: -231, w: 9 },
       ],
       amTeeAt: 0.18,
-      // The falls: four pour-over ledges, 160 to 172 m out, down into the basin that holds the green.
-      // The fairway pinches to a trail over the ledges; nobody should land on the rock.
-      terrain: { features: [...benches(-40, -358, 202, 4, 3, 4, 3.5), { kind: 'plateau', x: -56, z: -231, radius: 9, height: 1.5, edge: 7 }] },
+      // The falls, 160 to 172 m out: a lip and one pour-over, with scree at the foot, down into the
+      // basin that holds the green. The fairway pinches to a trail over them; nobody should land on the rock.
+      terrain: { features: [...escarpment(-40, -358, [[202, 2, 3.5], [194, 7, 7.6], [193.6, 3, 7]]), { kind: 'plateau', x: -56, z: -231, radius: 9, height: 1.5, edge: 7 }] },
       vegetation: { density: 4, mix: MIX, groves: [{ x: -40, z: -245, radius: 10, density: 22, mix: GROVE }] },
       sand: [{ x: -22, z: -186, radius: 5 }],
       rocks: [{ x: 12, z: -168, radius: 2.2 }, { x: -34, z: -170, radius: 1.8 }],

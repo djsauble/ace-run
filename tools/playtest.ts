@@ -250,7 +250,9 @@ async function main(): Promise<void> {
   log(`Ace Run playtest: ${cells.length} cell${cells.length === 1 ? '' : 's'} x ${args.rounds} rounds = ${jobs.length} rounds on ${nWorkers} worker${nWorkers === 1 ? '' : 's'}, seed ${args.seed}.`);
 
   const t0 = performance.now();
-  const reports: RoundReport[][] = cells.map(() => []);
+  // Each round goes to its round's slot, not the end of a list: sums then run in seed order however
+  // the workers finish, so a cell's means match to the last bit on any worker count.
+  const slots: (RoundReport | undefined)[][] = cells.map(() => []);
   const errors: string[] = [];
   let next = 0;
   let done = 0;
@@ -280,7 +282,7 @@ async function main(): Promise<void> {
       worker.on('message', (m: Done) => {
         done++;
         if (m.error || !m.report) errors.push(m.error ?? 'no report');
-        else reports[m.cell].push(m.report);
+        else slots[m.cell][jobs[m.id].round] = m.report;
         const p = Math.floor((10 * done) / jobs.length);
         if (p !== lastPct) {
           lastPct = p;
@@ -299,6 +301,7 @@ async function main(): Promise<void> {
   });
   clearInterval(watch);
   const wall = (performance.now() - t0) / 1000;
+  const reports = slots.map((s) => s.filter((r): r is RoundReport => r !== undefined));
   if (errors.length) {
     console.error(`${errors.length} round(s) failed. First:\n${errors[0]}`);
   }

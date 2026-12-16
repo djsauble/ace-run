@@ -469,7 +469,7 @@ One course stands at each difficulty, and the menu lists them easiest first: Fou
 - **Stag Moor** (highlands, difficulty 5). Par 70: six par 3s, eight par 4s, four par 5s. Long holes over open moor, near the top of each par's range. Heather off every fairway, peat bogs (hazards), a loch and its burns, granite, dry-stone walls across the line, greens on knolls, a ring of standing stones, a few bent pines. Windy by default and fully exposed. The hardest course: it asks for placement in wind, and every carry still has a way round.
 - **Cedar Hollow** (forest, difficulty 3). About par 62: eleven par 3s, six par 4s, one par 5. Tight fairways (half-width 5–9 m), a creek in play on four or five holes, one pond, two mandos, elevation up to ±12 m. Accuracy beats power.
 - **Saltgrass Links** (links, difficulty 2). Par 66: eight par 3s, eight par 4s, two par 5s. Wide fairways (half-width 12–22 m), the sea along several holes, sand blowouts, pot bunkers, a few wind-bent pines. Wind is the hazard.
-- **Copper Mesa** (desert, difficulty 4). Par 65: nine par 3s, seven par 4s, two par 5s. Long, with drops of 20–35 m on the signature holes, rock outcrops, dry washes, and hardpan that skips.
+- **Copper Mesa** (desert, difficulty 4). Par 65: nine par 3s, seven par 4s, two par 5s. Long, with drops of 20–35 m on the signature holes, rock outcrops, dry washes, and hardpan that skips. A drop comes down as an escarpment, not a staircase: a lip, one or two cliff bands, ledges of different widths, and talus at the foot, different on each hole.
 
 Length by par, from the pro tee, along the path: par 3 is 65–140 m, par 4 is 145–250 m, par 5 is 255–370 m. Downhill holes can run long; uphill holes short. The am tee is 12–25% shorter.
 
@@ -820,7 +820,7 @@ Also:
 - **Golfers.** With the skilled persona on Amateur, each golfer's mean over the three original courses is within 1.5 strokes of the roster mean. Each golfer leads the roster in at least one stat.
 - **Analog and 3-click.** For the same persona the two mechanics score within 2 strokes of each other.
 - **Wind.** Windy adds 2–6 strokes on the links and 3 or fewer in the forest. Stag Moor in calm air scores 2–8 strokes better than in its own default wind.
-- **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa. The ladder and its two steps are read on the mean over the three seeds: one 40-round cell has a standard error near 0.6 strokes, so a single seed's gap between two courses carries most of a stroke of noise.
+- **Courses.** Mean score to par ranks Foundry Park, Saltgrass, Cedar Hollow, Copper Mesa, then Stag Moor, easiest to hardest, each in its default wind. Foundry Park sits at least a stroke below Saltgrass, and Stag Moor at least a stroke above Copper Mesa. The ladder and its two steps hold on each of the record's three seeds, not only on their mean. One 40-round cell has a standard error near 0.6 strokes, so a single seed's gap between two courses carries most of a stroke of noise, and a step that only just clears a stroke on one seed can dip under it when either course is next changed; the record's panel of twelve more seeds says how much room a step really has.
 
 Tune `TUNING` first. Change course data when a single hole is the outlier. Change physics only when the physics is wrong.
 

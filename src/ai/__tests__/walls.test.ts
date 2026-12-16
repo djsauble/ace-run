@@ -348,3 +348,19 @@ describe('the caddie close to a wall', () => {
     expect(planShot(ctx).prediction.rest.z).toBeLessThan(-141);
   }, 60_000);
 });
+
+describe('a plan near walls', () => {
+  // The look from a spot is cached per hole on first use. A plan must not depend on which spots
+  // earlier plans (this turn's, another player's, an earlier round's) have already looked from.
+  it('is the same planned fresh, planned again, and planned after another lie on the hole', () => {
+    const key = (p: ReturnType<typeof planShot>) => ({ setup: p.setup, power: p.power, cost: p.cost, kind: p.kind });
+    // A low wall 13.5 m short of the basket, thrown over from the tee.
+    const fresh = key(planShot(ctxFor(world([across(76.5, 1.5)]), 0, 0, true)));
+    const w = world([across(76.5, 1.5)]);
+    planShot(ctxFor(w, 0, -15));
+    const after = key(planShot(ctxFor(w, 0, 0, true)));
+    const again = key(planShot(ctxFor(w, 0, 0, true)));
+    expect(after).toEqual(fresh);
+    expect(again).toEqual(fresh);
+  }, 60_000);
+});

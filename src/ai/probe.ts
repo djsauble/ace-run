@@ -601,8 +601,9 @@ function treeRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, center: number,
     if (wallSide.pR > normalTail(zR)) { pR = wallSide.pR; eR = wallSide.right; }
     sideBias = wallSide.pR - wallSide.pL;
     anyWall = 1 - (1 - wallSide.pL) * (1 - wallSide.pR) * (1 - wallOver.p) * (1 - runout);
+    // With no wall on either side, wallSide's points are an earlier path's.
     const at = sideBias > 0 ? wallSide.right : wallSide.left;
-    sideAt = dist2D(ctx.lie.position.x, ctx.lie.position.z, at.x, at.z);
+    sideAt = sideBias !== 0 ? dist2D(ctx.lie.position.x, ctx.lie.position.z, at.x, at.z) : 0;
   }
   for (const [z, e, po] of [[zL, eL, pL], [zR, eR, pR]] as const) {
     if (!e) continue;
@@ -843,8 +844,6 @@ function wallRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, base: number, k
   pathWalls(info, pts, n, k);
   const pv = wallOver.p, vx = wallOver.x, vz = wallOver.z;
   let loss = 0;
-  // A throw that meets the wall it was to go over drops at its foot.
-  if (pv >= 0.003) loss += pv * Math.max(0, expectedStrokes(info, vx, vz) + wallFootLoss(info, vx, vz) + t.wallHitLoss - base);
   // Round the landing: a throw that comes down a little long or short, or to one side, into a wall
   // standing on the ground there, or slides on into one. Each box is met by the landings that fall
   // across its width and, along the line, from a slide short of it to a little past it, where a
@@ -912,6 +911,10 @@ function wallRisk(ctx: CaddieContext, info: FieldInfo, p: Probe, base: number, k
       if (runout >= 0.003) loss += runout * Math.max(0, expectedStrokes(info, bx, bz) + wallFootLoss(info, bx, bz) + t.wallHitLoss - base);
     }
   }
+  // Priced only once the landing has read pathWalls' stamps: a spot whose look is not cached yet
+  // restamps the boxes it looks past, which would make the plan depend on what was planned before.
+  // A throw that meets the wall it was to go over drops at its foot.
+  if (pv >= 0.003) loss += pv * Math.max(0, expectedStrokes(info, vx, vz) + wallFootLoss(info, vx, vz) + t.wallHitLoss - base);
   return loss;
 }
 

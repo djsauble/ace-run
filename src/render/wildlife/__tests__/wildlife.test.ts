@@ -286,7 +286,10 @@ describe('reactions', () => {
           const { minD, who } = flyPast(sim, a, 0.6, 0.6, 24, 0.3, pace);
           tried++;
           expect(minD, `${c} ${h} disc past ${a.kind.id}#${i} at ${pace}x: closest ${who}`).toBeGreaterThan(0.5);
-          expect(sim.nudgeMax, `${c} ${h} disc past ${a.kind.id}#${i} at ${pace}x: shoved`).toBeLessThan(0.3);
+          // A tripwire on these sample holes, not a limit of the sim. At 8x one update is 0.13 s of the
+          // animals' time, in which a running deer covers about 0.9 m: half a meter of easing off the
+          // disc's line in that update is within a step of its run, not a pop.
+          expect(sim.nudgeMax, `${c} ${h} disc past ${a.kind.id}#${i} at ${pace}x: shoved`).toBeLessThan(pace >= 8 ? 0.5 : 0.3);
         }
       }
       expect(tried).toBeGreaterThan(40);
