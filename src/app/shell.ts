@@ -8,6 +8,7 @@ import { buildHoleWorld, drawHoleMap } from '../course';
 import { COURSES, courseById } from '../courses';
 import { DISCS, GOLFERS } from '../data';
 import { createInput } from '../input';
+import { roomFromUrl } from '../net/protocol';
 import { createAudio, musicLevel } from '../audio';
 import { createUI, perfOverlay, SETTINGS_KEY } from '../ui';
 import type { Director, DirectorDeps, DirectorSnapshot, RoundOptions } from './api';
@@ -169,6 +170,16 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
 
   function leaveRound(): void {
     token++;
+    // An online round: leave the room too, so the others stop waiting on this screen.
+    const net = last?.opts.net;
+    if (net) {
+      last = null;
+      try {
+        net.leave();
+      } catch (err) {
+        console.warn('leaving the online room failed', err);
+      }
+    }
     try {
       director?.endRound();
     } catch (err) {
@@ -191,10 +202,29 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
     readyOnPlay = false;
     void beginRound(config, {});
   });
+  ui.on('startOnline', ({ config, link }) => {
+    readyOnPlay = false;
+    void beginRound(config, { net: link });
+  });
+  // After an online round: the round ends here, the room stays open.
+  ui.on('toLobby', () => {
+    token++;
+    last = null;
+    try {
+      director?.endRound();
+    } catch (err) {
+      errors.report(err, 'ending the round');
+    }
+    ui.hud.setVisible(false);
+    ui.holeCard(null);
+    audio.setMusic?.('menu');
+    ui.show('online');
+  });
   ui.on('resume', () => director?.resume());
   ui.on('quitToMenu', () => leaveRound());
   ui.on('restartRound', () => {
-    if (!last) return leaveRound();
+    // One screen cannot start an online round over for everyone.
+    if (!last || last.opts.net) return leaveRound();
     // Pause's Restart leaves the screen at 'none'; show the bar while the round rebuilds.
     void beginRound(last.config, last.opts);
   });
@@ -253,7 +283,8 @@ export function startApp(root: HTMLElement, startOpts: StartOptions = {}): void 
       errors.report(err, 'the quick-start URL');
     }
   } else {
-    ui.show('title');
+    // An invite link opens the room at once; any other visit starts at the title.
+    ui.show(roomFromUrl(location.href) ? 'online' : 'title');
     window.__READY__ = true;
     // Warm the director's code after the first paint, so Start does not wait on it.
     requestAnimationFrame(() => setTimeout(() => getDirector().catch((err) => console.warn('director failed to load', err)), 0));

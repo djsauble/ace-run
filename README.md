@@ -1,6 +1,6 @@
 # Ace Run
 
-A disc golf simulator for the browser. Real flight physics, five 18-hole courses, twelve golfers (eight on the roster, four friends), and local play for one to four. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
+A disc golf simulator for the browser. Real flight physics, five 18-hole courses, twelve golfers (eight on the roster, four friends), and play for one to four, on one screen or online. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
 
 ## Run it
 
@@ -26,6 +26,19 @@ Play (or Practice) opens Setup: the course, the holes, the mode, the wind, the t
 - **Mouse.** Clicks act as the keyboard: Join, the arrows, Ready, and Start round.
 
 The lobby remembers each slot's golfer and options for next time, but everyone presses to join every time. Play again and Restart keep the same players. In the round, the player chip names the device whose turn it is, and that controller buzzes as the turn starts (when Rumble is on in Settings).
+
+## Playing online
+
+Play online is a round with friends, each on their own screen. There is no server and no account: the browsers connect to each other.
+
+- **Host.** Play online opens Setup, then the room. The room shows a link. Copy it and send it to up to three friends.
+- **Join.** Open the link. It lands in the room, where each player picks their own golfer, swing, difficulty, tee, and name, then presses Ready.
+- **Start.** The host starts once every guest is ready. Match play takes two players, skins two to four, stroke play one to four. Practice stays a one-screen thing.
+- **The round.** Each player throws on their own screen, on whichever device they last touched in the room. Everyone else sees the golfer turn as the aim moves, then the swing and the same flight. Pause stops only your own screen; the others play on, and your screen catches up.
+- **Leaving.** If someone closes the tab or quits, the round goes on: the player in the lowest seat still there plays for them, pass-and-play style. Nobody can come back into a round under way.
+- **Again.** Results offer Back to the room. The room stays open, so the same people ready up and the host starts another round. A different course means a new room.
+
+How it connects: the browsers find each other through public Nostr relays (the [Trystero](https://github.com/dmotz/trystero) library), then talk directly over WebRTC, encrypted with the room code. Only that introduction touches a relay; throws go straight from player to player. A network that blocks direct connections (some offices and phone hotspots) can keep two players from meeting, and the room then says so. The game stays a static site, so GitHub Pages hosts all of it.
 
 ## Controls
 
@@ -91,6 +104,7 @@ The rest: `course` (foundry-park, saltgrass-links, cedar-hollow, copper-mesa, st
 | `npm run validate` | Check every course |
 | `npm run playtest -- ...` | Bot rounds, with balance tables |
 | `npm run e2e` | Full-browser playthroughs, with screenshots |
+| `npm run e2e:online` | An online round in headless Chrome: a host and a guest play a hole on two pages, agree on the card, play again, and one drops. Offline by default (`?net=local` joins pages of one browser); `--network` uses the real connection between two browser profiles |
 | `node tools/audio-capture.mjs capture --url "/?quick=1&course=cedar-hollow&holes=1" --out <dir>` | Record each audio bus in headless Chrome and measure it for throbs, wobbles, retriggers, and audible loops. Also `offline`, `analyze`, `selftest`, and `compare` (see the file's header) |
 | `node tools/hitch.mjs --target before=root:<checkout> --target after=root:. --runs 8 --out shots/hitch.json` | Play a hole, its summary, and the next flyover with bots in headless Chrome, GPU on and frame-rate limit off, and list every frame over 20 ms by moment (flyover, next hole, early flight, impact, turn start) with the main-thread jobs in it. Frame times are main-thread time, with the wait for a GPU process that has fallen behind measured apart (`--no-drain` turns that off). Targets interleave; `--courses`, `--threshold`, and `--report <json>` are in the file's header |
 | `npm run portraits` | Render the roster's menu portraits into `public/golfers/<id>/portrait.png` |

@@ -11,7 +11,7 @@ import { angleDiff, clamp, degToRad, dirToHeading, dist2D, headingToDir, wrapAng
 import { hashSeed } from '../core/rng';
 import type {
   BotPersona, CameraShot, CaddieContext, CourseDef, DeviceId, DeviceState, DifficultyDef, DiscDef, FlightEvent, FlightPrediction, GameRenderer, GolferDef,
-  DiscView, LieInfo, MeterTrack, PlayerConfig, Quat, RoundConfig, RoundEngine, ShotSetup, ShotType, Standing, SwingContext,
+  DiscView, LieInfo, MeterTrack, PlayerConfig, Quat, RemoteAim, RemoteThrow, RoundConfig, RoundEngine, RoundLink, ShotSetup, ShotType, Standing, SwingContext,
   SwingInput, SwingResult, SwingState, ThrowOutcome, ThrowResult, ThrowStyle, TurnInfo, Vec2, Vec3, WindField, HoleWorld,
 } from '../core/types';
 import { buildHoleWorldSliced } from '../course/world';
@@ -82,6 +82,8 @@ const AIM = {
   /** A solved tick stands until the aim turns this far from where it was solved. */
   resolveTurnRad: degToRad(10),
 };
+/** A person's aim goes to the other screens of an online round at most this often (ms). */
+const AIM_SHARE_MS = 120;
 /** Solves kept for previewStats().solveLog. */
 const SOLVE_LOG = 400;
 
@@ -226,6 +228,19 @@ class RoundDirector implements Director {
   private stageT = 0;
   private standings: Standing[] = [];
   private windFields = new Map<string, WindField>();
+
+  // Online (see RoundLink). Null on a one-screen round.
+  private link: RoundLink | null = null;
+  /** Throws resolved this round: the number of the next one, the same on every screen. */
+  private throwSeq = 0;
+  /** The turn in hand is being played back from another screen's throw. */
+  private watching = false;
+  private remoteThrow: RemoteThrow | null = null;
+  private remoteAim: RemoteAim | null = null;
+  /** The seat in hand was on another screen earlier this turn. */
+  private wasAway = false;
+  private aimSentAt = 0;
+  private aimSentKey = '';
 
   // Turn and aim.
   private turnInfo: TurnInfo | null = null;
@@ -458,7 +473,7 @@ class RoundDirector implements Director {
     // The swing waits for the player: its wall clock stops here and starts again on resume, and the
     // meter's tracks stop so the compositor holds it still meanwhile.
     this.swingAtMs = null;
-    if (this.stage === 'swing' && this.seat && !this.seat.persona) {
+    if (this.stage === 'swing' && this.seat && !this.scripted(this.seat)) {
       this.meterTracks.power = this.meterTracks.marker = null;
       this.restampMeter = true;
       this.writeHud('swing');
@@ -477,7 +492,7 @@ class RoundDirector implements Director {
     // or move on, so the round sits this frame out.
     this.resumeHold = true;
     const seat = this.seat;
-    if (this.stage === 'swing' && seat && !seat.persona && voidSwingOnResume(seat.cfg.swing, seat.swing.state.phase)) {
+    if (this.stage === 'swing' && seat && !this.scripted(seat) && voidSwingOnResume(seat.cfg.swing, seat.swing.state.phase)) {
       seat.swing.cancel();
       // tickSwing goes back to aim on the cancel; the stick may still be held back from before.
       this.swingGuard.arm();
@@ -536,6 +551,8 @@ class RoundDirector implements Director {
     this.roundOverFired = false;
     this.lastOutcome = null;
     this.retries = 0;
+    this.link = opts.net ?? null;
+    this.throwSeq = 0;
     this.nextWorldIndex = -1;
     this.nextWorld = null;
     this.nextBuilt = null;
@@ -716,6 +733,11 @@ class RoundDirector implements Director {
     this.isPaused = false;
     this.stage = 'idle';
     this.engine = null;
+    // The shell leaves the room; a round that only ended here leaves the link to whoever holds it.
+    this.link = null;
+    this.watching = false;
+    this.remoteThrow = null;
+    this.remoteAim = null;
     this.seats = [];
     this.turnInfo = null;
     this.seat = null;
@@ -733,6 +755,8 @@ class RoundDirector implements Director {
 
   private tick(dt: number): void {
     const st = this.stage;
+    const notice = this.link?.takeNotice();
+    if (notice) this.deps.ui.callout(notice, 'neutral');
     if (st === 'outcome' || (st === 'aim' && performance.now() - this.aimAtMs > AIM_QUIET_MS)) this.stepNextWorld(BUILD_SLICE_MS);
     switch (st) {
       case 'intro': return this.tickIntro(dt);
@@ -757,7 +781,7 @@ class RoundDirector implements Director {
     const st = this.stage;
     this.ace?.holdResolution(st === 'swing' || st === 'throw' || (st === 'flight' && this.flightT < HOLD_RESOLUTION_FLIGHT_S));
     // A person timing the needle comes before the scene when the GPU cannot give both every frame.
-    this.ace?.meterFirst(st === 'swing' && !!this.seat && !this.seat.persona);
+    this.ace?.meterFirst(st === 'swing' && !!this.seat && !this.scripted(this.seat));
     scene.frame(dt, e ? e.windState() : CALM);
     // Wildlife calls and wingbeats; dropped while the golfer swings.
     pumpWildlifeSounds(scene.hole, this.deps.audio, scene.threeCamera, st === 'swing' || st === 'throw');
@@ -864,6 +888,11 @@ class RoundDirector implements Director {
     this.look.pitch = 0;
     this.announced = false;
     this.bot = null;
+    this.watching = false;
+    this.remoteThrow = null;
+    this.remoteAim = null;
+    this.wasAway = false;
+    this.aimSentKey = '';
     this.swingState = null;
     this.swingGuard.arm();
 
@@ -1158,7 +1187,7 @@ class RoundDirector implements Director {
     this.swingAtMs = null;
     this.aimAtMs = performance.now();
     if (this.orphaned(seat)) this.sayOrphaned(seat);
-    if (!seat.persona && seat.cfg.swing === 'analog') this.armAnalog(seat);
+    if (!seat.persona && !this.away(seat) && seat.cfg.swing === 'analog') this.armAnalog(seat);
     if (this.prediction) this.applyPrediction(this.prediction);
     this.placeGolfer(true);
     // The flyover was cut short: the rest of the map's ground now, as its first draw would have.
@@ -1193,6 +1222,9 @@ class RoundDirector implements Director {
     if (seat.persona) {
       this.stageT += dt * this.timeScale;
       if (this.bot && (this.stageT >= PACE.botAimS || pressedNext(this.deps.input.any()))) this.startBotSwing();
+    } else if (this.watchAway(seat)) {
+      // Played on another screen: the swing started from its throw, or the turn waits for it.
+      if (this.stage !== 'aim') return;
     } else {
       if (this.orphaned(seat) && !this.takeOver(seat)) {
         this.orphanS -= dt;
@@ -1201,6 +1233,7 @@ class RoundDirector implements Director {
       const dev = this.deps.input.device(seat.cfg.device);
       this.readAim(dev, seat, dt);
       if (this.stage !== 'aim') return;
+      this.shareAim(seat);
     }
     this.updatePreview();
     if (this.poseDirty) {
@@ -1210,6 +1243,84 @@ class RoundDirector implements Director {
     this.holdDisc();
     this.setAimCamera();
     this.writeHud('aim');
+  }
+
+  /* ───────────────────────────── Online ───────────────────────────── */
+
+  /** A person's seat that another screen plays right now. */
+  private away(seat: Seat): boolean {
+    return !seat.persona && !!this.link?.remote(seat.index);
+  }
+
+  /** The swing and flight in hand are played back, not read from a device: a bot's, or another screen's throw. */
+  private scripted(seat: Seat): boolean {
+    return !!seat.persona || this.watching;
+  }
+
+  /**
+   * One aim frame of a seat on an online round. True while the turn is another screen's: its throw
+   * has come and the swing is under way, or the turn waits for it and follows the aim sent ahead.
+   * False when this screen plays the seat. A throw that has arrived always wins, even for a seat just
+   * inherited: its owner threw before they left.
+   */
+  private watchAway(seat: Seat): boolean {
+    const link = this.link;
+    if (!link) return false;
+    const t = link.takeThrow(this.throwSeq);
+    if (t) {
+      if (t.seat !== seat.index) throw new Error('This screen fell out of step with the other players.');
+      this.remoteThrow = t;
+      this.watching = true;
+      // The plan, should it still be out, must not replace what was thrown.
+      this.planId = -1;
+      this.planning = false;
+      this.cancelPending();
+      this.setup = { ...t.setup };
+      this.tickPower = clamp(t.swing.power, 0.05, 1);
+      this.bot = { setup: { ...t.setup }, swing: { ...t.swing }, powerTarget: this.tickPower, note: '' };
+      this.caddieNote = '';
+      this.placeGolfer(true);
+      this.startBotSwing();
+      return true;
+    }
+    if (!link.remote(seat.index)) {
+      if (this.wasAway) {
+        // Inherited from a player who left: this screen's device plays it from here, as a takeover does.
+        this.wasAway = false;
+        this.swingGuard.arm();
+        this.swingAtMs = null;
+        if (seat.cfg.swing === 'analog') this.armAnalog(seat);
+      }
+      return false;
+    }
+    this.wasAway = true;
+    const a = link.aim(this.throwSeq);
+    if (a && a !== this.remoteAim) {
+      this.remoteAim = a;
+      this.setup = { ...a.setup };
+      if (a.power !== null && Number.isFinite(a.power)) this.tickPower = clamp(a.power, 0.05, 1);
+      // Theirs now: the caddie's plan, should it land later, must not turn the golfer back.
+      this.setupTouched = true;
+      this.caddieNote = '';
+      this.previewDirty = true;
+      this.poseDirty = true;
+    }
+    return true;
+  }
+
+  /** Send this screen's aim to the others when it has changed, so they see the golfer turn and the line move. */
+  private shareAim(seat: Seat): void {
+    const link = this.link;
+    const s = this.setup;
+    if (!link || !s) return;
+    const now = performance.now();
+    if (now - this.aimSentAt < AIM_SHARE_MS) return;
+    const power = this.tickPower;
+    const key = `${s.discId}|${s.style}|${s.shot}|${s.heading.toFixed(4)}|${s.hyzerDeg}|${s.launchDeg}|${s.noseDeg}|${power === null ? '' : power.toFixed(3)}`;
+    if (key === this.aimSentKey) return;
+    this.aimSentKey = key;
+    this.aimSentAt = now;
+    link.sendAim(this.throwSeq, seat.index, { setup: { ...s }, power });
   }
 
   private readAim(dev: DeviceState, seat: Seat, dt: number): void {
@@ -1400,7 +1511,7 @@ class RoundDirector implements Director {
    */
   private tickWanted(s: ShotSetup): SolveSpec | null {
     const a = this.advice;
-    if (!a || !this.seat || this.seat.persona) return null;
+    if (!a || !this.seat || this.seat.persona || this.away(this.seat)) return null;
     if (this.caddieOwn(s)) {
       if (this.tickSolved || this.tickPower !== a.power || this.pendingSetup) this.useCaddieTick();
       return null;
@@ -1645,7 +1756,7 @@ class RoundDirector implements Director {
     this.meterTracks.power = this.meterTracks.marker = null;
     this.swingOriginMs = this.swingLockMs = NaN;
     const seat = this.seat;
-    if (seat && !seat.persona) this.stampMeter(seat.swing, st);
+    if (seat && !this.scripted(seat)) this.stampMeter(seat.swing, st);
   }
 
   /**
@@ -1692,7 +1803,8 @@ class RoundDirector implements Director {
     const s = this.setup!;
     const scene = this.scene!;
     let st: SwingState;
-    if (seat.persona) {
+    const scripted = this.scripted(seat);
+    if (scripted) {
       const hurry = heldNext(this.deps.input.any()) ? PACE.hurry : 1;
       st = this.replay.update(dt * this.timeScale * hurry);
     } else {
@@ -1713,7 +1825,7 @@ class RoundDirector implements Director {
       // The reach-back follows the meter up to the lock, then finishes on its own while the marker
       // runs to the line. The character's forward motion only meets the release point from a full
       // reach-back: from a short one it holds the stopped pose and the disc leaves from thin air.
-      this.sinceLock += seat.persona ? dt * this.timeScale : dt;
+      this.sinceLock += scripted ? dt * this.timeScale : dt;
       const from = clamp(st.lockedPower, 0, 1);
       const k = clamp(this.sinceLock / PACE.backFillS, 0, 1);
       g?.setThrowPose(s.style, s.shot, 'backswing', from + (1 - from) * k * k * (3 - 2 * k));
@@ -1731,12 +1843,12 @@ class RoundDirector implements Director {
       this.enterAim();
       return;
     }
-    if (st.phase === 'done' && st.result && (!seat.persona || this.replay.finished)) {
+    if (st.phase === 'done' && st.result && (!scripted || this.replay.finished)) {
       if (st.result.quality === 'perfect') {
         this.deps.audio.play('meterPerfect', { intensity: 0.8 });
         this.rumble(seat, 0.35, 70);
       }
-      this.launch(seat.persona ? this.bot!.swing : st.result);
+      this.launch(scripted ? this.bot!.swing : st.result);
     }
   }
 
@@ -1769,7 +1881,13 @@ class RoundDirector implements Director {
     // light; startFlight runs it here instead if the answer is not back in time.
     this.result = null;
     this.throwArgs = job;
-    this.throwJob = this.previews?.simulate(job) ?? -1;
+    if (this.watching && this.remoteThrow) {
+      // Thrown on another screen: the flight it flew there is the flight, so every screen agrees on the lie.
+      this.result = this.remoteThrow.result;
+      this.throwJob = -1;
+    } else {
+      this.throwJob = this.previews?.simulate(job) ?? -1;
+    }
     this.swingResult = swing;
     this.thrownSetup = s;
     seat.last = { ...s };
@@ -1820,6 +1938,8 @@ class RoundDirector implements Director {
     const scene = this.scene!;
     const r = this.takeResult();
     const s = this.thrownSetup!;
+    // Thrown here: the other screens of an online round replay the swing and fly this same flight.
+    if (this.link && !this.scripted(seat)) this.link.sendThrow(this.throwSeq, { seat: seat.index, setup: s, swing: this.swingResult!, result: r });
     this.stage = 'flight';
     this.flightT = 0;
     this.flightEnd = throwDuration(r);
@@ -1934,7 +2054,7 @@ class RoundDirector implements Director {
   }
 
   private rumble(seat: Seat, strength: number, ms: number): void {
-    if (!this.deps.settings.rumble || seat.persona || seat.cfg.device === 'kbm') return;
+    if (!this.deps.settings.rumble || seat.persona || seat.cfg.device === 'kbm' || this.watching || this.away(seat)) return;
     this.deps.input.rumble(seat.cfg.device, strength, ms);
   }
 
@@ -1950,6 +2070,7 @@ class RoundDirector implements Director {
     scene.hole?.setDisc?.(null);
     scene.hole?.setPace?.(1);
     const o = e.resolveThrow(this.thrownSetup!, this.swingResult!, r);
+    this.throwSeq++;
     this.lastOutcome = o;
     this.outcomeLie = o.newLie;
     this.refreshStandings();
@@ -2028,16 +2149,18 @@ class RoundDirector implements Director {
     this.stageT += dt;
     const any = this.deps.input.any();
     const practice = this.config!.mode === 'practice';
-    if (practice && !seat.persona && this.deps.input.device(seat.cfg.device).pressed('retry')) {
+    if (practice && !this.scripted(seat) && this.deps.input.device(seat.cfg.device).pressed('retry')) {
       this.retry();
       return;
     }
     this.writeHud('result');
     if (this.reactionClip && this.stageT >= this.chainsBeatS(seat)) this.cutToReaction(seat);
-    const auto = seat.persona || this.deps.settings.fastPlay;
+    // Another screen's throw moves on by itself, as a bot's does: its player is already walking.
+    const scripted = this.scripted(seat);
+    const auto = scripted || this.deps.settings.fastPlay;
     const autoAfter = this.reactionAt >= 0
-      ? this.reactionAt + (seat.persona ? REACTION_PACE.holdBotS / this.timeScale : REACTION_PACE.holdFastS)
-      : PACE.outcomeAutoS / (seat.persona ? this.timeScale : 1);
+      ? this.reactionAt + (scripted ? REACTION_PACE.holdBotS / this.timeScale : REACTION_PACE.holdFastS)
+      : PACE.outcomeAutoS / (scripted ? this.timeScale : 1);
     // A click on Next during the grace is kept until the grace is over.
     const next = this.stageT >= PACE.outcomeGraceS && (pressedNext(any) || takeHudNext(this.deps.ui));
     if (next || (auto && this.stageT >= autoAfter)) this.advance();
@@ -2045,7 +2168,7 @@ class RoundDirector implements Director {
 
   /** How long a make stays on the chains before the cut to the golfer. */
   private chainsBeatS(seat: Seat): number {
-    if (seat.persona) return REACTION_PACE.chainsBotS / this.timeScale;
+    if (this.scripted(seat)) return REACTION_PACE.chainsBotS / this.timeScale;
     return this.deps.settings.fastPlay ? REACTION_PACE.chainsFastS : REACTION_PACE.chainsS;
   }
 
@@ -2288,7 +2411,8 @@ class RoundDirector implements Director {
     vm.player.toPar = standingOf(this.standings, seat.index)?.toPar ?? 0;
     vm.player.throwNumber = t.throwNumber;
     vm.player.forScore = t.forScore;
-    vm.player.deviceLabel = seat.deviceLabel;
+    const away = this.watching || this.away(seat);
+    vm.player.deviceLabel = away ? 'Online' : seat.deviceLabel;
     // After a throw the lie panel shows what is left.
     writeLie(vm, phase === 'result' ? this.outcomeLie ?? t.lie : this.lie!, t.isPutt);
     if (phase === 'result' && this.lastOutcome) vm.lie.distanceM = this.lastOutcome.distanceLeftM;
@@ -2309,13 +2433,14 @@ class RoundDirector implements Director {
     vm.makeChance = phase === 'aim' || phase === 'swing' ? this.makeChanceFor(s) : null;
     vm.swing = phase === 'swing' ? this.swingState : null;
     // A bot's replay runs on the game clock, which fast-forward changes, so the HUD draws it as it comes.
-    vm.meterTracks = phase === 'swing' && !seat.persona ? this.meterTracks : null;
+    vm.meterTracks = phase === 'swing' && !this.scripted(seat) ? this.meterTracks : null;
     vm.powerTarget = phase === 'swing' || phase === 'aim' ? this.tickPower : null;
     vm.flight = phase === 'flight' || phase === 'result' ? hud.flight : null;
     vm.standings = this.standings;
-    vm.caddieNote = phase === 'aim' ? this.caddieNote : '';
+    vm.caddieNote = phase === 'aim' && !away ? this.caddieNote : '';
     const mech = seat.cfg.swing;
-    if (seat.persona) vm.hints = phase === 'result' ? HINTS.result(false) : HINTS.watch;
+    if (away && phase === 'aim') vm.hints = HINTS.none;
+    else if (seat.persona || away) vm.hints = phase === 'result' ? HINTS.result(false) : HINTS.watch;
     else if (phase === 'aim') vm.hints = HINTS.aim(mech, seat.cfg.device !== 'kbm');
     else if (phase === 'swing') vm.hints = HINTS.swing(mech, this.swingState?.phase ?? 'ready', seat.cfg.device !== 'kbm');
     else if (phase === 'flight') vm.hints = HINTS.flight;
@@ -2355,7 +2480,7 @@ class RoundDirector implements Director {
     const { input, ui } = this.deps;
     const dropped: DeviceId[] = [];
     for (const s of this.seats) {
-      if (s.persona || s.cfg.device === 'kbm') continue;
+      if (s.persona || s.cfg.device === 'kbm' || this.away(s)) continue;
       const now = input.device(s.cfg.device).connected;
       if (s.connected && !now && !dropped.includes(s.cfg.device)) dropped.push(s.cfg.device);
       s.connected = now;
@@ -2376,7 +2501,7 @@ class RoundDirector implements Director {
 
   /** A person's seat whose controller is gone: nothing can play the turn until it comes back or another device takes it. */
   private orphaned(seat: Seat): boolean {
-    return !seat.persona && seat.cfg.device !== 'kbm' && !this.deps.input.device(seat.cfg.device).connected;
+    return !seat.persona && !this.away(seat) && seat.cfg.device !== 'kbm' && !this.deps.input.device(seat.cfg.device).connected;
   }
 
   private sayOrphaned(seat: Seat): void {

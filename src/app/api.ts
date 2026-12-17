@@ -1,4 +1,4 @@
-import type { AudioEngine, BotPersona, GameRenderer, InputManager, RoundConfig, Settings, UI } from '../core/types';
+import type { AudioEngine, BotPersona, GameRenderer, InputManager, RoundConfig, RoundLink, Settings, UI } from '../core/types';
 
 export interface DirectorDeps {
   canvas: HTMLCanvasElement;
@@ -18,6 +18,8 @@ export interface RoundOptions {
   timeScale?: number;
   /** Testing aid: start the first hole with every player lying this far from the basket, on the fairway path. */
   startDistanceM?: number;
+  /** An online round: the line to the other screens. Seats it calls remote are played there. */
+  net?: RoundLink | null;
 }
 
 export type DirectorStage =

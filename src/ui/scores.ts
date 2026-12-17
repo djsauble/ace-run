@@ -251,6 +251,11 @@ export function resultsScreen(ctx: UiCtx): Screen {
   const cardWrap = h('div', 'card-wrap');
   const statsWrap = h('div', 'stats-wrap');
   const again = button(nav, 'Play again', () => {
+    if (ctx.online.round) {
+      // The room is still open: back to it, where the host starts the next round.
+      ctx.emit('toLobby', undefined);
+      return;
+    }
     ctx.show('loading');
     ctx.emit('restartRound', undefined);
   });
@@ -307,6 +312,7 @@ export function resultsScreen(ctx: UiCtx): Screen {
         const stats = ctx.round.stats;
         statsWrap.replaceChildren(stats && stats.length === card.rows.length ? statsTable(card.mode, card, stats) : h('p', 'stats__none', 'No stats for this round.'));
       }
+      setText(again.el, ctx.online.round ? 'Back to the room' : 'Play again');
       nav.focus(again.item);
     },
     back() {

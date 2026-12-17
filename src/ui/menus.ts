@@ -55,6 +55,7 @@ export function titleScreen(ctx: UiCtx): Screen {
 export interface MainActions {
   play(): void;
   practice(): void;
+  online(): void;
 }
 
 export function mainScreen(ctx: UiCtx, actions: MainActions): Screen {
@@ -64,7 +65,8 @@ export function mainScreen(ctx: UiCtx, actions: MainActions): Screen {
   const list = h('div', 'main__list');
   const blurb = h('p', 'main__blurb');
   const items: { label: string; blurb: string; act: () => void }[] = [
-    { label: 'Play', blurb: 'A round for one to four. Pick a course and go.', act: actions.play },
+    { label: 'Play', blurb: 'A round for one to four on this screen. Pick a course and go.', act: actions.play },
+    { label: 'Play online', blurb: 'Host a round and send friends the link. Everyone plays on their own screen.', act: actions.online },
     { label: 'Practice', blurb: 'One player, no pressure. Retry any throw.', act: actions.practice },
     { label: 'Settings', blurb: 'Units, graphics, sound, and pace of play.', act: () => ctx.show('settings') },
     { label: 'Controls', blurb: 'Every binding, for keyboard and for gamepad.', act: () => ctx.show('controls') },
@@ -277,7 +279,8 @@ export function pauseScreen(ctx: UiCtx): Screen {
   };
   const ask = (what: 'restart' | 'quit') => {
     pending = what;
-    setText(confirmText, what === 'quit' ? 'Quit this round? The scores go with it.' : 'Start this round over? The scores reset.');
+    const quit = ctx.online.round ? 'Leave this round? The others play on, and one of them plays your throws.' : 'Quit this round? The scores go with it.';
+    setText(confirmText, what === 'quit' ? quit : 'Start this round over? The scores reset.');
     setText(yes.el, what === 'quit' ? 'Quit' : 'Restart');
     list.hidden = true;
     confirmBox.hidden = false;
@@ -291,12 +294,13 @@ export function pauseScreen(ctx: UiCtx): Screen {
     nav.focusFirst();
     ctx.hintsChanged();
   };
+  const restart = button(nav, 'Restart round', () => ask('restart'));
   const buttons = [
     button(nav, 'Resume', resume),
     button(nav, 'Scorecard', () => ctx.show('scorecard')),
     button(nav, 'Settings', () => ctx.show('settings')),
     button(nav, 'Controls', () => ctx.show('controls')),
-    button(nav, 'Restart round', () => ask('restart')),
+    restart,
     button(nav, 'Quit to menu', () => ask('quit')),
   ];
   for (const b of buttons) list.append(b.el);
@@ -320,6 +324,9 @@ export function pauseScreen(ctx: UiCtx): Screen {
     nav,
     enter(from) {
       if (pending) cancelAsk();
+      // One screen cannot start everyone's round over, and the others do not stop while this one is paused.
+      restart.el.hidden = ctx.online.round;
+      setText(title, ctx.online.round ? 'Paused here' : 'Paused');
       if (from === 'none' || !nav.current()) nav.focusFirst();
       else nav.ensure();
     },

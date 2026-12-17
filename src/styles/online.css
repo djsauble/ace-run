@@ -1,0 +1,195 @@
+/*
+ * The online room (src/ui/online.ts). Same rules as the rest: three colors, solid panels, firm
+ * rules, nothing that moves.
+ */
+
+.online__lead {
+  font-size: 19px;
+  color: var(--paper-dim);
+  margin-top: 4px;
+}
+
+.online {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 40px;
+}
+
+.online__me,
+.online__room {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.online__h {
+  font-size: 17px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--paper-dim);
+  border-bottom: var(--rule) solid var(--paper);
+  padding-bottom: 4px;
+}
+
+.online__card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.online__portrait {
+  width: 72px;
+  height: 96px;
+}
+
+.online__portrait .golfer__mono {
+  font-size: 32px;
+}
+
+.online__id {
+  min-width: 0;
+}
+
+.online__gname {
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.online__gmeta,
+.online__device,
+.online__sub {
+  font-size: 16px;
+  color: var(--paper-dim);
+}
+
+.online__me .row.is-disabled {
+  opacity: 0.55;
+}
+
+.online__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.online__invite {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.online__linkrow {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+/* Paper on ink, selectable: the one thing on this screen meant to be carried somewhere else. */
+.online__link {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 18px;
+  font-variant-numeric: lining-nums tabular-nums;
+  background: var(--paper);
+  color: var(--ink);
+  border: var(--rule) solid var(--paper);
+  border-radius: 2px;
+  padding: 8px 12px;
+  user-select: text;
+}
+
+.online__linkrow .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.online__players {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.online__player {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  min-height: 60px;
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+/* The seat's number in the player's color, as the couch lobby and the HUD chip show it. */
+.online__num {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  background: var(--pc);
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.online__pid {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.online__pname {
+  font-size: 22px;
+  line-height: 1.15;
+}
+
+.online__psub {
+  font-size: 16px;
+  color: var(--paper-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.online__pstate {
+  font-size: 17px;
+  padding: 2px 10px;
+  border: 1px solid var(--ink-soft);
+  border-radius: 2px;
+}
+
+.online__player.is-ready .online__pstate {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.online__player.is-open {
+  color: var(--paper-dim);
+}
+
+.online__player.is-open .online__num {
+  background: transparent;
+  color: var(--paper-dim);
+  border: 1px solid var(--ink-soft);
+}
+
+.online__player.is-open .online__pstate {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .online {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    overflow-y: auto;
+  }
+}

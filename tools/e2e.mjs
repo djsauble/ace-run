@@ -1650,7 +1650,7 @@ const SCENARIOS = {
     await h.waitScreen('main');
     const counts = [];
     for (let i = 0; i < 2; i++) {
-      await h.focusText(/^Play/, 'ArrowUp');
+      await h.focusText(/^Play$/, 'ArrowUp');
       await h.tap('Enter');
       await h.waitScreen('setup');
       await h.focusText(/^Next: players/);

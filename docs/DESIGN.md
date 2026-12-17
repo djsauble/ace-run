@@ -1,6 +1,6 @@
 # Ace Run — design
 
-A disc golf simulator for the browser. Real flight physics, five 18-hole courses, a roster of golfers, local multiplayer for one to four, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
+A disc golf simulator for the browser. Real flight physics, five 18-hole courses, a roster of golfers, multiplayer for one to four on one screen or online, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
 
 This document is the source of truth for the build. `src/core/types.ts` holds the frozen contracts. Read both in full before you write code.
 
@@ -22,7 +22,8 @@ This document is the source of truth for the build. `src/core/types.ts` holds th
 - Modes: stroke play, match play, skins, and practice. One to four players, pass-and-play, each on their own device and difficulty.
 - Throws: backhand, forehand, tomahawk, thumber. Shots: drive, approach, roller, putt.
 - Input: keyboard and mouse, or any standard gamepad. Menus work with all of them.
-- No network play, no career mode, no CPU opponents in v1. Bots exist for playtests only.
+- Online play for the same one to four, each on their own screen, with no server: the browsers connect to each other from a shared link (§17).
+- No career mode, no CPU opponents in v1. Bots exist for playtests only.
 
 ## 2. Conventions
 
@@ -87,6 +88,7 @@ One owner per file. Do not edit files you do not own. If another module blocks y
 | `src/render/camera/*`, `src/render/fx/*` | camera-fx | Camera director, trails, aim arc, markers |
 | `src/ui/*`, `src/styles/*` | ui | Menus, HUD, scorecard |
 | `src/audio/*` | audio | Synth sound |
+| `src/net/*`, `src/ui/online.ts`, `tools/online-e2e.mjs` | online | Rooms, the invite link, and what crosses between screens |
 | `src/app/*`, `src/main.ts`, `index.html` | foundation, then integration | Boot and the director |
 | `src/debug/index.ts`, `tools/shot.mjs` | foundation | Debug scene runner, screenshot tool |
 | `src/debug/scenes/<owner>-*.ts` | each owner | That owner's debug scenes |
@@ -603,9 +605,10 @@ The camera director blends between `CameraShot`s, stays above the ground and out
 ### Screens
 
 - **Title.** The name, "Press any button."
-- **Main.** Play, Practice, Settings, Controls.
+- **Main.** Play, Play online, Practice, Settings, Controls.
 - **Setup.** The five courses as a list, easiest first, each with its difficulty in pips, over a card for one course (location and theme, par, length, difficulty, blurb, and a hole map of the signature hole). Moving the focus through the list previews a course on the card and changes nothing; confirm picks it, and the picked course is marked by more than color. Nobody changes course by walking past the list. Then holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, and gimme distance. Any device drives it. Its main button is "Next: players", where the focus starts. Every row keeps room for the picked course's mark, so the names stand in one column whichever course is picked, and stepping into the list from outside lands on the picked course.
 - **Players.** The lobby. Nobody picks a device from a list, because a person holding a controller cannot see its number. A device joins by pressing (A or Space) and takes the next of four slots; that controller buzzes, and a slot lights while its device has anything held. Each slot answers only to its own device, and everyone picks at once: golfer (friends first), then swing mechanic, difficulty, tee, and a name if wanted. Confirm readies a slot; when every joined slot is ready, the next confirm starts the round. One device can add more players for pass-and-play. Modes set limits: practice one, match play two, skins two to four, stroke play one to four. The lobby remembers each slot's last picks but never joins anyone by itself.
+- **Online.** The room before an online round. The host reaches it from Setup (opened by Play online, where practice is not offered); a guest lands on it by opening the invite link (`?room=<code>`). On the left, this player's own picks: golfer, swing, difficulty, tee, name. On the right, the invite link with a Copy button, and the seats in join order, each Host, Ready, Picking, or Open. A guest's main button is Ready, which locks their picks; the host's is Start round, live once every guest is ready and the mode has its players. Any device drives it, and the device last touched there is the one that plays the round. Back leaves the room; when the host leaves, the room closes for everyone. After a round the results lead back here with the same people.
 - **Loading.** A bar and a line of text.
 - **HUD.** Top left: hole, par, length; the player's name, score to par, throw number, and what the throw is for. Top right: wind arrow and speed; the mini map. Bottom left: the disc card with name, class, and flight numbers. Bottom center: lie, distance to the pin, elevation; the swing meter while swinging; the putt make chance. Bottom right: style, shot, hyzer, launch, and nose readouts, then control hints for the active device. During flight: distance, height, and speed. A standings strip for multiplayer. The map draws the bounds as a dashed line over dry ground only: the sea or a creek that runs on past the bounds gets no fence. Past the bounds it keeps a dimmed relief of the ground, easing out from the edge's own color, never a flat fill.
 - **Hole card, callouts, hole summary, scorecard, pause, results.** Results show the final table, a winner line, and each player's stats. The hole summary and the scorecard opened from it close only on confirm or a click, never on Back. While pause, the scorecard, or the summary is up, the HUD's bottom panels hide. Outcome lines lead with the score name when a hole ends, and name the miss after a poor or shanked swing ("Late. Shanked."). The scorecard measures from the am tee when every player plays it, otherwise from the pro tee.
@@ -682,6 +685,18 @@ The director (`src/app`) owns the frame loop and the sequence. It reads input, r
 7. **Pause** at any time: resume, scorecard, settings, controls, restart, quit.
 
 Hot-seat rules: show whose turn it is, in their color, and read only their device during aim and swing.
+
+### Online rounds
+
+An online round has no server. `src/net` joins up to four browsers in a room named by a six-character code, which the invite link carries. The browsers find each other through public relays and then talk directly (WebRTC data channels, by way of the Trystero library, loaded only when a room opens). `?net=local` swaps that for a BroadcastChannel between pages of one browser, for tests and for working offline.
+
+- **The lobby has one authority, the host's screen.** A guest sends `hello` with their picks; the host answers everyone with the whole lobby; `start` carries the one `RoundConfig`, seed included, and which screen owns each seat. Messages carry a protocol version, and a guest on another build is turned away with a line that says to reload.
+- **The round has none.** Every screen runs the whole round itself with the same config, through the same director. The director gets a `RoundLink` (`RoundOptions.net`) and treats a seat the link calls remote the way it treats a bot's: the swing is played back, not read from a device.
+- **Only throws cross, and they cross as flights.** When a player releases, their screen sends the setup, the swing, and the simulated flight itself (samples, events, rest). The other screens replay that swing on the meter and fly that flight, then resolve it through their own round engine. Nothing depends on two machines simulating alike: the disc rests where the thrower's screen says it did. Throws are numbered from zero, a screen plays them in order, and one that arrives early waits. A throw for the wrong seat means the screens disagree, and the round stops with an error rather than play on apart.
+- **Aim crosses too, a few times a second**, so the others see the golfer turn and the line move. It is display only.
+- **Pace is each screen's own.** Flyovers, outcomes, the hole summary, and pause run locally; a watched throw's outcome moves on by itself. A screen that falls behind catches up from its queue; the round waits only for the player whose turn it is.
+- **Someone who leaves is not waited for.** Their seats pass to the screen that owns the lowest seat still connected, which every screen works out alike, and that screen's device plays them. The heir waits two seconds first, and every screen sends its latest throw again, so a throw made on the way out still reaches everyone. A round under way cannot be joined.
+- **No Restart online.** Results lead back to the room, which stays open for another round.
 
 The swing button never moves the game along. Next, skip, and fast-forward live on their own button (B, or Enter), which does nothing during aim, so a second press can never start a throw. Any player's device may press it. A new turn also ignores the swing button until that player has let go of it and a short beat has passed.
 

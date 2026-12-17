@@ -24,7 +24,7 @@ import { button, choice, type Row } from './widgets';
 
 export interface SetupScreen extends Screen {
   /** Main's Play and Practice. */
-  openFor(kind: 'play' | 'practice'): void;
+  openFor(kind: 'play' | 'practice' | 'online'): void;
   state(): SetupState;
 }
 
@@ -66,6 +66,8 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
   const nav = new SetupNav(el);
   const s: SetupState = sanitizeSetup(loadJSON<unknown>(STORAGE_KEY, null), courses);
   let lastTeamMode: GameMode = s.mode === 'practice' ? 'stroke' : s.mode;
+  /** Opened from Play online: the next screen is the room, and practice (one screen, one player) is not on offer. */
+  let online = false;
 
   const course = (): CourseDef => courses.find((c) => c.id === s.courseId) ?? courses[0];
   /** The course in focus in the list, which the card shows until the focus leaves the list. */
@@ -163,7 +165,7 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
     note: () => `${MODE_NOTE[s.mode]} ${playersText(s.mode)}`,
     adjust: (d) =>
       change(() => {
-        s.mode = cycle(MODES, s.mode, d);
+        s.mode = cycle(online ? MODES.filter((m) => m !== 'practice') : MODES, s.mode, d);
         if (s.mode !== 'practice') lastTeamMode = s.mode;
       }),
   });
@@ -241,12 +243,13 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
     const c = course();
     const holes = `${holesLabel(s.holes, c.holes.length).toLowerCase()}${s.holes === 'custom' ? ` ${s.from} to ${s.to}` : ''}`;
     setText(summaryText, `${c.name}, ${holes}. ${MODE_LABEL[s.mode]}, ${playersText(s.mode).toLowerCase()}`);
+    setText(next.el, online ? 'Next: invite players' : 'Next: players');
   }
 
   function goNext(): void {
     normalize(s, courses);
     saveJSON(STORAGE_KEY, s);
-    ctx.show('players');
+    ctx.show(online ? 'online' : 'players');
   }
 
   body.append(h('div', 'setup', colCourse, colRules));
@@ -287,6 +290,7 @@ export function setupScreen(ctx: UiCtx): SetupScreen {
     },
     refresh: () => refreshAll(),
     openFor(kind) {
+      online = kind === 'online';
       if (kind === 'practice') {
         if (s.mode !== 'practice') lastTeamMode = s.mode;
         s.mode = 'practice';

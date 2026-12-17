@@ -12,12 +12,14 @@ import { saveJSON } from '../core/storage';
 import type {
   DeviceState, HoleWorld, InputAction, PlayerStats, ScreenId, Scorecard, Settings, Standing, UI, UiDeps, UiEvents, Vec3,
 } from '../core/types';
+import type { Session } from '../net/session';
 import type { LobbyState } from './lobbyModel';
 import type { Screen, UiCtx } from './ctx';
 import { h } from './dom';
 import { activeGlyphKind, hintRow, type GlyphKind } from './glyphs';
 import { createHud, type Hud } from './hud';
 import { controlsScreen, loadingScreen, mainScreen, pauseScreen, settingsScreen, titleScreen } from './menus';
+import { onlineScreen } from './online';
 import { createCallouts, createHoleCard } from './overlays';
 import { createPerfOverlay, type PerfOverlay } from './perf';
 import { playersScreen } from './players';
@@ -44,6 +46,11 @@ export function debugSetupState(ui: UI): unknown {
 /** The lobby, for tests and debug scenes: read it, or change it and redraw. */
 export function debugLobby(ui: UI): { state(): LobbyState; apply(fn: (s: LobbyState) => void): void } | null {
   return LOBBY.get(ui) ?? null;
+}
+
+/** The online room this screen is in, for tests. */
+export function debugOnline(ui: UI): Session | null {
+  return ONLINE.get(ui)?.() ?? null;
 }
 
 /** Drop every callout now. The contract has no slot for it; the director clears between turns and holes. */
@@ -88,6 +95,7 @@ const SIDE = new WeakMap<UI, (side: 'left' | 'right') => void>();
 const NEXT = new WeakMap<UI, () => boolean>();
 const MAP_PREP = new WeakMap<UI, Hud['prepareMap']>();
 const PERF = new WeakMap<UI, PerfOverlay>();
+const ONLINE = new WeakMap<UI, () => Session | null>();
 
 const ANY_ACTIONS: InputAction[] = ['confirm', 'back', 'pause', 'swing', 'skip', 'menuUp', 'menuDown', 'menuLeft', 'menuRight', 'tabPrev', 'tabNext'];
 /** A pointer press this recent owns the confirm, so a click never acts twice. */
@@ -128,10 +136,15 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
       saveJSON(SETTINGS_KEY, next);
       emitter.emit('settingsChanged', { ...next });
     },
-    emit: (event, payload) => emitter.emit(event, payload),
+    emit: (event, payload) => {
+      // A round started from the couch lobby is not an online one, whatever the last round was.
+      if (event === 'startRound') ctx.online.round = false;
+      emitter.emit(event, payload);
+    },
     show: (id) => show(id),
     returnTo: () => returns.get(current) ?? (current === 'scorecard' ? 'none' : 'main'),
     round,
+    online: { round: false },
     portrait(id) {
       let p = portraits.get(id);
       if (!p) {
@@ -157,11 +170,13 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
 
   const setup = setupScreen(ctx);
   const players = playersScreen(ctx, () => setup.state());
+  const online = onlineScreen(ctx, () => setup.state());
   const list: Screen[] = [
     titleScreen(ctx),
-    mainScreen(ctx, { play: () => setup.openFor('play'), practice: () => setup.openFor('practice') }),
+    mainScreen(ctx, { play: () => setup.openFor('play'), practice: () => setup.openFor('practice'), online: () => setup.openFor('online') }),
     setup,
     players,
+    online,
     settingsScreen(ctx),
     controlsScreen(ctx),
     loading,
@@ -345,5 +360,6 @@ export function createUI(root: HTMLElement, deps: UiDeps): UI {
   NEXT.set(api, () => hud.takeNext());
   MAP_PREP.set(api, (world, lies) => hud.prepareMap(world, lies));
   PERF.set(api, perf);
+  ONLINE.set(api, () => online.session());
   return api;
 }

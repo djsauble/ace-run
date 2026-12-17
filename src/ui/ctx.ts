@@ -18,6 +18,8 @@ export interface UiCtx {
   /** Where Settings, Controls, and Scorecard return to. */
   returnTo(): ScreenId;
   round: { card: Scorecard | null; standings: Standing[]; stats: PlayerStats[] | null };
+  /** `round` is true while the round in play is an online one: no Restart, and Results lead back to the room. */
+  online: { round: boolean };
   portrait(golferId: string): Promise<string>;
   /** Ignore confirm and back until both are up. Use after native text entry ends. */
   waitForRelease(): void;

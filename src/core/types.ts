@@ -943,6 +943,42 @@ export interface RoundEngine {
   standings(): Standing[];
 }
 
+/* ──────────────────────────────── Online ─────────────────────────────── */
+
+/** A throw made on another screen: what was thrown and the flight it flew there. */
+export interface RemoteThrow {
+  seat: number;
+  setup: ShotSetup;
+  swing: SwingResult;
+  result: ThrowResult;
+}
+
+/** Where a player on another screen is aiming right now, and the power their meter's tick shows. */
+export interface RemoteAim {
+  setup: ShotSetup;
+  power: number | null;
+}
+
+/**
+ * An online round's line to the other players (src/net). Every screen runs the whole round itself;
+ * the only things that cross are each throw, from the screen that made it, and the aim before it.
+ * `n` counts the round's throws from zero, so every screen plays them in the same order.
+ */
+export interface RoundLink {
+  /** True while this seat is played on another screen. */
+  remote(seat: number): boolean;
+  /** Throw `n`, once it has arrived. Earlier throws are forgotten. */
+  takeThrow(n: number): RemoteThrow | null;
+  /** The latest aim for throw `n` from the screen that plays it, or null. */
+  aim(n: number): RemoteAim | null;
+  sendAim(n: number, seat: number, aim: RemoteAim): void;
+  sendThrow(n: number, t: RemoteThrow): void;
+  /** One line to say (a player left, who plays for them), or null. */
+  takeNotice(): string | null;
+  /** Leave the room for good. */
+  leave(): void;
+}
+
 /* ──────────────────────────────── Input ─────────────────────────────── */
 
 export type InputAction =
@@ -1177,7 +1213,7 @@ export interface FlightFx {
 
 /** 'setup' picks the course and rules. 'players' is the lobby where each device joins and picks its golfer. */
 export type ScreenId =
-  | 'none' | 'title' | 'main' | 'setup' | 'players' | 'settings' | 'controls' | 'loading'
+  | 'none' | 'title' | 'main' | 'setup' | 'players' | 'online' | 'settings' | 'controls' | 'loading'
   | 'pause' | 'scorecard' | 'holeSummary' | 'results';
 
 export interface HudViewModel {
@@ -1232,6 +1268,10 @@ export interface HoleCardViewModel {
 
 export interface UiEvents {
   startRound: RoundConfig;
+  /** An online round: the host's config with this screen's device on every seat, and the link to the other players. */
+  startOnline: { config: RoundConfig; link: RoundLink };
+  /** Results of an online round: end it here and go back to the room's lobby, keeping the room. */
+  toLobby: undefined;
   resume: undefined;
   quitToMenu: undefined;
   restartRound: undefined;
