@@ -10,7 +10,7 @@ import type {
 } from '../core/types';
 
 /** Bumped whenever a message or the round's rules change, so two builds never play one round. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /** The URL parameter that carries a room code. */
 export const ROOM_PARAM = 'room';
@@ -125,6 +125,8 @@ export type NetMessage =
   | { t: 'start'; v: number; config: RoundConfig; owners: string[] }
   | { t: 'aim'; n: number; seat: number; setup: ShotSetup; power: number | null }
   | { t: 'throw'; n: number; seat: number; setup: ShotSetup; swing: SwingResult; flight: WireFlight }
+  /** Someone pressed Next on a shared beat (an outcome, a flyover, a hole summary). */
+  | { t: 'next'; k: string }
   /** Leaving on purpose, so nobody waits for the connection to time out. */
   | { t: 'bye' };
 
@@ -140,7 +142,7 @@ export function parseMessage(raw: unknown): NetMessage | null {
   }
   if (!m || typeof m !== 'object') return null;
   const t = (m as { t?: unknown }).t;
-  if (t !== 'hello' && t !== 'lobby' && t !== 'refuse' && t !== 'start' && t !== 'aim' && t !== 'throw' && t !== 'bye') return null;
+  if (t !== 'hello' && t !== 'lobby' && t !== 'refuse' && t !== 'start' && t !== 'aim' && t !== 'throw' && t !== 'next' && t !== 'bye') return null;
   return m as NetMessage;
 }
 

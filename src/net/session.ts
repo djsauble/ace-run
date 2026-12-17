@@ -82,6 +82,7 @@ export class Session {
   private holdUntil: number[] = [];
   private throws = new Map<number, RemoteThrow>();
   private aims = new Map<number, RemoteAim>();
+  private nexts = new Set<string>();
   private lastThrow: Extract<NetMessage, { t: 'throw' }> | null = null;
   private notices: string[] = [];
   /** A new link per round, so one left over from the last round cannot speak into this one. */
@@ -237,6 +238,7 @@ export class Session {
     this.ready = false;
     this.throws.clear();
     this.aims.clear();
+    this.nexts.clear();
     this.lastThrow = null;
     if (this.role === 'host') {
       // Everyone readies again; those still looking at the results stay not ready until they come back.
@@ -333,6 +335,9 @@ export class Session {
         return;
       case 'throw':
         return this.onThrow(m);
+      case 'next':
+        if (this.status === 'round' && typeof m.k === 'string') this.nexts.add(m.k);
+        return;
       case 'bye':
         return this.left(from);
     }
@@ -392,6 +397,7 @@ export class Session {
     this.holdUntil = owners.map(() => 0);
     this.throws.clear();
     this.aims.clear();
+    this.nexts.clear();
     this.lastThrow = null;
     this.notices = [];
     this.note = '';
@@ -416,6 +422,11 @@ export class Session {
         this.lastThrow = msg;
         this.transport.send(msg);
       },
+      hasThrow: (n) => live() && this.throws.has(n),
+      sendNext: (beat) => {
+        if (live()) this.transport.send({ t: 'next', k: beat });
+      },
+      hasNext: (beat) => live() && this.nexts.has(beat),
       takeNotice: () => (gen === this.linkGen ? this.notices.shift() ?? null : null),
       leave: () => {
         if (gen === this.linkGen) this.close();

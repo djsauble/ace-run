@@ -973,6 +973,15 @@ export interface RoundLink {
   aim(n: number): RemoteAim | null;
   sendAim(n: number, seat: number, aim: RemoteAim): void;
   sendThrow(n: number, t: RemoteThrow): void;
+  /** True once throw `n` has arrived and not been taken. */
+  hasThrow(n: number): boolean;
+  /**
+   * A player pressed Next on a beat everyone shares, so every screen moves on together as one screen
+   * does for any controller. `beat` names it: "o3" the outcome before throw 3, "i0" the first hole's
+   * flyover, "s0" its summary.
+   */
+  sendNext(beat: string): void;
+  hasNext(beat: string): boolean;
   /** One line to say (a player left, who plays for them), or null. */
   takeNotice(): string | null;
   /** Leave the room for good. */

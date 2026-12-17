@@ -84,6 +84,11 @@ const AIM = {
 };
 /** A person's aim goes to the other screens of an online round at most this often (ms). */
 const AIM_SHARE_MS = 120;
+/**
+ * Online: a hole summary stays up at least this long before another player's Continue closes it (s),
+ * so a screen that reached it late still gets to read it.
+ */
+const SUMMARY_SHARED_MIN_S = 2;
 /** Solves kept for previewStats().solveLog. */
 const SOLVE_LOG = 400;
 
@@ -444,7 +449,10 @@ class RoundDirector implements Director {
       // An input without device events still drives the round.
     }
     deps.ui.on('dismissed', (id) => {
-      if (id === 'holeSummary' && this.stage === 'holeSummary') this.summaryDone = true;
+      if (id !== 'holeSummary' || this.stage !== 'holeSummary') return;
+      // Online, Continue is everyone's: the other screens close their summaries too.
+      if (!this.summaryDone && this.engine) this.link?.sendNext(`s${this.engine.state.holeIndex}`);
+      this.summaryDone = true;
     });
     deps.ui.on('resume', () => this.resume());
   }
@@ -837,7 +845,11 @@ class RoundDirector implements Director {
     this.stepMapPrep(MAP_PREP_SLICE_MS);
     // Ask for the first preview behind the flyover; it is drawn when aim begins.
     this.updatePreview();
-    const skipped = pressedNext(this.deps.input.any());
+    // Online, a skip on any screen skips the flyover on all of them.
+    const beat = `i${this.engine!.state.holeIndex}`;
+    const pressed = pressedNext(this.deps.input.any());
+    if (pressed) this.link?.sendNext(beat);
+    const skipped = pressed || !!this.link?.hasNext(beat);
     if (p >= 1 || skipped) {
       this.deps.ui.holeCard(null);
       this.enterAim();
@@ -2155,20 +2167,29 @@ class RoundDirector implements Director {
     }
     this.writeHud('result');
     if (this.reactionClip && this.stageT >= this.chainsBeatS(seat)) this.cutToReaction(seat);
-    // Another screen's throw moves on by itself, as a bot's does: its player is already walking.
-    const scripted = this.scripted(seat);
+    // A throw watched from another screen is a person's: it holds for Next like any other, and Next
+    // on any screen moves every screen on, as any controller's does on one screen.
+    const scripted = !!seat.persona;
     const auto = scripted || this.deps.settings.fastPlay;
     const autoAfter = this.reactionAt >= 0
       ? this.reactionAt + (scripted ? REACTION_PACE.holdBotS / this.timeScale : REACTION_PACE.holdFastS)
       : PACE.outcomeAutoS / (scripted ? this.timeScale : 1);
     // A click on Next during the grace is kept until the grace is over.
     const next = this.stageT >= PACE.outcomeGraceS && (pressedNext(any) || takeHudNext(this.deps.ui));
-    if (next || (auto && this.stageT >= autoAfter)) this.advance();
+    const link = this.link;
+    const beat = `o${this.throwSeq}`;
+    if (next) link?.sendNext(beat);
+    // A screen that watched the throw reaches its outcome a beat after the thrower's: another player's
+    // Next waits until this one has shown the result, and the celebration after a make. A next throw
+    // already here (its thrower plays on fast play) moves on the same way.
+    const shownS = this.reactionClip ? Infinity : this.reactionAt >= 0 ? this.reactionAt + REACTION_PACE.holdFastS : PACE.outcomeAutoS;
+    const shared = !!link && this.stageT >= shownS && (link.hasNext(beat) || link.hasThrow(this.throwSeq));
+    if (next || shared || (auto && this.stageT >= autoAfter)) this.advance();
   }
 
   /** How long a make stays on the chains before the cut to the golfer. */
   private chainsBeatS(seat: Seat): number {
-    if (this.scripted(seat)) return REACTION_PACE.chainsBotS / this.timeScale;
+    if (seat.persona) return REACTION_PACE.chainsBotS / this.timeScale;
     return this.deps.settings.fastPlay ? REACTION_PACE.chainsFastS : REACTION_PACE.chainsS;
   }
 
@@ -2277,6 +2298,12 @@ class RoundDirector implements Director {
     const people = this.seats.some((s) => !s.persona);
     if (!this.summaryDone && !people && this.stageT >= PACE.summaryAutoS / this.timeScale) {
       if (ui.current() === 'holeSummary') ui.show('none');
+      this.summaryDone = true;
+    }
+    if (!this.summaryDone && this.stageT >= SUMMARY_SHARED_MIN_S && this.link?.hasNext(`s${e.state.holeIndex}`)) {
+      // Another player pressed Continue: this screen's summary (or the scorecard opened from it) closes too.
+      const cur = ui.current();
+      if (cur === 'holeSummary' || cur === 'scorecard') ui.show('none');
       this.summaryDone = true;
     }
     if (!this.summaryDone && people && ui.current() === 'none') {

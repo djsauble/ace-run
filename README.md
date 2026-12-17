@@ -34,7 +34,7 @@ Play online is a round with friends, each on their own screen. There is no serve
 - **Host.** Play online opens Setup, then the room. The room shows a link. Copy it and send it to up to three friends.
 - **Join.** Open the link. It lands in the room, where each player picks their own golfer, swing, difficulty, tee, and name, then presses Ready.
 - **Start.** The host starts once every guest is ready. Match play takes two players, skins two to four, stroke play one to four. Practice stays a one-screen thing.
-- **The round.** Each player throws on their own screen, on whichever device they last touched in the room. Everyone else sees the golfer turn as the aim moves, then the swing and the same flight. Pause stops only your own screen; the others play on, and your screen catches up.
+- **The round.** Each player throws on their own screen, on whichever device they last touched in the room. Everyone else sees the golfer turn as the aim moves, then the swing and the same flight. Next is everyone's, as it is on one screen: when any player presses it after a throw, over a flyover, or on the hole summary, every screen moves on. Pause stops only your own screen; the others play on, and your screen catches up.
 - **Leaving.** If someone closes the tab or quits, the round goes on: the player in the lowest seat still there plays for them, pass-and-play style. Nobody can come back into a round under way.
 - **Again.** Results offer Back to the room. The room stays open, so the same people ready up and the host starts another round. A different course means a new room.
 

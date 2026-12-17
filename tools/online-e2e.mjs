@@ -22,8 +22,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = join(ROOT, 'shots');
 const VIEWPORT = { width: 1280, height: 720 };
-/** One short hole, so the round ends in a couple of minutes of software rendering. */
-const SETUP = { courseId: 'cedar-hollow', holes: 'custom', from: 1, to: 1, mode: 'stroke', wind: 'calm', time: 'midday', gimmeM: 5 };
+/** Two holes, so there is a hole summary between them, and the round still ends in a couple of minutes. */
+const SETUP = { courseId: 'cedar-hollow', holes: 'custom', from: 1, to: 2, mode: 'stroke', wind: 'calm', time: 'midday', gimmeM: 5 };
 
 async function startServer() {
   const { createServer } = await import('vite');
@@ -79,7 +79,11 @@ async function tap(page, code) {
   await page.keyboard.up(code);
 }
 
-/** Play the hole: whoever is up throws a three-click swing on their own page; everyone holds Next to hurry. */
+/**
+ * Play the round: whoever is up throws a three-click swing on their own page. Only the first page
+ * ever presses Next (after an outcome, over a flyover, on the hole summary); the other must follow
+ * it every time, whoever threw, or the round stops moving and this fails.
+ */
 async function playHole(pages, log) {
   let throws = 0;
   let lastKey = '';
@@ -113,9 +117,14 @@ async function playHole(pages, log) {
         }, 20_000, 120);
         throws++;
         log(`seat ${i} threw (throw ${s.throwNumber})`);
-      } else if (s.stage === 'intro' || s.stage === 'outcome' || s.stage === 'flight' || s.stage === 'swing' || s.stage === 'throw') {
-        // Next, and hurry through what is only watched. Never during this page's own swing.
-        if (!(s.playerIndex === i && (s.stage === 'swing' || s.stage === 'throw'))) await tap(page, 'Enter');
+      } else if (i === 0 && s.stage === 'holeSummary') {
+        if ((await screen(page)) === 'holeSummary') {
+          await sleep(2500);
+          await page.getByRole('button', { name: 'Continue' }).click();
+          log('page 0 pressed Continue on the hole summary');
+        }
+      } else if (i === 0 && (s.stage === 'intro' || s.stage === 'outcome')) {
+        await tap(page, 'Enter');
       }
     }
     await sleep(120);
@@ -162,7 +171,7 @@ async function main() {
       await c.addInitScript((setup) => {
         localStorage.setItem('ace-run:setup', JSON.stringify(setup));
         const s = JSON.parse(localStorage.getItem('ace-run:settings') || '{}');
-        localStorage.setItem('ace-run:settings', JSON.stringify({ ...s, graphics: 'low', resolutionScale: 0.5, fastPlay: true, masterVolume: 0 }));
+        localStorage.setItem('ace-run:settings', JSON.stringify({ ...s, graphics: 'low', resolutionScale: 0.5, fastPlay: false, masterVolume: 0 }));
       }, SETUP);
       return c;
     };
@@ -183,8 +192,12 @@ async function main() {
     watch(host, 'host');
     await host.goto(network ? `${base}/` : `${base}/?net=local`);
     await until('the host title', () => host.evaluate(() => window.__READY__ === true));
-    await tap(host, 'Enter');
-    await until('the main menu', async () => (await screen(host)) === 'main');
+    // The press can land before the title's first frame reads input; press until it takes.
+    await until('the main menu', async () => {
+      if ((await screen(host)) === 'main') return true;
+      await tap(host, 'Enter');
+      return false;
+    }, 30_000, 300);
     await host.getByRole('button', { name: 'Play online' }).click();
     await until('setup', async () => (await screen(host)) === 'setup');
     await host.getByRole('button', { name: 'Next: invite players' }).click();
@@ -223,10 +236,10 @@ async function main() {
     const cards = await Promise.all(pages.map(card));
     out.cards = cards;
     if (!cards[0] || JSON.stringify(cards[0]) !== JSON.stringify(cards[1])) throw new Error(`the scorecards differ: ${JSON.stringify(cards)}`);
-    if (cards[0].length !== 2 || cards[0].some((r) => r.scores[0] <= 0)) throw new Error(`the hole was not played out: ${JSON.stringify(cards[0])}`);
+    if (cards[0].length !== 2 || cards[0].some((r) => r.scores.length !== 2 || r.scores.some((x) => x <= 0))) throw new Error(`the hole was not played out: ${JSON.stringify(cards[0])}`);
     const where = await Promise.all(pages.map(lies));
     if (JSON.stringify(where[0]) !== JSON.stringify(where[1])) throw new Error(`the lies differ: ${JSON.stringify(where)}`);
-    log(`both pages agree: ${cards[0].map((r) => `${r.name} ${r.scores[0]}`).join(', ')}`);
+    log(`both pages agree: ${cards[0].map((r) => `${r.name} ${r.scores.join('+')}`).join(', ')}`);
 
     // The room outlives the round: both go back, the guest readies, the host can start again.
     await host.getByRole('button', { name: 'Back to the room' }).click();

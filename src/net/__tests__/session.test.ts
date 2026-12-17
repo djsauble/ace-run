@@ -197,6 +197,20 @@ describe('the round', () => {
     expect(links[1].takeThrow(0)).toBeNull();
   });
 
+  it('shares a Next press with the other screens, for that beat only', async () => {
+    const { links } = await round(3);
+    expect(links[0].hasNext('o1')).toBe(false);
+    links[1].sendNext('o1');
+    expect(links[0].hasNext('o1')).toBe(true);
+    expect(links[2].hasNext('o1')).toBe(true);
+    expect(links[0].hasNext('o2')).toBe(false);
+    expect(links[0].hasThrow(0)).toBe(false);
+    links[1].sendThrow(0, { seat: 1, setup, swing, result: flight(1) });
+    expect(links[0].hasThrow(0)).toBe(true);
+    links[0].takeThrow(0);
+    expect(links[0].hasThrow(0)).toBe(false);
+  });
+
   it('keeps throws that arrive early, in order', async () => {
     const { links } = await round(2);
     links[1].sendThrow(0, { seat: 1, setup, swing, result: flight(1) });
