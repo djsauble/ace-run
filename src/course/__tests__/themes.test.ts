@@ -107,7 +107,7 @@ describe('theme ground', () => {
     }
   }, COURSE_TIMEOUT_MS);
   it('every theme builds with its own ground, none borrowed', () => {
-    const off: Record<ThemeId, SurfaceType> = { forest: 'forestFloor', links: 'deepRough', desert: 'dirt', urban: 'rough', highlands: 'deepRough' };
+    const off: Record<ThemeId, SurfaceType> = { forest: 'forestFloor', links: 'deepRough', desert: 'dirt', urban: 'rough', highlands: 'deepRough', savanna: 'rough' };
     for (const theme of Object.keys(off) as ThemeId[]) {
       const w = buildHoleWorld(course(theme), 1);
       const inner = worldInternals(w)!;

@@ -36,9 +36,9 @@ describe('setup model', () => {
     expect(cfg.seed).toBe(42);
   });
 
-  it('lists five courses easiest first, starts on the first, and makes a valid round on each', () => {
-    expect(COURSES.map((c) => c.id)).toEqual(['foundry-park', 'saltgrass-links', 'cedar-hollow', 'copper-mesa', 'stag-moor']);
-    expect(COURSES.map((c) => c.difficulty)).toEqual([1, 2, 3, 4, 5]);
+  it('lists six courses easiest first, starts on the first, and makes a valid round on each', () => {
+    expect(COURSES.map((c) => c.id)).toEqual(['foundry-park', 'saltgrass-links', 'champoeg', 'cedar-hollow', 'copper-mesa', 'stag-moor']);
+    expect(COURSES.map((c) => c.difficulty)).toEqual([1, 2, 3, 3, 4, 5]);
     expect(defaultSetup(COURSES).courseId).toBe('foundry-park');
     for (const c of COURSES) {
       const s = sanitizeSetup({ courseId: c.id }, COURSES);

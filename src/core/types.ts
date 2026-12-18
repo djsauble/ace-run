@@ -172,7 +172,7 @@ export interface GolferDef {
 
 /* ──────────────────────── Course authoring format ───────────────────── */
 
-export type ThemeId = 'forest' | 'links' | 'desert' | 'urban' | 'highlands';
+export type ThemeId = 'forest' | 'links' | 'desert' | 'urban' | 'highlands' | 'savanna';
 export type TimeOfDayId = 'morning' | 'midday' | 'golden' | 'overcast';
 export type WindPresetId = 'calm' | 'breezy' | 'windy' | 'gusty';
 export type TeeId = 'pro' | 'am';
@@ -182,6 +182,7 @@ export type SpeciesId =
   | 'pine' | 'oak' | 'cottonwood'            // links and park edges
   | 'juniper' | 'pinyon'                     // desert
   | 'birch'                                  // parks and the moor
+  | 'garry'                                  // oak savanna
   | 'snag'                                   // dead trunk, no canopy
   | 'shrub' | 'sage';                        // low bushes
 
@@ -209,7 +210,14 @@ export type TerrainFeature =
   /** Flat-topped rise with a soft edge. */
   | { kind: 'plateau'; x: number; z: number; radius: number; height: number; edge: number }
   /** A steady slope across the whole hole. Ground rises toward `heading`. */
-  | { kind: 'tilt'; heading: number; grade: number };
+  | { kind: 'tilt'; heading: number; grade: number }
+  /**
+   * Surveyed ground: a grid of heights (m), read bilinearly and zero at the pro tee. Node (col, row)
+   * stands at (x, z) + cell * (col * U + row * V), where U is the unit vector at `angle` radians
+   * from +X toward +Z and V is U turned a quarter turn the same way. Past its edge the grid holds
+   * its edge value.
+   */
+  | { kind: 'heightfield'; x: number; z: number; angle: number; cell: number; cols: number; rows: number; heights: ArrayLike<number> };
 
 export interface WaterDef {
   kind: 'pond' | 'creek' | 'sea';
@@ -275,8 +283,11 @@ export interface VegetationDef {
   groves?: { x: number; z: number; radius: number; density: number; mix?: Partial<Record<SpeciesId, number>> }[];
   /** No-tree circles. */
   clearings?: { x: number; z: number; radius: number }[];
-  /** Hand-placed trees. These may stand in the fairway. */
-  singles?: { x: number; z: number; species: SpeciesId; scale?: number }[];
+  /**
+   * Hand-placed trees. These may stand in the fairway. `height` and `canopy` (crown radius), in
+   * meters, set a surveyed tree's size outright; the trunk follows the height. `scale` sizes the rest.
+   */
+  singles?: { x: number; z: number; species: SpeciesId; scale?: number; height?: number; canopy?: number }[];
 }
 
 export interface HoleDef {

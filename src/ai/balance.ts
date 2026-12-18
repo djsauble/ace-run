@@ -165,7 +165,7 @@ export interface TargetRow {
 /** The three courses the eight score bands, the golfer rows, and the mechanics rows average over. */
 const ORIGINAL = ['saltgrass-links', 'cedar-hollow', 'copper-mesa'];
 const FULL = Array.from({ length: 18 }, (_, i) => i + 1);
-const THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands'];
+const THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands', 'savanna'];
 
 /** The eight score bands over the three original courses (Bo, 3-click, default wind). */
 const SCORE_BANDS: [DifficultyId, BotPersona['id'], number, number][] = [
@@ -186,12 +186,15 @@ const WIND_ROWS: [string, WindPresetId, string, (x: number) => boolean][] = [
   ['stag-moor', 'calm', '−2 to −8', (x) => x <= -2 && x >= -8],
 ];
 
-const FAIRWAY_BAND: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65] };
-const OB_MAX: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5 };
+const FAIRWAY_BAND: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65], savanna: [55, 85] };
+const OB_MAX: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5, savanna: 1.5 };
 
-/** Every course, easiest first: the ladder the course targets read. */
+/** Courses laid out from a survey of a real one: measured like the rest, but not tuned to a rung. */
+const SURVEYED = ['champoeg'];
+
+/** The designed courses, easiest first: the ladder the course targets read. */
 function ladder(): string[] {
-  return [...COURSES].sort((a, b) => a.difficulty - b.difficulty).map((c) => c.id);
+  return COURSES.filter((c) => !SURVEYED.includes(c.id)).sort((a, b) => a.difficulty - b.difficulty).map((c) => c.id);
 }
 
 function isDefaultWind(c: CellStats): boolean {
@@ -399,7 +402,7 @@ export function targetSuite(): CellSpec[] {
   // Only what the other targets read: each course band, Amateur casual everywhere (ladder, holes,
   // putting, driving, OB), and each wind row's other preset.
   for (const [course, difficulty, persona] of COURSE_BANDS) add({ ...bo, course, difficulty, persona, wind: 'default' });
-  for (const course of ladder()) add({ ...bo, course, difficulty: 'amateur', persona: 'casual', wind: 'default' });
+  for (const course of [...ladder(), ...SURVEYED]) add({ ...bo, course, difficulty: 'amateur', persona: 'casual', wind: 'default' });
   for (const [course, wind] of WIND_ROWS) add({ ...bo, course, difficulty: 'amateur', persona: 'casual', wind });
   return out;
 }

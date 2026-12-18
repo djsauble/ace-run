@@ -11,7 +11,7 @@ import { SPECIES } from '../../course/species';
 import { scaleFigure, setupPropsScene } from '../../render/props/debugKit';
 import { createTreeSystem } from '../../render/props/trees';
 
-const ORDER: SpeciesId[] = ['sage', 'shrub', 'juniper', 'pinyon', 'pine', 'oak', 'alder', 'birch', 'snag', 'maple', 'cottonwood', 'cedar', 'fir'];
+const ORDER: SpeciesId[] = ['sage', 'shrub', 'juniper', 'pinyon', 'pine', 'oak', 'alder', 'birch', 'snag', 'maple', 'garry', 'cottonwood', 'cedar', 'fir'];
 
 const scene: DebugScene = async (ctx) => {
   const s = await setupPropsScene(ctx);

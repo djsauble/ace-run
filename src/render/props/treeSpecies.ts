@@ -164,6 +164,25 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     card: { aspect: 1, scale: 0.85, round: 0.6 },
     colorJitter: 0.12,
   },
+  // Oregon white oak in a grove: a long, crooked, mossy trunk, limbs that kink as they climb, and
+  // a high crown of small, bright leaves.
+  garry: {
+    grow: {
+      kind: 'ez',
+      preset: ez('deciduous', {
+        levels: 3, angle: { 1: 54, 2: 48, 3: 38 }, children: { 0: 7, 1: 5, 2: 3 }, force: { strength: -0.012 },
+        gnarliness: { 0: 0.09, 1: 0.24, 2: 0.2, 3: 0.1 }, length: { 0: 44, 1: 28, 2: 15, 3: 6 },
+        radius: { 0: 2.1, 1: 0.6, 2: 0.65, 3: 0.9 }, sections: { 0: 12, 1: 8, 2: 6, 3: 3 },
+        segments: { 0: 10, 1: 6, 2: 4, 3: 3 }, start: { 1: 0.5, 2: 0.15, 3: 0 }, taper: { 0: 0.72, 1: 0.55, 2: 0.7, 3: 0.7 },
+      }, { angle: 35, count: 12, start: 0.05, size: 5.4, sizeVariance: 0.45 }),
+    },
+    variants: 3,
+    crown: { shape: 'ellipsoid', strength: 0.4 },
+    bark: { set: 'brown', tint: '#e2dccb', tileM: 1.1, flare: 0.18, flareHeightM: 0.5, moss: 0.8 },
+    leaf: { source: 'ez:oak', color: '#4c7a2c', recolor: 0.7, gain: 1.0, translucency: 0.42 },
+    card: { aspect: 1, scale: 0.9, round: 0.6 },
+    colorJitter: 0.14,
+  },
   cottonwood: {
     grow: {
       kind: 'ez',

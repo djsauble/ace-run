@@ -143,6 +143,7 @@ const MIX: Record<ThemeId, ThemeMix> = {
   desert: { gust: 0.5, gustRates: [0.071, 0.17, 0.031], hiss: { type: 'bandpass', f: 1800, q: 0.7, base: 0.045, wind: 0.14 }, windBase: 0.04 },
   // A city park: half-sheltered, with light air in broad leaves.
   urban: { gust: 0.3, gustNoiseHz: 0.15, hiss: { type: 'bandpass', f: 3400, q: 0.6, base: 0.012, wind: 0.11 }, windBase: 0.022, windGain: 0.33 },
+  savanna: { gust: 0.3, gustNoiseHz: 0.15, hiss: { type: 'bandpass', f: 3400, q: 0.6, base: 0.012, wind: 0.11 }, windBase: 0.022, windGain: 0.33 },
   // Open moor: wind over heather is the bed. A low, airy band and no treetop hiss; it gusts deep,
   // and on a moor the air is never quite still, so even a calm day keeps some wind.
   highlands: { gust: 0.5, gustNoiseHz: 0.15, hiss: { type: 'bandpass', f: 1100, q: 0.45, base: 0.036, wind: 0.13 }, windBase: 0.155 },
@@ -381,7 +382,7 @@ export function createBed(
   const call = (t: number) => {
     const v = event(t, rng.range(-0.8, 0.8));
     const sr = ctx.sampleRate;
-    if (theme === 'forest') {
+    if (theme === 'forest' || theme === 'savanna') {
       // A small songbird: a few quick upward chirps.
       const d = new Float32Array(Math.ceil(sr * 1.2));
       const notes = 3 + rng.int(5);
@@ -450,6 +451,7 @@ export function createBed(
     // Sparrows chatter often but briefly; a curlew calls now and then across the moor.
     urban: [5, 14],
     highlands: [14, 34],
+    savanna: [4, 12],
   };
 
   return {

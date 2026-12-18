@@ -58,6 +58,15 @@ const CAST: Record<ThemeId, Partial<Record<string, Tier>>> = {
     ducks: [1, 1, 1, 1],
     rabbit: [1, 1, 2, 2],
   },
+  // The oak grove: squirrels after acorns, robins and juncos, crows, and deer that wander through.
+  savanna: {
+    squirrel: [3, 4, 5, 6],
+    robin: [2, 2, 3, 3],
+    junco: [0, 3, 4, 4],
+    crow: [2, 2, 2, 3],
+    ducks: [1, 1, 1, 1],
+    deer: [1, 2, 3, 3],
+  },
   // The moor: red deer, a hare, a covey of grouse in the heather, ravens, and a buzzard overhead.
   highlands: {
     buzzard: [1, 1, 1, 1],
@@ -355,6 +364,7 @@ export function spawnWildlife(sim: WildlifeSim, only?: string[]): void {
 
   switch (w.theme) {
     case 'forest':
+    case 'savanna':
       squirrels();
       songbirds(['robin', 'junco']);
       corvids('crow', F_FAIR | F_ROUGH, [Math.max(0.35, spots.from(40)), 0.8, -8, 2], 0.5, 0.4, 35);
@@ -792,6 +802,7 @@ class Spot {
       let score = rng.next() * 0.6;
       switch (w.theme) {
         case 'forest':
+        case 'savanna':
           // An edge: trees close by, the spot itself open.
           score += Math.min(1, tall / 4) * (1 - Math.min(1, h.shadeAt(x, z) * 1.5)) * 2;
           if (f & (F_DEEP | F_ROUGH)) score += 0.4;

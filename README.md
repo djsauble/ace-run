@@ -1,6 +1,6 @@
 # Ace Run
 
-A disc golf simulator for the browser. Real flight physics, five 18-hole courses, twelve golfers (eight on the roster, four friends), and play for one to four, on one screen or online. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
+A disc golf simulator for the browser. Real flight physics, six 18-hole courses, twelve golfers (eight on the roster, four friends), and play for one to four, on one screen or online. Pick a disc, shape the shot, read the preview, then swing with a 3-click meter or an analog stick. The design lives in `docs/DESIGN.md`. The contracts live in `src/core/types.ts`.
 
 ## Run it
 
@@ -79,6 +79,7 @@ Skip the menus with a URL. Everything after `?` is optional except `quick` or `a
 | `/?quick=1` | One player, the first course (Foundry Park), default picks |
 | `/?quick=1&course=stag-moor&holes=11` | One hole of another course: here the Standing Stones on Stag Moor |
 | `/?quick=1&course=foundry-park&holes=10` | The Engine House on Foundry Park |
+| `/?quick=1&course=champoeg&holes=10` | The Wolf on Champoeg Oak Grove, the course surveyed from a real one |
 | `/?quick=1&course=cedar-hollow&holes=1-3` | Holes 1 to 3. `holes=1,5,9` works too, and so do `front` and `back` |
 | `/?quick=1&players=2&golfers=kofi,mara&mode=match` | Two players, chosen golfers, match play |
 | `/?quick=1&device=pad0&mechanic=analog` | First gamepad, analog swing |
@@ -86,7 +87,7 @@ Skip the menus with a URL. Everything after `?` is optional except `quick` or `a
 | `/?autoplay=casual&players=2&speed=8` | Bots play, at eight times speed |
 | `/?autoplay=casual,expert&players=2` | One persona per player |
 
-The rest: `course` (foundry-park, saltgrass-links, cedar-hollow, copper-mesa, stag-moor, easiest first), `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur, pro, tour), `mechanic` (threeClick, analog), `device` (kbm, pad0 to pad3), `tee` (pro, am), `wind` (calm, breezy, windy, gusty), `time` (morning, midday, golden, overcast), `seed`, `gimme` in meters, and `pickup` (strokes over par before a pickup, 0 for none). Per-player values take a comma list. Personas are novice, casual, skilled, and expert. A quick-start round uses seed 1 unless told otherwise, so it plays the same each time.
+The rest: `course` (foundry-park, saltgrass-links, champoeg, cedar-hollow, copper-mesa, stag-moor, easiest first), `mode` (stroke, match, skins, practice), `difficulty` (rookie, amateur, pro, tour), `mechanic` (threeClick, analog), `device` (kbm, pad0 to pad3), `tee` (pro, am), `wind` (calm, breezy, windy, gusty), `time` (morning, midday, golden, overcast), `seed`, `gimme` in meters, and `pickup` (strokes over par before a pickup, 0 for none). Per-player values take a comma list. Personas are novice, casual, skilled, and expert. A quick-start round uses seed 1 unless told otherwise, so it plays the same each time.
 
 `window.__game.snapshot()` reports the round for tests.
 
@@ -102,6 +103,7 @@ The rest: `course` (foundry-park, saltgrass-links, cedar-hollow, copper-mesa, st
 | `npm run assets` | Download CC0 assets |
 | `npm run music` | Fetch the soundtrack from `assets/manifests/music.json`, check each license page, measure loudness, and write the playlist and `public/assets/credits/music.md`. Needs macOS. `--offline` re-measures what is on disk |
 | `npm run validate` | Check every course |
+| `npm run survey` | Rebuild `src/courses/champoeg-survey.ts` from state lidar and OpenStreetMap, downloading what is missing into `.cache/survey/`. `--check` compares without writing; `--map <png>` draws the ground, the detected trees, and the mapped lines to look over |
 | `npm run playtest -- ...` | Bot rounds, with balance tables |
 | `npm run e2e` | Full-browser playthroughs, with screenshots |
 | `npm run e2e:online` | An online round in headless Chrome: a host and a guest play a hole on two pages, agree on the card, play again, and one drops. Offline by default (`?net=local` joins pages of one browser); `--network` uses the real connection between two browser profiles |

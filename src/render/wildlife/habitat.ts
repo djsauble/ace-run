@@ -44,6 +44,7 @@ export const THEME_LIFE: Record<ThemeId, { band: number; tame: number; deerBand:
   links: { band: 40, tame: 1, deerBand: 40 },
   desert: { band: 32, tame: 1, deerBand: 40 },
   urban: { band: 28, tame: 2 / 3, deerBand: 40 },
+  savanna: { band: 24, tame: 0.8, deerBand: 34 },
   highlands: { band: 40, tame: 1, deerBand: 40 },
 };
 

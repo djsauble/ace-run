@@ -45,11 +45,11 @@ const LAYERS: LayerSpec[] = [
 const BLADE_SLOTS: Slot[] = ['fairway', 'green', 'rough', 'off', 'offAlt'];
 
 /** Tall grass that lays over in the ground's rolling gusts: the open, windy themes. */
-const WIND_WAVES: Record<ThemeId, boolean> = { forest: false, links: true, desert: false, urban: false, highlands: true };
+const WIND_WAVES: Record<ThemeId, boolean> = { forest: false, links: true, desert: false, urban: false, highlands: true, savanna: false };
 /** Off the fairway the blades are heather sprigs, not grass (see ACE_HEATHER below). */
-const HEATHER: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: false, highlands: true };
+const HEATHER: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: false, highlands: true, savanna: false };
 /** Open country frays its surface edges (groundShader.ts FRAY); the blades follow the ground's. */
-const FRAYED: Record<ThemeId, boolean> = { forest: false, links: true, desert: true, urban: false, highlands: true };
+const FRAYED: Record<ThemeId, boolean> = { forest: false, links: true, desert: true, urban: false, highlands: true, savanna: false };
 
 const GRASS_VERTEX_PARS = /* glsl */ `
 attribute vec4 aTuft;   // x, z in the tile, yaw, random

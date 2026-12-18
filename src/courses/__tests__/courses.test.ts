@@ -10,13 +10,14 @@ function polyLength(path: { x: number; z: number }[]): number {
 }
 
 describe('courses', () => {
-  it('has five with ids that match their files', () => {
-    expect(COURSES.map((c) => c.id).sort()).toEqual(['cedar-hollow', 'copper-mesa', 'foundry-park', 'saltgrass-links', 'stag-moor']);
+  it('has six with ids that match their files', () => {
+    expect(COURSES.map((c) => c.id).sort()).toEqual(['cedar-hollow', 'champoeg', 'copper-mesa', 'foundry-park', 'saltgrass-links', 'stag-moor']);
     expect(courseById('foundry-park').theme).toBe('urban');
     expect(courseById('cedar-hollow').theme).toBe('forest');
     expect(courseById('saltgrass-links').theme).toBe('links');
     expect(courseById('copper-mesa').theme).toBe('desert');
     expect(courseById('stag-moor').theme).toBe('highlands');
+    expect(courseById('champoeg').theme).toBe('savanna');
     expect(() => courseById('nope')).toThrow();
   });
   it('holes are numbered, start near the origin heading -Z, and fit the length rules', () => {

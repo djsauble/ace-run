@@ -82,7 +82,7 @@ export function makeRelief(theme: ThemeId, seed: number): Relief {
       wash: () => 0,
     };
   }
-  if (theme === 'urban') {
+  if (theme === 'urban' || theme === 'savanna') {
     // Level lawns: one broad, gentle swell. Authored mounds and tilts carry all the shape.
     const swell = nz('swell');
     const roll = nz('roll');
@@ -227,6 +227,27 @@ export function compileFeatures(features: TerrainFeature[], tee: { x: number; z:
         const sx = Math.sin(f.heading);
         const sz = -Math.cos(f.heading);
         return (x, z) => f.grade * ((x - tee.x) * sx + (z - tee.z) * sz);
+      }
+      case 'heightfield': {
+        const ux = Math.cos(f.angle);
+        const uz = Math.sin(f.angle);
+        const { cols, rows, heights } = f;
+        const sample = (x: number, z: number): number => {
+          const dx = x - f.x;
+          const dz = z - f.z;
+          const c = Math.min(cols - 1, Math.max(0, (dx * ux + dz * uz) / f.cell));
+          const r = Math.min(rows - 1, Math.max(0, (-dx * uz + dz * ux) / f.cell));
+          const c0 = Math.min(cols - 2, Math.floor(c));
+          const r0 = Math.min(rows - 2, Math.floor(r));
+          const tc = c - c0;
+          const tr = r - r0;
+          const i = r0 * cols + c0;
+          const a = heights[i] + (heights[i + 1] - heights[i]) * tc;
+          const b = heights[i + cols] + (heights[i + cols + 1] - heights[i + cols]) * tc;
+          return a + (b - a) * tr;
+        };
+        const base = sample(tee.x, tee.z);
+        return (x, z) => sample(x, z) - base;
       }
     }
   });

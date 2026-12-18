@@ -219,16 +219,16 @@ export function triplanarMaterial(opts: { map: MeshStandardMaterial['map']; norm
 
 /** Tint over each set's photo. Highlands granite is the links boulder turned cool grey. */
 const ROCK_COLOR: Record<ThemeId, string> = {
-  forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8', urban: '#c8c8c0', highlands: '#a4a8ac',
+  forest: '#c8c8c0', links: '#d8d4cc', desert: '#e8d8c8', urban: '#c8c8c0', highlands: '#a4a8ac', savanna: '#c8c8c0',
 };
 
 /** Which theme's rock textures (props/rock/<theme>) each theme uses. The park has no scattered rocks; authored ones are forest stone. */
 const ROCK_SET: Record<ThemeId, ThemeId> = {
-  forest: 'forest', links: 'links', desert: 'desert', urban: 'forest', highlands: 'links',
+  forest: 'forest', links: 'links', desert: 'desert', urban: 'forest', highlands: 'links', savanna: 'forest',
 };
 
 /** Pale lichen on boulders, by theme. Only the moor has it. */
-const ROCK_LICHEN: Record<ThemeId, number> = { forest: 0, links: 0, desert: 0, urban: 0, highlands: 1 };
+const ROCK_LICHEN: Record<ThemeId, number> = { forest: 0, links: 0, desert: 0, urban: 0, highlands: 1, savanna: 0 };
 
 export function rockSetFor(theme: ThemeId): ThemeId {
   return ROCK_SET[theme];

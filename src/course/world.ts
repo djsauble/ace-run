@@ -459,6 +459,7 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
             else u = slope[i] > 6 && patchN(x / 26, z / 26) > 0.55 ? codes.rock : offCode;
             break;
           case 'urban':
+          case 'savanna':
             // Park grass all the way out: no rock patches and no sand of its own.
             u = offCode;
             break;

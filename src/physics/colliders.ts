@@ -1191,6 +1191,7 @@ export const TRUNK_TAPER: Partial<Record<SpeciesId, TrunkTaper>> = {
   alder: { fork: 0.35, apex: 1.32, flare: 0.1, flareLen: 0.02 },
   oak: { fork: 0.22, apex: 1.8, flare: 0.3, flareLen: 0.2 },
   cottonwood: { fork: 0.18, apex: 1.54, flare: 0.2, flareLen: 0.08 },
+  garry: { fork: 0.3, apex: 1.4, flare: 0.18, flareLen: 0.05 },
   // The column runs up to the jagged break.
   snag: { fork: 1, apex: 1.62, flare: 0.45, flareLen: 0.05 },
 };

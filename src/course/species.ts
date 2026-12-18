@@ -23,6 +23,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
   pinyon: { id: 'pinyon', label: 'Pinyon pine', archetype: 'conifer', height: [5, 10], trunkRadius: [0.15, 0.3], canopyRadius: [2, 4], canopyBottom: [0.1, 0.25], branchiness: 0.4 },
   // Birch: slim trunk, a light, airy crown.
   birch: { id: 'birch', label: 'Birch', archetype: 'broadleaf', height: [8, 15], trunkRadius: [0.07, 0.15], canopyRadius: [1.6, 3.0], canopyBottom: [0.35, 0.5], branchiness: 0.14 },
+  // Oregon white oak, grown in a grove: a tall, slim, mossy trunk, often leaning, and a high, open crown.
+  garry: { id: 'garry', label: 'Oregon white oak', archetype: 'broadleaf', height: [16, 32], trunkRadius: [0.24, 0.5], canopyRadius: [4.5, 8.5], canopyBottom: [0.38, 0.55], branchiness: 0.22 },
   snag: { id: 'snag', label: 'Snag', archetype: 'snag', height: [6, 25], trunkRadius: [0.2, 0.6], canopyRadius: [0, 0], canopyBottom: [1, 1], branchiness: 0 },
   // Salal, salmonberry, coyote brush.
   shrub: { id: 'shrub', label: 'Shrub', archetype: 'shrub', height: [0.8, 2.5], trunkRadius: [0.04, 0.1], canopyRadius: [0.7, 1.8], canopyBottom: [0, 0.1], branchiness: 0.7 },

@@ -101,6 +101,27 @@ Mean score to par over 18, pooled over three seeds (120 rounds a cell). Blank ce
 
 One 40-round Amateur casual cell has a standard error of about 0.6 of a stroke (0.44 to 0.83 over these fifteen cells), so a single seed moves one course's mean by that much, one sigma.
 
+## Champoeg Oak Grove
+
+Champoeg is a survey of a real course, so it is measured but not tuned, and the ladder leaves it out (`SURVEYED` in `src/ai/balance.ts`). The targets suite still runs its Amateur casual cell, which the savanna rows for driving and OB read. One seed (7919), 40 rounds a cell, Bo, 3-click, calm:
+
+| Difficulty | Persona | To par | Fairways | OB per 18 |
+| --- | --- | --- | --- | --- |
+| Rookie | novice | +0.5 | 61% | 0.57 |
+| Rookie | casual | −5.9 | 74% | 0.40 |
+| Amateur | novice | +10.0 | 45% | 1.35 |
+| Amateur | casual | −1.8 | 63% | 0.42 |
+| Amateur | skilled | −5.6 | 63% | 0.38 |
+| Pro | skilled | −1.4 | 60% | 0.45 |
+| Pro | expert | −4.5 | 69% | 0.23 |
+| Tour | expert | −1.0 | 58% | 0.53 |
+
+It plays between Saltgrass Links and Cedar Hollow, which is where the menu lists it. The hardest holes for the Amateur casual are 11 (+0.5) and 10 (+0.4, the long par 4 through the mando gate); the easiest is 4 (−0.9), a par 4 on its sign that a good drive reaches in two.
+
+```sh
+npx tsx tools/playtest.ts --course champoeg --difficulty rookie,amateur,pro,tour --persona novice,casual,skilled,expert --rounds 40 --seed 7919
+```
+
 ## Putting and driving
 
 Amateur, casual. A putt is a throw from inside 20 m. Gimmes inside 3 m are not thrown, so the first row is 3.0–3.3 m.

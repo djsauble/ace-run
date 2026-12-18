@@ -264,8 +264,8 @@ describe('the bounds on the map', () => {
 });
 
 describe('species', () => {
-  it('has all thirteen with real-world sizes', () => {
-    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'snag', 'shrub', 'sage'];
+  it('has all fourteen with real-world sizes', () => {
+    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'garry', 'snag', 'shrub', 'sage'];
     expect(Object.keys(SPECIES).sort()).toEqual([...ids].sort());
     for (const id of ids) {
       const s = SPECIES[id];

@@ -401,6 +401,61 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
     tuftWidth: 0,
     grassShare: [0.7, 0.3],
   },
+  // The oak grove: park grass mown under the trees, a brighter spring green than a city lawn.
+  savanna: {
+    slots: {
+      fairway: { set: 'grassMown', color: [0.086, 0.149, 0.033], rough: 1, bump: 0.7 },
+      green: { set: 'grassMown', color: [0.078, 0.152, 0.032], rough: 0.95, bump: 0.5 },
+      // Park grass: about a fifth darker and less even than the lawn, so the mown fairway reads as
+      // a lighter band from the tee and in the map, even in low golden light.
+      rough: { set: 'grassMown', color: [0.078, 0.11, 0.031], rough: 1, bump: 1 },
+      off: { set: 'grassMown', color: [0.091, 0.13, 0.036], rough: 1, bump: 1 },
+      offAlt: { set: 'grassMown', color: [0.101, 0.132, 0.04], rough: 1, bump: 1 },
+      // Bare earth, fine and swept: no leaf litter in a park.
+      dirt: { set: 'sand', color: [0.072, 0.058, 0.042], rough: 0.95, bump: 1.1 },
+      sand: { set: 'sand', color: [0.21, 0.18, 0.13], rough: 1, bump: 1 },
+      rock: { set: 'rockGrey', color: [0.16, 0.155, 0.145], rough: 1, bump: 1.1 },
+      tee: TEE,
+    },
+    path: { set: 'asphalt', color: [0.135, 0.132, 0.124], rough: 1, bump: 0.8 },
+    blades: {
+      fairway: { height: 0.03, density: 0.42, base: [0.078, 0.138, 0.033], tip: [0.117, 0.207, 0.05] },
+      green: { height: 0.016, density: 0.3, base: [0.078, 0.138, 0.033], tip: [0.111, 0.2, 0.046] },
+      rough: { height: 0.085, density: 0.9, base: [0.078, 0.124, 0.033], tip: [0.13, 0.193, 0.053] },
+      off: { height: 0.085, density: 0.9, base: [0.078, 0.124, 0.033], tip: [0.13, 0.193, 0.053] },
+      offAlt: { height: 0.09, density: 0.9, base: [0.085, 0.124, 0.035], tip: [0.143, 0.193, 0.055] },
+    },
+    water: {
+      pond: { scatter: [0.012, 0.024, 0.02], absorb: 1.4 },
+      creek: { scatter: [0.016, 0.024, 0.02], absorb: 1.2 },
+      sea: { scatter: [0.008, 0.028, 0.04], absorb: 0.8 },
+      mirror: { canopy: [0.1, 0.14, 0.085], bank: [0.1, 0.12, 0.07], trunk: [0.12, 0.09, 0.07], haze: [0.66, 0.68, 0.68], skyline: 0.06, wall: 5 },
+    },
+    // Yellow flag and a few reeds in clumps at a park pond's margin, most of the edge left open.
+    reeds: {
+      spacing: 0.7, gaps: 0.55, height: [0.6, 1.1], reach: [0.3, 0.6],
+      base: [0.025, 0.045, 0.015], tip: [0.07, 0.1, 0.035], head: [0.12, 0.09, 0.02], headShare: 0.06, plume: 0, dead: 0.08,
+    },
+    shore: { reach: 2.5, tint: [0.05, 0.042, 0.028], amount: 0.6 },
+    // A wet meadow, if a park has one: rushes and flag on dark soil.
+    marsh: {
+      sward: [0.05, 0.07, 0.025], rust: [0.08, 0.055, 0.03], pool: [0.025, 0.025, 0.02],
+      tufts: {
+        spacing: 1.4, gaps: 0.5, height: [0.4, 0.8], reach: [0, 0],
+        base: [0.025, 0.045, 0.015], tip: [0.08, 0.11, 0.04], head: [0.07, 0.05, 0.025], headShare: 0.05, plume: 0, dead: 0.12,
+      },
+      blades: { height: 0.22, density: 1, base: [0.035, 0.06, 0.02], tip: [0.08, 0.12, 0.04] },
+    },
+    // A watered park keeps its color: little drift, no dry patches to speak of.
+    turf: { fairway: 0.45, green: 0.35, rough: 0.7, off: 0.7, offAlt: 0.7, dirt: 0, sand: 0, rock: 0, tee: 0 },
+    hue: { lush: [0.92, 1.0, 0.94], dry: [1.12, 1.05, 0.84] },
+    fogEdge: [700, 1100],
+    skirtReach: 850,
+    fogScale: 1,
+    clump: [0.6, 0.5, 0.3, 0.7],
+    tuftWidth: 0,
+    grassShare: [0.7, 0.3],
+  },
   // Open moor: cropped turf paler and yellower than a lawn, tussocky moor grass beside it, a carpet
   // of heather in bloom on dark peat off every fairway, grey granite, and black peat banks.
   highlands: {

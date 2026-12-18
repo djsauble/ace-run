@@ -12,6 +12,7 @@
     "assets": "node tools/fetch-assets.mjs",
     "music": "node tools/fetch-music.mjs",
     "validate": "tsx tools/validate.ts",
+    "survey": "node tools/survey-champoeg.mjs",
     "playtest": "tsx tools/playtest.ts",
     "e2e": "node tools/e2e.mjs",
     "e2e:online": "node tools/online-e2e.mjs",

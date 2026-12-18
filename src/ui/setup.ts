@@ -28,7 +28,7 @@ export interface SetupScreen extends Screen {
   state(): SetupState;
 }
 
-const THEME_LABEL: Record<CourseDef['theme'], string> = { forest: 'Forest', links: 'Links', desert: 'Desert', urban: 'City park', highlands: 'Highlands' };
+const THEME_LABEL: Record<CourseDef['theme'], string> = { forest: 'Forest', links: 'Links', desert: 'Desert', urban: 'City park', highlands: 'Highlands', savanna: 'Oak savanna' };
 
 /** What each mode is, then how many it takes, since the lobby holds people to it. */
 const MODE_NOTE: Record<GameMode, string> = {

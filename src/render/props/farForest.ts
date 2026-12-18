@@ -27,6 +27,8 @@ const LOOKS: Partial<Record<ThemeId, FarLook>> = {
   forest: { density: 0.75, reach: 120, fillMap: true, farDensity: 0.3, farGrow: 2.4 },
   // A park's edge: a light belt of trees, thinning out before the streets.
   urban: { density: 0.35, reach: 45, fillMap: false, farDensity: 0.1, farGrow: 1.1 },
+  // An oak grove among fields and creek woods: the stand carries on, thinner, past the hole.
+  savanna: { density: 0.6, reach: 90, fillMap: true, farDensity: 0.25, farGrow: 1.3 },
 };
 
 /** Trees within this far inside the bounds' edge stand for the hole's wood (m). */

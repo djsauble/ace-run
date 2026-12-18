@@ -184,6 +184,12 @@ export const ENVIRONMENTS: Readonly<Record<ThemeId, Record<TimeOfDayId, EnvPrese
     golden: { sky: 'golden', sunHeadingDeg: -50, haze: 0.0009, hazeHeight: 80, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_GOLDEN_LOW, ...GOLDEN_LOW },
     overcast: { sky: 'overcast', sunHeadingDeg: 135, haze: 0.0012, hazeHeight: 110, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_URBAN_OVERCAST },
   },
+  savanna: {
+    morning: { sky: 'morning', sunHeadingDeg: 80, haze: 0.0011, hazeHeight: 70, ev: 0.35, ground: URBAN_GROUND, whiteBalance: WB_URBAN_MORNING },
+    midday: { sky: 'partlyCloudy', sunHeadingDeg: -140, haze: 0.0008, hazeHeight: 110, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_URBAN },
+    golden: { sky: 'golden', sunHeadingDeg: -50, haze: 0.0009, hazeHeight: 80, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_GOLDEN_LOW, ...GOLDEN_LOW },
+    overcast: { sky: 'overcast', sunHeadingDeg: 135, haze: 0.0012, hazeHeight: 110, ev: 0, ground: URBAN_GROUND, whiteBalance: WB_URBAN_OVERCAST },
+  },
   // Open moor: clear and cold in the morning, heavy and low under cloud, haze held in the glens.
   highlands: {
     morning: { sky: 'morning', sunHeadingDeg: -75, haze: 0.00028, hazeHeight: 35, ev: 0.3, ground: HIGHLANDS_GROUND, whiteBalance: WB_COLD },

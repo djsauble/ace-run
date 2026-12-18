@@ -14,7 +14,9 @@ it('flight camera across 72 throws on real holes', () => {
   const rng = createRng(11);
   const rows: string[] = [];
   let worst = 0, worstOff = 0, minClear = Infinity, trunkViol = 0;
-  for (const course of COURSES) for (let hole = 1; hole <= 6; hole++) {
+  // The surveyed course goes last, so the throws on the designed courses stay the ones they were.
+  const order = [...COURSES.filter((c) => c.id !== 'champoeg'), ...COURSES.filter((c) => c.id === 'champoeg')];
+  for (const course of order) for (let hole = 1; hole <= 6; hole++) {
     const W = buildHoleWorld(course, hole);
     const tee = W.tees.pro;
     const base = Math.atan2(W.path[Math.min(20, W.path.length - 1)].x - tee.x, -(W.path[Math.min(20, W.path.length - 1)].z - tee.z));

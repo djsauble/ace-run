@@ -1,6 +1,6 @@
 # Ace Run — design
 
-A disc golf simulator for the browser. Real flight physics, five 18-hole courses, a roster of golfers, multiplayer for one to four on one screen or online, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
+A disc golf simulator for the browser. Real flight physics, six 18-hole courses, a roster of golfers, multiplayer for one to four on one screen or online, and tour-style golf-sim controls on mouse, keyboard, or gamepad.
 
 This document is the source of truth for the build. `src/core/types.ts` holds the frozen contracts. Read both in full before you write code.
 
@@ -16,7 +16,8 @@ This document is the source of truth for the build. `src/core/types.ts` holds th
 
 ### Scope for v1
 
-- Five courses, 18 holes each, one at each difficulty: Foundry Park (a city park), Saltgrass Links (coast), Cedar Hollow (forest), Copper Mesa (desert), and Stag Moor (Scottish highlands).
+- Five designed courses, 18 holes each, one at each difficulty: Foundry Park (a city park), Saltgrass Links (coast), Cedar Hollow (forest), Copper Mesa (desert), and Stag Moor (Scottish highlands).
+- One surveyed course: Champoeg Oak Grove, a real course in Oregon laid out tree for tree.
 - Eight roster golfers with different strengths and looks. Left- and right-handed.
 - Eighteen discs. Each golfer carries ten.
 - Modes: stroke play, match play, skins, and practice. One to four players, pass-and-play, each on their own device and difficulty.
@@ -439,10 +440,10 @@ A course is data: a `CourseDef` with 18 `HoleDef`s. `buildHoleWorld` turns one h
 
 1. **Path.** Smooth `HoleDef.path` with a Catmull-Rom spline. Sample it every 2 m. Carry half-width, height, and bank along it.
 2. **Bounds.** The box around the fairway plus a margin: 45 m in forest and urban, 70 m in links, desert, and highlands.
-3. **Height.** A function valid everywhere: the path's height profile carried outward with a soft falloff, plus theme noise scaled by `terrain.roughness` (quieter on the fairway), plus cross slope from `bank`, plus features, minus water carving. Flatten the tee pads and ease the ground inside the green. Rasterize into `grid.heights` at 1 m; `heightAt` reads the raster inside the bounds and the function outside.
+3. **Height.** A function valid everywhere: the path's height profile carried outward with a soft falloff, plus theme noise scaled by `terrain.roughness` (quieter on the fairway), plus cross slope from `bank`, plus features, minus water carving. A `heightfield` feature is surveyed ground: a grid of heights read bilinearly, zero at the pro tee. Flatten the tee pads and ease the ground inside the green. Rasterize into `grid.heights` at 1 m; `heightAt` reads the raster inside the bounds and the function outside.
 4. **Surfaces.** Tee pads are `tee`. Inside the half-width is `fairway`. Within `greenRadius` of the basket is `green`. Sand circles are `sand`. Rocks and steep ground are `rock`. Water is `water`, with a sand or dirt bank. Beyond the fairway is `rough`, then `deepRough` or `forestFloor` under trees, by theme. Paved strips (`HoleDef.paving`) are `path`, with clean edges: pavement is drawn with a ruler. Break up every other edge with noise so nothing else looks that way.
 5. **OB.** Rasterize OB polygons and water into `grid.ob`. Outside the bounds is OB.
-6. **Trees.** Poisson-disc scatter by `vegetation.density` outside the fairway plus margin, thinned in clearings and thickened in groves. Then the singles. Sizes come from `SPECIES`. Never put a trunk within 3 m of a tee or 2.5 m of the basket, or in water. Build a spatial hash for `treesNear`.
+6. **Trees.** Poisson-disc scatter by `vegetation.density` outside the fairway plus margin, thinned in clearings and thickened in groves. Then the singles. Sizes come from `SPECIES`; a single may carry a surveyed `height` and `canopy` instead. Never put a trunk within 3 m of a tee or 2.5 m of the basket, or in water. Build a spatial hash for `treesNear`.
 7. **Walls.** Cut each `WallDef` into boxes no longer than 3 m, each standing on the ground under its middle, and leave the openings out: a gateway leaves no box, a window keeps the wall under its sill and over its head. A one-point wall is a square pillar: a lamp post, a gate pier, a standing stone. Under a wall the ground is `rock` (stone) or `path` (brick, railings, posts), so no grass grows through it. No scattered trunk stands within 1.5 m of a wall, and no boulder within 1 m. `wallsNear` reads a bucket grid over the box footprints and allocates nothing. Walls sit in the world, not in the renderer, so physics, rules, the caddie, the camera, and the map all see the same ones.
 8. **Mandos, drop zones, and both tees.** The am tee sits on the path at `amTeeAt`.
 
@@ -450,28 +451,30 @@ Worlds are deterministic and cached. Building one should take well under a secon
 
 ### Themes
 
-| | Forest | Links | Desert | Urban | Highlands |
-| --- | --- | --- | --- | --- | --- |
-| Feel | Wet old growth. Tight corridors. Ferns and moss. | Dunes by the sea. Wide and windy. | Canyon rims, washes, red rock. | A city park on an old ironworks. Lawns, paths, brick, and lamp posts. | Open moor under mountains. Heather, peat, granite, and stone walls. |
-| Trees | fir, cedar, maple, alder, snag, shrub | pine, oak, shrub | juniper, pinyon, cottonwood near water, snag, sage | oak, maple, birch, cottonwood near water, shrub (clipped, as hedges) | pine, birch, alder near water, snag, shrub (gorse) |
-| Ground off the fairway | forestFloor | deepRough (long fescue) and sand | dirt and rock | rough (park grass) and path | deepRough (heather) and rock |
-| Default exposure | 0.25 | 0.95 | 0.7 | 0.45 | 1.0 |
-| Relief | Rolling, with ravines | Low dunes and hollows | Big drops and mesas | Level lawns and landscaped mounds | Knolls, ridges, and glens |
-| Walls | none | none | none | brick ruins, railings, lamp posts | dry-stone walls, standing stones |
+| | Forest | Links | Desert | Urban | Highlands | Savanna |
+| --- | --- | --- | --- | --- | --- | --- |
+| Feel | Wet old growth. Tight corridors. Ferns and moss. | Dunes by the sea. Wide and windy. | Canyon rims, washes, red rock. | A city park on an old ironworks. Lawns, paths, brick, and lamp posts. | Open moor under mountains. Heather, peat, granite, and stone walls. | An oak grove on a valley terrace. Mown grass under tall, mossy oaks, wooded hills beyond. |
+| Trees | fir, cedar, maple, alder, snag, shrub | pine, oak, shrub | juniper, pinyon, cottonwood near water, snag, sage | oak, maple, birch, cottonwood near water, shrub (clipped, as hedges) | pine, birch, alder near water, snag, shrub (gorse) | garry (Oregon white oak), fir, maple, alder and cottonwood near water, shrub (brush) |
+| Ground off the fairway | forestFloor | deepRough (long fescue) and sand | dirt and rock | rough (park grass) and path | deepRough (heather) and rock | rough (park grass) and path |
+| Default exposure | 0.25 | 0.95 | 0.7 | 0.45 | 1.0 | 0.4 |
+| Relief | Rolling, with ravines | Low dunes and hollows | Big drops and mesas | Level lawns and landscaped mounds | Knolls, ridges, and glens | Level, or the surveyed ground |
+| Walls | none | none | none | brick ruins, railings, lamp posts | dry-stone walls, standing stones | none |
 
 Heather is ground, not bushes: on the moor `deepRough` is a carpet of it, and a disc in it is played where it lies. Only gorse (`shrub`) gives relief there.
 
-### The five courses
+### The courses
 
 Each needs a clear character, a gentle start, a signature hole, and a strong finish. No two holes on a course should play alike. Mix straight shots, both dogleg directions, uphill, downhill, tunnels, open bombs, guarded greens, risk-and-reward carries, and island greens. Give every forced carry a bail-out.
 
-One course stands at each difficulty, and the menu lists them easiest first: Foundry Park, Saltgrass Links, Cedar Hollow, Copper Mesa, Stag Moor. The first is the default.
+One designed course stands at each difficulty, and the menu lists them easiest first: Foundry Park, Saltgrass Links, Cedar Hollow, Copper Mesa, Stag Moor. The first is the default. Champoeg Oak Grove is a survey, not a design, so the rules above do not bind it. It sits in the menu at difficulty 3, before Cedar Hollow.
 
 - **Foundry Park** (urban, difficulty 1). Par 61: twelve par 3s, five par 4s, one par 5. A city park laid over an old ironworks. Short holes on wide lawns (half-width 12–18 m), specimen trees, paved paths that skip, a millrace and a boating pond with easy ways round, low brick ruins to throw over or through, lamp posts, and railings along the streets. Calm by default. The gentlest course: nothing here should cost a newcomer more than a stroke.
 - **Stag Moor** (highlands, difficulty 5). Par 70: six par 3s, eight par 4s, four par 5s. Long holes over open moor, near the top of each par's range. Heather off every fairway, peat bogs (hazards), a loch and its burns, granite, dry-stone walls across the line, greens on knolls, a ring of standing stones, a few bent pines. Windy by default and fully exposed. The hardest course: it asks for placement in wind, and every carry still has a way round.
 - **Cedar Hollow** (forest, difficulty 3). About par 62: eleven par 3s, six par 4s, one par 5. Tight fairways (half-width 5–9 m), a creek in play on four or five holes, one pond, two mandos, elevation up to ±12 m. Accuracy beats power.
 - **Saltgrass Links** (links, difficulty 2). Par 66: eight par 3s, eight par 4s, two par 5s. Wide fairways (half-width 12–22 m), the sea along several holes, sand blowouts, pot bunkers, a few wind-bent pines. Wind is the hazard.
 - **Copper Mesa** (desert, difficulty 4). Par 65: nine par 3s, seven par 4s, two par 5s. Long, with drops of 20–35 m on the signature holes, rock outcrops, dry washes, and hardpan that skips. A drop comes down as an escarpment, not a staircase: a lip, one or two cliff bands, ledges of different widths, and talus at the foot, different on each hole.
+
+- **Champoeg Oak Grove** (savanna, difficulty 3). Par 58: fifteen par 3s and three par 4s, 2,100 m. The Oak Grove course at Champoeg State Heritage Area, Oregon, from the long tees. `src/courses/champoeg.ts` holds the layout in park meters (east and south of a fixed point): tees, baskets, and doglegs as the course's players have mapped them, hole names and mando trees from the tee signs. `src/courses/champoeg-survey.ts` holds what was measured: the ground on a 4 m grid and every tree with its height and crown (state lidar), and the roads, the bike path, the creeks, and the parking loop (OpenStreetMap). `npm run survey` builds that file (`tools/survey-champoeg.mjs`): it finds each tree top and crown in the canopy model, and moves the mapped creeks onto the lowest ground. `localize` turns the park to each hole's own frame, so a tree that guards one hole is the same tree seen from the next. The road, the bike path, the parking loop, and both creeks are OB, as on the course map. Hole 10 is a par 4, as its tee sign has the long pin. Four holes (7, 9, 15, 18) have names of ours until someone reads their signs. The short tees sit on the line at the real short tees' distances. The balance ladder leaves this course out; the suite still measures it.
 
 Length by par, from the pro tee, along the path: par 3 is 65–140 m, par 4 is 145–250 m, par 5 is 255–370 m. Downhill holes can run long; uphill holes short. The am tee is 12–25% shorter.
 
@@ -606,7 +609,7 @@ The camera director blends between `CameraShot`s, stays above the ground and out
 
 - **Title.** The name, "Press any button."
 - **Main.** Play, Play online, Practice, Settings, Controls.
-- **Setup.** The five courses as a list, easiest first, each with its difficulty in pips, over a card for one course (location and theme, par, length, difficulty, blurb, and a hole map of the signature hole). Moving the focus through the list previews a course on the card and changes nothing; confirm picks it, and the picked course is marked by more than color. Nobody changes course by walking past the list. Then holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, and gimme distance. Any device drives it. Its main button is "Next: players", where the focus starts. Every row keeps room for the picked course's mark, so the names stand in one column whichever course is picked, and stepping into the list from outside lands on the picked course.
+- **Setup.** The courses as a list, easiest first, each with its difficulty in pips, over a card for one course (location and theme, par, length, difficulty, blurb, and a hole map of the signature hole). Moving the focus through the list previews a course on the card and changes nothing; confirm picks it, and the picked course is marked by more than color. Nobody changes course by walking past the list. Then holes (front nine, back nine, all eighteen, or a custom range), mode, wind, time of day, and gimme distance. Any device drives it. Its main button is "Next: players", where the focus starts. Every row keeps room for the picked course's mark, so the names stand in one column whichever course is picked, and stepping into the list from outside lands on the picked course.
 - **Players.** The lobby. Nobody picks a device from a list, because a person holding a controller cannot see its number. A device joins by pressing (A or Space) and takes the next of four slots; that controller buzzes, and a slot lights while its device has anything held. Each slot answers only to its own device, and everyone picks at once: golfer (friends first), then swing mechanic, difficulty, tee, and a name if wanted. Confirm readies a slot; when every joined slot is ready, the next confirm starts the round. One device can add more players for pass-and-play. Modes set limits: practice one, match play two, skins two to four, stroke play one to four. The lobby remembers each slot's last picks but never joins anyone by itself.
 - **Online.** The room before an online round. The host reaches it from Setup (opened by Play online, where practice is not offered); a guest lands on it by opening the invite link (`?room=<code>`). On the left, this player's own picks: golfer, swing, difficulty, tee, name. On the right, the invite link with a Copy button, and the seats in join order, each Host, Ready, Picking, or Open. A guest's main button is Ready, which locks their picks; the host's is Start round, live once every guest is ready and the mode has its players. Any device drives it, and the device last touched there is the one that plays the round. Back leaves the room; when the host leaves, the room closes for everyone. After a round the results lead back here with the same people.
 - **Loading.** A bar and a line of text.

@@ -3,7 +3,7 @@ import { COURSES, courseById } from '../../courses';
 import { aggregate, type CellSpec, type CellStats, cellKey, evaluateTargets, targetSuite } from '../balance';
 
 /** Fairway hits per 100 inside each theme's band. */
-const FAIRWAYS: Record<string, number> = { forest: 55, links: 70, desert: 65, urban: 75, highlands: 50 };
+const FAIRWAYS: Record<string, number> = { forest: 55, links: 70, desert: 65, urban: 75, highlands: 50, savanna: 70 };
 
 /** A cell with no rounds, then the numbers a test cares about. */
 function cell(spec: CellSpec, toPar: number, extra: Partial<CellStats> = {}): CellStats {
@@ -18,7 +18,9 @@ function cell(spec: CellSpec, toPar: number, extra: Partial<CellStats> = {}): Ce
 
 /** A to-par per cell that passes every band: the middle of each, and a ladder a few strokes apart. */
 function passing(spec: CellSpec): number {
-  const rank = [...COURSES].sort((a, b) => a.difficulty - b.difficulty).findIndex((c) => c.id === spec.course);
+  // The surveyed course stands outside the ladder; it sits level with the middle rung.
+  const designed = COURSES.filter((c) => c.id !== 'champoeg').sort((a, b) => a.difficulty - b.difficulty);
+  const rank = spec.course === 'champoeg' ? 2 : designed.findIndex((c) => c.id === spec.course);
   if (spec.difficulty === 'amateur' && spec.persona === 'casual') {
     const own = -6 + 3 * rank;
     return spec.wind === 'windy' ? own + 2.5 : spec.wind === 'calm' ? own - 4 : own;
@@ -37,11 +39,11 @@ describe('balance targets', () => {
   it('the suite holds each cell once and answers every target', () => {
     const suite = targetSuite();
     expect(new Set(suite.map(cellKey)).size).toBe(suite.length);
-    expect(suite).toHaveLength(60);
+    expect(suite).toHaveLength(61);
     const rows = evaluateTargets(suite.map((s) => cell(s, passing(s))));
     expect(rows.filter((r) => r.status === 'n/a').map((r) => r.name)).toEqual([]);
     // Driving and OB read every theme, and the course rows every course band.
-    for (const theme of ['forest', 'links', 'desert', 'urban', 'highlands']) {
+    for (const theme of ['forest', 'links', 'desert', 'urban', 'highlands', 'savanna']) {
       expect(rows.some((r) => r.group === 'Driving' && r.name.endsWith(theme))).toBe(true);
       expect(rows.some((r) => r.group === 'OB' && r.name.endsWith(theme))).toBe(true);
     }

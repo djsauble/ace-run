@@ -242,9 +242,9 @@ interface SolidTextures {
 
 /** Look per theme: how grey the field stone is, how much lichen. */
 const STONE_TINT: Record<ThemeId, [number, number, number]> = {
-  forest: [2.1, 2.2, 2.3], links: [2.3, 2.3, 2.3], desert: [2.6, 2.3, 2.0], urban: [2.0, 2.0, 2.05], highlands: [1.8, 1.9, 2.05],
+  forest: [2.1, 2.2, 2.3], links: [2.3, 2.3, 2.3], desert: [2.6, 2.3, 2.0], urban: [2.0, 2.0, 2.05], highlands: [1.8, 1.9, 2.05], savanna: [2.0, 2.0, 2.05],
 };
-const LICHEN: Record<ThemeId, number> = { forest: 0.8, links: 0.6, desert: 0.1, urban: 0.3, highlands: 1 };
+const LICHEN: Record<ThemeId, number> = { forest: 0.8, links: 0.6, desert: 0.1, urban: 0.3, highlands: 1, savanna: 0.5 };
 
 function createSolidMaterial(tex: SolidTextures, u: WallUniforms, theme: ThemeId): { material: MeshStandardMaterial; depth: MeshDepthMaterial; glow: { value: Color }; dispose(): void } {
   const material = new MeshStandardMaterial({ name: 'ace-walls', roughness: 1, metalness: 0 });

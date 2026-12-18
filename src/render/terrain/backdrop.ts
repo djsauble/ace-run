@@ -90,7 +90,8 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: BackdropSea | null): L
   const n2 = ringNoise(hashSeed(seed, 2));
   const n3 = ringNoise(hashSeed(seed, 3));
   const n4 = ringNoise(hashSeed(seed, 4));
-  if (theme === 'forest') {
+  // The oak grove looks out on the same wooded valley hills as the forest.
+  if (theme === 'forest' || theme === 'savanna') {
     return [
       { kind: 'ring', segments: 512, haze: 0.8, tint: [0.07, 0.09, 0.08], profile: (a) => ({ el: 4.2 + 2.6 * fbm(n1, a, 2.2, 4) }) },
       { kind: 'ring', segments: 768, haze: 0.64, tint: [0.05, 0.07, 0.05], profile: (a) => ({ el: 2.6 + 1.9 * fbm(n2, a, 3.1, 4) }) },
@@ -868,6 +869,7 @@ function farScenery(world: HoleWorld): FarItem[] | null {
     case 'forest':
     case 'links':
     case 'desert':
+    case 'savanna':
       return null;
   }
 }
@@ -977,9 +979,9 @@ function farGeometry(items: FarItem[]): BufferGeometry {
  * Layers that stand on the ground where its skirt ends, rather than at infinity: from a flyover the
  * buttes' feet meet the far ground instead of a plain painted under them.
  */
-const STAND_ON_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false };
+const STAND_ON_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false, savanna: false };
 /** Rock layers read the plain below them as running on past the skirt, in its haze, only in the desert. */
-const PLAIN_PAST_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false };
+const PLAIN_PAST_SKIRT: Record<ThemeId, boolean> = { forest: false, links: false, desert: true, urban: false, highlands: false, savanna: false };
 
 export interface BackdropView {
   object: Mesh[];

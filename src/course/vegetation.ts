@@ -67,7 +67,7 @@ export const WALL_TREE_CLEAR_M = 1.5;
 export const WALL_ROCK_CLEAR_M = 1;
 
 /** Loose boulders run larger in some country. */
-const BOULDER_SCALE: Record<ThemeId, number> = { forest: 1, links: 1, desert: 1.2, urban: 1, highlands: 1.15 };
+const BOULDER_SCALE: Record<ThemeId, number> = { forest: 1, links: 1, desert: 1.2, urban: 1, highlands: 1.15, savanna: 1 };
 
 interface Placed {
   x: number;
@@ -193,8 +193,9 @@ export function* growVegetationSteps(inp: VegInput, due: () => boolean): Generat
   const singleRng = root.fork('singles');
   (veg.singles ?? []).forEach((s, index) => {
     const sp = SPECIES[s.species];
-    const scale = s.scale ?? 1;
     const mid = (r: [number, number], t = 0.55) => r[0] + (r[1] - r[0]) * t;
+    // A surveyed height sets the scale, so the trunk is as stout as a tree that tall would be.
+    const scale = s.height !== undefined ? s.height / mid(sp.height) : s.scale ?? 1;
     const variant = singleRng.int(8);
     const rotation = singleRng.range(0, Math.PI * 2);
     const trunk = mid(sp.trunkRadius) * scale;
@@ -210,13 +211,14 @@ export function* growVegetationSteps(inp: VegInput, due: () => boolean): Generat
       dropped.push({ index, reason: `single ${index} (${s.species}) stands in water` });
       return;
     }
-    const height = mid(sp.height) * scale;
+    const height = s.height ?? mid(sp.height) * scale;
+    const canopy = sp.archetype === 'snag' ? 0 : s.canopy ?? mid(sp.canopyRadius) * scale;
     singles.push({
       id: 0, species: sp.id, archetype: sp.archetype, x: s.x, y: inp.heightAt(s.x, s.z), z: s.z, height,
-      trunkRadius: trunk, canopyRadius: mid(sp.canopyRadius) * scale, canopyBottom: height * mid(sp.canopyBottom, 0.5),
+      trunkRadius: trunk, canopyRadius: canopy, canopyBottom: height * mid(sp.canopyBottom, 0.5),
       variant, rotation,
     });
-    spacing.add({ x: s.x, z: s.z, trunk, canopy: mid(sp.canopyRadius) * scale, shrub: sp.archetype === 'shrub' });
+    spacing.add({ x: s.x, z: s.z, trunk, canopy, shrub: sp.archetype === 'shrub' });
   });
 
   /* ── The scatter. ── */

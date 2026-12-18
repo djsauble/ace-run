@@ -8,17 +8,18 @@ import type { CourseDef, HoleDef, SpeciesId, ThemeId } from '../core/types';
 
 export const STRESS_THEMES: ThemeId[] = ['forest', 'links', 'desert', 'urban', 'highlands'];
 
-const DENSITY: Record<ThemeId, number> = { forest: 40, links: 1.5, desert: 4, urban: 8, highlands: 1.5 };
-const SHRUBS: Record<ThemeId, number> = { forest: 8, links: 8, desert: 14, urban: 6, highlands: 8 };
-const GROVE: Record<ThemeId, number> = { forest: 75, links: 20, desert: 20, urban: 20, highlands: 20 };
+const DENSITY: Record<ThemeId, number> = { forest: 40, links: 1.5, desert: 4, urban: 8, highlands: 1.5, savanna: 8 };
+const SHRUBS: Record<ThemeId, number> = { forest: 8, links: 8, desert: 14, urban: 6, highlands: 8, savanna: 4 };
+const GROVE: Record<ThemeId, number> = { forest: 75, links: 20, desert: 20, urban: 20, highlands: 20, savanna: 20 };
 const SINGLES: Record<ThemeId, [SpeciesId, SpeciesId, SpeciesId]> = {
   forest: ['fir', 'oak', 'maple'],
   links: ['pine', 'oak', 'maple'],
   desert: ['juniper', 'pinyon', 'cottonwood'],
   urban: ['oak', 'birch', 'maple'],
   highlands: ['pine', 'birch', 'birch'],
+  savanna: ['garry', 'fir', 'maple'],
 };
-const WALLED: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: true, highlands: true };
+const WALLED: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: true, highlands: true, savanna: false };
 
 /** Every kind of wall and opening, and a paving strip that crosses the fairway. */
 function builtWork(theme: ThemeId): Pick<HoleDef, 'walls' | 'paving'> {

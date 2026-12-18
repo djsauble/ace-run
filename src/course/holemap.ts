@@ -504,12 +504,12 @@ const TREE_ORDER = new WeakMap<HoleWorld, TreeInstance[]>();
 
 const CONIFER_INK: Record<ThemeId, string> = {
   forest: 'rgba(34, 56, 40, 0.82)', links: 'rgba(34, 56, 40, 0.82)', desert: 'rgba(66, 82, 52, 0.85)',
-  urban: 'rgba(34, 56, 40, 0.82)', highlands: 'rgba(38, 56, 44, 0.85)',
+  urban: 'rgba(34, 56, 40, 0.82)', highlands: 'rgba(38, 56, 44, 0.85)', savanna: 'rgba(34, 56, 40, 0.82)',
 };
 /** Understory, clipped hedges in the park, and gorse on the moor. */
 const SHRUB_INK: Record<ThemeId, string> = {
   forest: 'rgba(78, 102, 58, 0.75)', links: 'rgba(78, 102, 58, 0.75)', desert: 'rgba(78, 102, 58, 0.75)',
-  urban: 'rgba(58, 88, 48, 0.82)', highlands: 'rgba(104, 106, 46, 0.82)',
+  urban: 'rgba(58, 88, 48, 0.82)', highlands: 'rgba(104, 106, 46, 0.82)', savanna: 'rgba(70, 96, 52, 0.78)',
 };
 
 function treeColor(t: TreeInstance, theme: ThemeId): string {
