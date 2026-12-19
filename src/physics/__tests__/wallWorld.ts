@@ -5,7 +5,7 @@
 import type { HoleWorld, Vec2, WallBox, WallKind } from '../../core/types';
 import { makeTestWorld, type TestWorldOptions } from '../../testing/worlds';
 
-export const THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14 };
+export const THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14, log: 0.45 };
 
 export interface TestWall {
   kind: WallKind;

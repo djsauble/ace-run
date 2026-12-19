@@ -44,11 +44,11 @@ describe('cutting a wall into boxes', () => {
     expect(ends(boxes[3])[2]).toBeCloseTo(10, 9);
   });
   it('uses each kind\'s default thickness, and the given one', () => {
-    for (const kind of ['brick', 'stone', 'railing', 'post'] as const) {
+    for (const kind of ['brick', 'stone', 'railing', 'post', 'log'] as const) {
       const [b] = cutWall({ kind, path: [{ x: 0, z: 0 }, { x: 2, z: 0 }], height: 1 }, 0, flat);
       expect(b.halfThickness * 2).toBeCloseTo(WALL_THICKNESS[kind], 12);
     }
-    expect(WALL_THICKNESS).toEqual({ brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14 });
+    expect(WALL_THICKNESS).toEqual({ brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14, log: 0.45 });
     const [b] = cutWall({ kind: 'stone', path: [{ x: 0, z: 0 }, { x: 2, z: 0 }], height: 1, thickness: 0.9 }, 0, flat);
     expect(b.halfThickness).toBeCloseTo(0.45, 12);
   });

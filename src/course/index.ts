@@ -8,6 +8,6 @@ export { validateCourse, validateHole, formatCourseTable, PAR_LENGTH, type Cours
 export { STRESS_COURSE, STRESS_THEMES, stressCourse } from './stress';
 export {
   cutWall, cutWalls, WALL_BOX_MAX_M, WALL_BOX_MIN_M, WALL_GROUND_PAD_M, WALL_STEP_M, WALL_THICKNESS, wallBoxCorners, wallBoxDistance,
-  WallIndex, wallLength, wallSurface, wallThickness,
+  WallIndex, wallLength, wallOwnsGround, wallSurface, wallThickness,
 } from './walls';
 export { isMarshHazard } from './holemap';

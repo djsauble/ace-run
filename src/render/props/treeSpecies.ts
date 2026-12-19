@@ -6,7 +6,7 @@
  * and gnarliness depend on those units, so presets stay in them; the instance fit rescales.
  */
 import type { SpeciesId } from '../../core/types';
-import type { CrownShape, ClusterSpec, EzPreset } from './skeleton';
+import type { BrushSpec, CrownShape, ClusterSpec, EzPreset } from './skeleton';
 
 export type BarkSet = 'pine' | 'cedar' | 'brown' | 'smooth';
 
@@ -26,7 +26,7 @@ export interface LeafLook {
 }
 
 export interface SpeciesLook {
-  grow: { kind: 'ez'; preset: EzPreset } | { kind: 'snag' } | { kind: 'cluster'; spec: ClusterSpec };
+  grow: { kind: 'ez'; preset: EzPreset } | { kind: 'snag' } | { kind: 'cluster'; spec: ClusterSpec } | { kind: 'brush'; spec: BrushSpec };
   variants: number;
   crown: { shape: CrownShape; strength: number };
   /**
@@ -164,24 +164,24 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     card: { aspect: 1, scale: 0.85, round: 0.6 },
     colorJitter: 0.12,
   },
-  // Oregon white oak in a grove: a long, crooked, mossy trunk, limbs that kink as they climb, and
-  // a high crown of small, bright leaves.
+  // Oregon white oak: a crooked, mossy trunk that forks low into a few heavy limbs, each kinking
+  // out and up to a broad, open crown, with lesser limbs left along the trunk below it.
   garry: {
     grow: {
       kind: 'ez',
       preset: ez('deciduous', {
-        levels: 3, angle: { 1: 54, 2: 48, 3: 38 }, children: { 0: 7, 1: 5, 2: 3 }, force: { strength: -0.012 },
-        gnarliness: { 0: 0.09, 1: 0.24, 2: 0.2, 3: 0.1 }, length: { 0: 44, 1: 28, 2: 15, 3: 6 },
-        radius: { 0: 2.1, 1: 0.6, 2: 0.65, 3: 0.9 }, sections: { 0: 12, 1: 8, 2: 6, 3: 3 },
-        segments: { 0: 10, 1: 6, 2: 4, 3: 3 }, start: { 1: 0.5, 2: 0.15, 3: 0 }, taper: { 0: 0.72, 1: 0.55, 2: 0.7, 3: 0.7 },
-      }, { angle: 35, count: 12, start: 0.05, size: 5.4, sizeVariance: 0.45 }),
+        levels: 3, angle: { 1: 48, 2: 58, 3: 48 }, children: { 0: 6, 1: 5, 2: 3 }, force: { strength: -0.004 },
+        gnarliness: { 0: 0.1, 1: 0.36, 2: 0.3, 3: 0.14 }, length: { 0: 36, 1: 31, 2: 17, 3: 7 },
+        radius: { 0: 2.2, 1: 0.74, 2: 0.6, 3: 0.8 }, sections: { 0: 12, 1: 8, 2: 6, 3: 3 },
+        segments: { 0: 10, 1: 6, 2: 4, 3: 3 }, start: { 1: 0.3, 2: 0.18, 3: 0 }, taper: { 0: 0.68, 1: 0.58, 2: 0.7, 3: 0.7 },
+      }, { angle: 46, count: 9, start: 0.3, size: 6.6, sizeVariance: 0.5 }),
     },
-    variants: 3,
-    crown: { shape: 'ellipsoid', strength: 0.4 },
-    bark: { set: 'brown', tint: '#e2dccb', tileM: 1.1, flare: 0.18, flareHeightM: 0.5, moss: 0.8 },
-    leaf: { source: 'ez:oak', color: '#4c7a2c', recolor: 0.7, gain: 1.0, translucency: 0.42 },
-    card: { aspect: 1, scale: 0.9, round: 0.6 },
-    colorJitter: 0.14,
+    variants: 4,
+    crown: { shape: 'ellipsoid', strength: 0.3 },
+    bark: { set: 'brown', tint: '#d6d8cc', tileM: 1.0, flare: 0.34, flareHeightM: 0.7, gain: 1.7, moss: 0.9 },
+    leaf: { source: 'ez:oak', color: '#4f7c2e', recolor: 0.7, gain: 1.0, translucency: 0.42 },
+    card: { aspect: 1, scale: 0.95, round: 0.6 },
+    colorJitter: 0.16,
   },
   cottonwood: {
     grow: {
@@ -268,6 +268,26 @@ export const SPECIES_LOOK: Record<SpeciesId, SpeciesLook> = {
     leaf: { source: 'ez:ash', color: '#3a5a26', recolor: 0.75, gain: 0.9, translucency: 0.35 },
     card: { aspect: 1, scale: 1, round: 0.7 },
     colorJitter: 0.18,
+  },
+  // Snowberry and blackberry: a wide, lax mound of arching canes and small leaves.
+  bramble: {
+    grow: { kind: 'brush', spec: { canes: [9, 14], cards: 190, cardSize: 0.42, arch: 0.9, stemRadius: 0.025 } },
+    variants: 4,
+    crown: { shape: 'dome', strength: 0 },
+    bark: { set: 'smooth', tint: '#a09480', tileM: 0.5, flare: 0, flareHeightM: 0.1 },
+    leaf: { source: 'ez:ash', color: '#517a36', recolor: 0.8, gain: 0.95, translucency: 0.4 },
+    card: { aspect: 1, scale: 1, round: 0.7 },
+    colorJitter: 0.24,
+  },
+  // Hazel, ninebark, and rose in one mass: many thin stems, small leaves, lighter than the salal under it.
+  thicket: {
+    grow: { kind: 'brush', spec: { canes: [8, 12], cards: 230, cardSize: 0.4, arch: 0.35, stemRadius: 0.03 } },
+    variants: 4,
+    crown: { shape: 'dome', strength: 0 },
+    bark: { set: 'smooth', tint: '#a89c88', tileM: 0.5, flare: 0, flareHeightM: 0.1 },
+    leaf: { source: 'ez:aspen', color: '#5a8632', recolor: 0.8, gain: 0.95, translucency: 0.45 },
+    card: { aspect: 1, scale: 1, round: 0.7 },
+    colorJitter: 0.22,
   },
   sage: {
     grow: { kind: 'cluster', spec: { stems: [4, 6], cards: 80, cardSize: 0.65, spread: 0.5, stemRadius: 0.035 } },

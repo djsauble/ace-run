@@ -107,16 +107,16 @@ Champoeg is a survey of a real course, so it is measured but not tuned, and the 
 
 | Difficulty | Persona | To par | Fairways | OB per 18 |
 | --- | --- | --- | --- | --- |
-| Rookie | novice | +0.5 | 61% | 0.57 |
-| Rookie | casual | −5.9 | 74% | 0.40 |
-| Amateur | novice | +10.0 | 45% | 1.35 |
-| Amateur | casual | −1.8 | 63% | 0.42 |
-| Amateur | skilled | −5.6 | 63% | 0.38 |
-| Pro | skilled | −1.4 | 60% | 0.45 |
-| Pro | expert | −4.5 | 69% | 0.23 |
-| Tour | expert | −1.0 | 58% | 0.53 |
+| Rookie | novice | +0.7 | 59% | 0.50 |
+| Rookie | casual | −5.3 | 73% | 0.15 |
+| Amateur | novice | +10.4 | 46% | 0.80 |
+| Amateur | casual | −1.6 | 53% | 0.38 |
+| Amateur | skilled | −5.0 | 59% | 0.20 |
+| Pro | skilled | −1.5 | 77% | 0.23 |
+| Pro | expert | −4.7 | 76% | 0.03 |
+| Tour | expert | −1.7 | 65% | 0.28 |
 
-It plays between Saltgrass Links and Cedar Hollow, which is where the menu lists it. The hardest holes for the Amateur casual are 11 (+0.5) and 10 (+0.4, the long par 4 through the mando gate); the easiest is 4 (−0.9), a par 4 on its sign that a good drive reaches in two.
+It plays between Saltgrass Links and Cedar Hollow, which is where the menu lists it. The hardest holes for the Amateur casual are 10 (+1.0, the long par 4 through the mando gate, under low limbs) and 12 (+0.5); the easiest are 4 and 5 (−0.6 each). Fairways run lower than in a park because the lanes are narrow, the grass grabs a disc where it lands, and each trunk in a lane keeps a collar of long grass.
 
 ```sh
 npx tsx tools/playtest.ts --course champoeg --difficulty rookie,amateur,pro,tour --persona novice,casual,skilled,expert --rounds 40 --seed 7919

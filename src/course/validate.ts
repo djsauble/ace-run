@@ -543,7 +543,10 @@ function checkWalls(world: HoleWorld, hole: HoleDef, firstSingle: number, err: (
   const near: WallBox[] = [];
   for (let i = firstSingle; i < world.trees.length; i++) {
     const t = world.trees[i];
-    if (world.wallsNear(t.x, t.z, WALL_TREE_CLEAR_M + t.trunkRadius, near).length) warn(`a hand-placed ${t.species} stands within ${WALL_TREE_CLEAR_M} m of ${name(near[0].wall)}`);
+    world.wallsNear(t.x, t.z, WALL_TREE_CLEAR_M + t.trunkRadius, near);
+    // Brush grows up round a fallen log.
+    if (t.archetype === 'shrub' && near.every((b) => b.kind === 'log')) continue;
+    if (near.length) warn(`a hand-placed ${t.species} stands within ${WALL_TREE_CLEAR_M} m of ${name(near[0].wall)}`);
   }
   for (const r of hole.rocks ?? []) {
     if (world.wallsNear(r.x, r.z, WALL_ROCK_CLEAR_M + r.radius, near).length) warn(`the rock at (${r.x}, ${r.z}) sits within ${WALL_ROCK_CLEAR_M} m of ${name(near[0].wall)}`);

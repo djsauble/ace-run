@@ -11,7 +11,7 @@ import type {
   Vec2, Vec3, WallDef,
 } from '../core/types';
 import { SPECIES } from '../course/species';
-import { cutWalls, WALL_GROUND_PAD_M, WallIndex, wallSurface } from '../course/walls';
+import { cutWalls, WALL_GROUND_PAD_M, WallIndex, wallOwnsGround, wallSurface } from '../course/walls';
 
 export interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
 
@@ -128,7 +128,9 @@ export function makeTestWorld(opts: TestWorldOptions = {}): HoleWorld {
   const surfaceAt = (x: number, z: number): SurfaceType => {
     if (pond && inRect(pond, x, z)) return 'water';
     if (inTeePad(x, z)) return 'tee';
-    if (walls.length && wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch).length) return wallSurface(wallScratch[0].kind);
+    if (walls.length) {
+      for (const b of wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch)) if (wallOwnsGround(b.kind)) return wallSurface(b.kind);
+    }
     let s: SurfaceType = base;
     if (greenRadius > 0 && Math.hypot(x - basketXZ.x, z - basketXZ.z) <= greenRadius) s = 'green';
     for (const p of opts.patches ?? []) {

@@ -52,6 +52,18 @@ export const EDGE_WEIGHTS = /* glsl */ `
 `;
 
 /**
+ * Savanna: how worn to bare earth the ground is by feet, 0..1, round the basket and round each tee
+ * pad with a step out in front. Reads xz, nzF, nzT, uGreen, uTee, and uTeeHalf where it is pasted.
+ */
+export const SAVANNA_TREAD = /* glsl */ `max(
+	( 1.0 - smoothstep( 1.2, 4.6, length( xz - uGreen.xy ) + 2.2 * ( nzF.r - 0.5 ) + 1.2 * ( nzT.b - 0.5 ) ) ) * uGreen.w,
+	max(
+		1.0 - smoothstep( 0.75, 1.25, length( vec2( dot( xz - uTee[ 0 ].xy, vec2( - uTee[ 0 ].w, uTee[ 0 ].z ) ), dot( xz - uTee[ 0 ].xy, uTee[ 0 ].zw ) + 0.4 ) / vec2( uTeeHalf.x + 1.5, uTeeHalf.y + 2.2 ) ) + 0.45 * ( nzF.r - 0.5 ) + 0.25 * ( nzT.b - 0.5 ) ),
+		1.0 - smoothstep( 0.75, 1.25, length( vec2( dot( xz - uTee[ 1 ].xy, vec2( - uTee[ 1 ].w, uTee[ 1 ].z ) ), dot( xz - uTee[ 1 ].xy, uTee[ 1 ].zw ) + 0.4 ) / vec2( uTeeHalf.x + 1.5, uTeeHalf.y + 2.2 ) ) + 0.45 * ( nzF.r - 0.5 ) + 0.25 * ( nzT.b - 0.5 ) )
+	)
+)`;
+
+/**
  * Signed distance (m) from xz to the nearest padded wall footprint, and whether it is stone: each
  * of the four nodes around xz names a footprint in its own frame (splat.ts), evaluated exactly.
  * Needs tWall, uGrid, and uGridCell; far from any wall it returns 64 after one fetch.
@@ -230,10 +242,10 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	float shade = sA.b;
 	float wet = sA.a;
 	// Crests above and hollows below the ground around them, near (4 m) and broad (12 m).
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS ) || defined( ACE_PAVING )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_SAVANNA ) || defined( ACE_HIGHLANDS ) || defined( ACE_PAVING )
 		vec4 sC = texture2D( tSplatC, aceSplatUv( xz ) );
 	#endif
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_SAVANNA ) || defined( ACE_HIGHLANDS )
 		float relN = ( sC.r * 255.0 - 128.0 ) / 100.0;
 		float relB = ( sC.g * 255.0 - 128.0 ) / 20.0;
 	#else
@@ -284,10 +296,21 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	#ifdef ACE_HIGHLANDS
 		alt = ${HEATH_ALT};
 	#endif
-	w[ S_FAIRWAY ] = wFair;
-	w[ S_ROUGH ] = ( 1.0 - wFair ) * wRoughAll * ( 1.0 - 0.6 * litter );
-	w[ S_OFFALT ] = wOffAll * alt + ( 1.0 - wFair ) * wRoughAll * 0.6 * litter;
-	w[ S_OFF ] = wOffAll * ( 1.0 - alt );
+	#ifdef ACE_SAVANNA
+		// Leaves lie where they fall, thickest near the trunk and in drifts; the long grass keeps
+		// its own floor everywhere else, and the mown lane wears its share too.
+		litter *= smoothstep( 0.25, 0.75, sB.a + 0.5 * ( nzF.b - 0.5 ) + 0.3 * ( nzT.g - 0.5 ) );
+		alt = 0.55 * litter;
+		w[ S_FAIRWAY ] = wFair * ( 1.0 - 0.45 * litter );
+		w[ S_ROUGH ] = ( 1.0 - wFair ) * wRoughAll * ( 1.0 - 0.75 * litter );
+		w[ S_OFFALT ] = wOffAll * alt + ( 1.0 - wFair ) * wRoughAll * 0.75 * litter + wFair * 0.45 * litter;
+		w[ S_OFF ] = wOffAll * ( 1.0 - alt );
+	#else
+		w[ S_FAIRWAY ] = wFair;
+		w[ S_ROUGH ] = ( 1.0 - wFair ) * wRoughAll * ( 1.0 - 0.6 * litter );
+		w[ S_OFFALT ] = wOffAll * alt + ( 1.0 - wFair ) * wRoughAll * 0.6 * litter;
+		w[ S_OFF ] = wOffAll * ( 1.0 - alt );
+	#endif
 
 	// Overlays, lowest first. Each covers what is below it.
 	float steep = ( 1.0 - inB ) * smoothstep( 0.8, 0.7, nG.y + 0.08 * nEdge );
@@ -576,7 +599,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		mk = mkT.rg * inB;
 	#endif
 	float marshK = smoothstep( 0.05, 0.4, mk.r );
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_SAVANNA ) || defined( ACE_HIGHLANDS )
 		// Humps and hollows show in the turf: crests dry out and bleach, water and seed gather below.
 		// Mown turf has little relief, so it answers to a few centimeters; dunes to decimeters.
 		float relT = relN + 0.15 * relB;
@@ -657,6 +680,37 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 		}
 	}
 	#endif
+	#ifdef ACE_SAVANNA
+	{
+		// Field grass, cut rough: tussocks and the thin ground between them a meter or two across,
+		// never an even sward.
+		float field = ( w[ S_FAIRWAY ] + w[ S_GREEN ] + w[ S_ROUGH ] ) / wSum;
+		float meadow = w[ S_OFF ] / wSum;
+		float lane = fairW + w[ S_GREEN ] / wSum;
+		// Tussocks stand darker and greener than the thin, yellowing ground between them.
+		float tuss = nzF.a * 0.6 + nzT.a * 0.4;
+		alb *= mix( vec3( 1.0 ), mix( vec3( 1.22, 1.12, 0.86 ), vec3( 0.74, 0.86, 0.72 ), smoothstep( 0.3, 0.7, tuss ) ), 0.85 * field );
+		// Clover and plantain: low, dark, blue-green mats a pace or two across.
+		float mat = smoothstep( 0.7, 0.8, nzT.r * 0.6 + nzF.g * 0.4 );
+		alb = mix( alb, vec3( 0.045, 0.085, 0.036 ) * ( 0.7 + 0.6 * hTex ), 0.5 * mat * field );
+		// Thatch: the last cut lies where it fell and bleaches to straw, in swathes along the lane
+		// and in drifts off it.
+		float along = dot( xz - uTee[ 0 ].xy, uTee[ 0 ].zw );
+		float across = dot( xz - uTee[ 0 ].xy, vec2( - uTee[ 0 ].w, uTee[ 0 ].z ) );
+		float swath = texture2D( tGroundNoise, vec2( along * ( 1.0 / 11.0 ), across * ( 1.0 / 4.5 ) ) ).g;
+		float thatch = smoothstep( 0.42, 0.7, swath * 0.6 + nzF.g * 0.4 ) * ( lane + 0.35 * ( field - lane ) );
+		alb = mix( alb, vec3( 0.23, 0.19, 0.1 ) * ( 0.6 + 0.8 * hTex ), 0.45 * thatch );
+		// Bare earth worn through where feet gather: round the basket and the tee pads, and in
+		// scuffs anywhere mown. (grass.ts thins its blades by the same tread.)
+		float bare = max( ${SAVANNA_TREAD}, smoothstep( 0.72, 0.84, nzF.b * 0.55 + nzT.a * 0.45 ) * 0.55 ) * field * inB;
+		alb = mix( alb, vec3( 0.088, 0.068, 0.046 ) * ( 0.7 + 0.6 * hTex ) * ( 0.8 + 0.4 * nzF.a ), 0.8 * bare );
+		// The long grass from above and afar: straw heads over green, in drifts, darker where it is rank.
+		float heads = smoothstep( 0.3, 0.7, nzF.g * 0.5 + nzT.a * 0.5 );
+		float far = smoothstep( 14.0, 40.0, length( wp - cameraPosition ) );
+		vec3 sward = mix( vec3( 0.08, 0.112, 0.038 ), vec3( 0.15, 0.155, 0.072 ), 0.25 + 0.45 * heads + 0.5 * ( nzM.g - 0.5 ) ) * ( 0.86 + 0.28 * nzF.a );
+		alb = mix( alb, sward, meadow * mix( 0.35, 0.9, far ) * mix( 1.0, far, uGrassOn ) );
+	}
+	#endif
 	#ifdef ACE_URBAN
 	{
 		// Mowing stripes down the lawns, along the line from the tee: faint and slow, coming and going
@@ -692,7 +746,7 @@ export const GROUND_FRAGMENT_MAIN = /* glsl */ `
 	// Grazed turf is never even: paler, yellower patches and darker, mossy ones a few meters across.
 	alb *= mix( vec3( 1.0 ), vec3( 1.0 + 0.22 * ( nzF.b - 0.5 ) + 0.16 * ( nzT.g - 0.5 ) ) * mix( vec3( 0.94, 1.0, 1.06 ), vec3( 1.06, 1.0, 0.86 ), nzF.g ), fairW );
 	#endif
-	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_HIGHLANDS )
+	#if defined( ACE_LINKS ) || defined( ACE_DESERT ) || defined( ACE_URBAN ) || defined( ACE_SAVANNA ) || defined( ACE_HIGHLANDS )
 	{
 		// Ponds and burns sit below their banks, so from up the hole the surface itself is hidden.
 		// What shows is the bank: damp and rank, darker than the land around it. Sand there is wet

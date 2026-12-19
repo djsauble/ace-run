@@ -23,7 +23,7 @@ import {
 import { createRng } from '../../core/rng';
 import type { HoleWorld, ThemeId, WindState } from '../../core/types';
 import { THEME_GROUND, type BladeLook, type Slot } from './layers';
-import { EDGE_WEIGHTS, FRAY, HEATH_ALT, WALL_SD } from './groundShader';
+import { EDGE_WEIGHTS, FRAY, HEATH_ALT, SAVANNA_TREAD, WALL_SD } from './groundShader';
 import { PAVE_SCALE, type SplatData } from './splat';
 
 interface LayerSpec {
@@ -45,7 +45,7 @@ const LAYERS: LayerSpec[] = [
 const BLADE_SLOTS: Slot[] = ['fairway', 'green', 'rough', 'off', 'offAlt'];
 
 /** Tall grass that lays over in the ground's rolling gusts: the open, windy themes. */
-const WIND_WAVES: Record<ThemeId, boolean> = { forest: false, links: true, desert: false, urban: false, highlands: true, savanna: false };
+const WIND_WAVES: Record<ThemeId, boolean> = { forest: false, links: true, desert: false, urban: false, highlands: true, savanna: true };
 /** Off the fairway the blades are heather sprigs, not grass (see ACE_HEATHER below). */
 const HEATHER: Record<ThemeId, boolean> = { forest: false, links: false, desert: false, urban: false, highlands: true, savanna: false };
 /** Open country frays its surface edges (groundShader.ts FRAY); the blades follow the ground's. */
@@ -144,6 +144,11 @@ vec3 aceGrassPos;
 	float litter = sB.a * uLook.x;
 	#ifdef ACE_HEATHER
 		float alt = ${HEATH_ALT};
+	#elif defined( ACE_SAVANNA )
+		// Long grass stands everywhere but in the leaves under the crowns (groundShader.ts).
+		vec4 nzT = texture( tGroundNoise, bp * ( 1.0 / 53.0 ) + vec2( 0.13, 0.57 ) );
+		litter *= smoothstep( 0.25, 0.75, sB.a + 0.5 * ( nzF.b - 0.5 ) + 0.3 * ( nzT.g - 0.5 ) );
+		float alt = 0.55 * litter;
 	#else
 		float alt = clamp( smoothstep( 0.42, 0.72, nzM.b + 0.35 * ( nzF.r - 0.5 ) ) + litter, 0.0, 1.0 );
 	#endif
@@ -203,6 +208,14 @@ vec3 aceGrassPos;
 		float e = max( abs( dot( d, uTee[ k ].zw ) ) - uTeeHalf.y, abs( dot( d, vec2( - uTee[ k ].w, uTee[ k ].z ) ) ) - uTeeHalf.x );
 		bare = max( bare, step( e, 0.05 ) );
 	}
+	#ifdef ACE_SAVANNA
+	{
+		// Thin in the leaves on the mown ground too, and none where feet have worn it to earth.
+		vec2 xz = bp;
+		dens *= 1.0 - 0.6 * litter * ( 1.0 - wOff );
+		bare = max( bare, ( ${SAVANNA_TREAD} ) * ( 1.0 - wOff ) );
+	}
+	#endif
 	dens *= 1.0 - smoothstep( 0.3, 0.7, bare );
 	dens *= 1.0 - 0.5 * sA.b;
 	// Clumps: density and height swell and fade over a meter or so.
@@ -420,6 +433,7 @@ export function createGrass(inp: GrassInputs): GrassView {
   if (splat.wall) defines.ACE_WALLS = '';
   if (HEATHER[world.theme]) defines.ACE_HEATHER = '';
   if (FRAYED[world.theme]) defines.ACE_FRAY = '';
+  if (world.theme === 'savanna') defines.ACE_SAVANNA = '';
   const cacheKey = ['ace-grass', ...Object.keys(defines).sort()].join('-').toLowerCase();
 
   const meshes: Mesh[] = [];

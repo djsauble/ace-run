@@ -24,9 +24,9 @@ const CALM: WindField = {
 };
 
 const SIZE = { minX: -150, maxX: 150, minZ: -150, maxZ: 40 };
-const CALLOUT: Record<WallKind, string> = { brick: 'brickHit', stone: 'stoneHit', railing: 'ironHit', post: 'ironHit' };
+const CALLOUT: Record<WallKind, string> = { brick: 'brickHit', stone: 'stoneHit', railing: 'ironHit', post: 'ironHit', log: 'logHit' };
 /** Heights as the courses build them: a park railing, a lamp post, a ruin wall, a dyke. */
-const HEIGHT: Record<WallKind, number> = { railing: 1.1, post: 4.2, brick: 1.4, stone: 1.3 };
+const HEIGHT: Record<WallKind, number> = { railing: 1.1, post: 4.2, brick: 1.4, stone: 1.3, log: 0.45 };
 const GAPS = [0.31, 0.35, 0.4, 0.45];
 
 function lieAt(x: number, z: number): LieInfo {

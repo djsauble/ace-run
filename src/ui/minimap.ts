@@ -179,7 +179,7 @@ function drawEnds(ctx: CanvasRenderingContext2D, f: Frame, tee: { x: number; z: 
 /* Walls and paving read as they do on the course module's map: dark runs over a pale halo, and
  * paving as a ruled pale strip. */
 const PAVING = '#c4b69c';
-const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426', log: '#4E3B28' };
 const WALL_HALO = 'rgba(250, 249, 246, 0.7)';
 const PATH_CODE = surfaceCode('path');
 
@@ -272,7 +272,7 @@ function drawWallBoxes(ctx: CanvasRenderingContext2D, f: Frame, walls: readonly 
   ctx.restore();
 }
 
-const WALL_THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14 };
+const WALL_THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14, log: 0.45 };
 
 /** Calls `seg` for each stretch of a polyline outside the given [from, to] ranges (meters along it). */
 function solidStretches(path: readonly Vec2[], gaps: readonly { from: number; to: number }[], seg: (a: Vec2, b: Vec2) => void): void {

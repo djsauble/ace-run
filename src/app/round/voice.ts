@@ -20,7 +20,7 @@ const SCORE: ReadonlySet<Callout> = new Set(['ace', 'albatross', 'eagle', 'birdi
 /** How a hole ended without a make; said in its own place, never as the extra line. */
 const GIVEN: ReadonlySet<Callout> = new Set(['gimme', 'tapIn', 'pickup']);
 /** Struck something solid on the way: a tree, or one of the walls. The golfer shrugs it off. */
-const KNOCK: ReadonlySet<Callout> = new Set(['treeHit', 'brickHit', 'stoneHit', 'ironHit']);
+const KNOCK: ReadonlySet<Callout> = new Set(['treeHit', 'brickHit', 'stoneHit', 'ironHit', 'logHit']);
 
 /**
  * `swing` is the swing that threw it, when known: a poor or shanked one that did not end the hole

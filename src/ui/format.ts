@@ -96,6 +96,7 @@ export const CALLOUT_TEXT: Record<Callout, { text: string; tone: 'good' | 'bad' 
   brickHit: { text: 'Brick.', tone: 'neutral' },
   stoneHit: { text: 'Stone.', tone: 'neutral' },
   ironHit: { text: 'Iron.', tone: 'neutral' },
+  logHit: { text: 'Deadfall.', tone: 'neutral' },
   skip: { text: 'Skip.', tone: 'neutral' },
   roller: { text: 'Roller.', tone: 'neutral' },
   bigDrive: { text: 'Big drive.', tone: 'good' },

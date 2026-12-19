@@ -271,6 +271,90 @@ export function growCluster(rng: Rng, spec: ClusterSpec): Skeleton {
   return { branches, leaves, leafCount: spec.cards };
 }
 
+export interface BrushSpec {
+  /** Canes from the ground. */
+  canes: [number, number];
+  /** Leaf cards. */
+  cards: number;
+  /** Card size (m) for a 1 m tall, 1 m radius plant. */
+  cardSize: number;
+  /** How far the canes bow over: 0 stand up, 1 arch right over to their tips. */
+  arch: number;
+  /** Cane radius at the ground (m). */
+  stemRadius: number;
+}
+
+/**
+ * Wild brush: many thin canes rooted across a patch of ground, bowing outward, in leaf from knee
+ * height to their tips, with more leaf filling the mass between them. No trunk to speak of and no
+ * tidy dome. Fits a half-ellipsoid of radius 1 and height 1, as growCluster does.
+ */
+export function growBrush(rng: Rng, spec: BrushSpec): Skeleton {
+  const branches: SkBranch[] = [];
+  // A stub at the middle stands in for a trunk: the instance's trunk radius scales from it.
+  branches.push(branchFromPolyline(0, [0, -0.05, 0, 0, 0.02, 0, 0, 0.06, 0], [spec.stemRadius, spec.stemRadius * 0.8, spec.stemRadius * 0.4]));
+  const count = spec.canes[0] + rng.int(spec.canes[1] - spec.canes[0] + 1);
+  const STEPS = 6;
+  const canes: number[][] = [];
+  for (let s = 0; s < count; s++) {
+    const rootA = rng.range(0, Math.PI * 2);
+    const rootR = Math.sqrt(rng.next()) * 0.42;
+    // Leaning outward, more or less.
+    const out = rootA + rng.range(-1, 1);
+    const top = rng.range(0.55, 1);
+    const reach = rng.range(0.2, 0.5) * (0.5 + spec.arch);
+    const droop = spec.arch * rng.range(0.15, 0.45);
+    const pts: number[] = [];
+    const radii: number[] = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS;
+      const side = reach * t * t;
+      // Up fast, then over: the tip hangs below the cane's crest when it arches.
+      const y = top * (1 - Math.pow(1 - t, 1.7)) - top * droop * Math.pow(t, 4) - 0.04;
+      pts.push(Math.cos(rootA) * rootR + Math.cos(out) * side, y, Math.sin(rootA) * rootR + Math.sin(out) * side);
+      radii.push(spec.stemRadius * 0.32 * (1 - 0.75 * t));
+    }
+    canes.push(pts);
+    branches.push(branchFromPolyline(1, pts, radii));
+  }
+  const leaves = new Float32Array(spec.cards * 8);
+  const q = new Quaternion();
+  const e = new Euler();
+  const lean = new Quaternion();
+  const axis = new Vector3();
+  for (let i = 0; i < spec.cards; i++) {
+    let x: number;
+    let y: number;
+    let z: number;
+    if (rng.next() < 0.58) {
+      // Along a cane, thickest toward its tip.
+      const pts = canes[rng.int(canes.length)];
+      const f = (0.12 + 0.88 * Math.sqrt(rng.next())) * STEPS;
+      const k = Math.min(STEPS - 1, Math.floor(f));
+      const u = f - k;
+      x = pts[k * 3] + (pts[k * 3 + 3] - pts[k * 3]) * u + rng.range(-0.1, 0.1);
+      y = pts[k * 3 + 1] + (pts[k * 3 + 4] - pts[k * 3 + 1]) * u + rng.range(-0.06, 0.08);
+      z = pts[k * 3 + 2] + (pts[k * 3 + 5] - pts[k * 3 + 2]) * u + rng.range(-0.1, 0.1);
+    } else {
+      // Filling the mass, down to the ground at its skirt.
+      const a = rng.range(0, Math.PI * 2);
+      const r = Math.sqrt(rng.next()) * 0.9;
+      x = Math.cos(a) * r;
+      z = Math.sin(a) * r;
+      y = rng.range(0, 0.7) * Math.sqrt(Math.max(0.05, 1 - r * r));
+    }
+    y = Math.max(0.02, y);
+    const az = Math.atan2(z, x) + rng.range(-0.8, 0.8);
+    const tilt = rng.range(0.2, 1.1);
+    e.set(rng.range(-0.4, 0.4), az + Math.PI / 2 + rng.range(-0.5, 0.5), 0, 'YXZ');
+    q.setFromEuler(e);
+    lean.setFromAxisAngle(axis.set(-Math.sin(az), 0, Math.cos(az)), -tilt);
+    q.premultiply(lean);
+    leaves.set([x, y, z, q.x, q.y, q.z, q.w, spec.cardSize * rng.range(0.7, 1.25)], i * 8);
+  }
+  return { branches, leaves, leafCount: spec.cards };
+}
+
 /* ──────────────────────────────── Shaping ────────────────────────────── */
 
 export type CrownShape = 'cone' | 'ellipsoid' | 'dome';

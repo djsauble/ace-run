@@ -148,7 +148,7 @@ function rockMeshes(world: HoleWorld): InstancedMesh {
   return im;
 }
 
-const WALL_COLOR: Record<WallKind, string> = { brick: '#8e4a36', stone: '#8a877f', railing: '#1d1f22', post: '#2a2c30' };
+const WALL_COLOR: Record<WallKind, string> = { brick: '#8e4a36', stone: '#8a877f', railing: '#1d1f22', post: '#2a2c30', log: '#6b523a' };
 
 /** One box per wall box, as physics sees it, colored by kind. */
 function wallMeshes(world: HoleWorld): InstancedMesh {

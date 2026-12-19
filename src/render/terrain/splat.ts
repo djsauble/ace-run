@@ -28,7 +28,7 @@ import { ClampToEdgeWrapping, DataTexture, FloatType, LinearFilter, NearestFilte
 import { SURFACE_TYPES } from '../../core/constants';
 import type { HoleWorld, SurfaceType, WallBox } from '../../core/types';
 import { THEMES, worldInternals } from '../../course';
-import { WALL_GROUND_PAD_M, wallBoxDistance, wallSurface } from '../../course/walls';
+import { WALL_GROUND_PAD_M, wallBoxDistance, wallOwnsGround, wallSurface } from '../../course/walls';
 import { THEME_GROUND } from './layers';
 
 export interface SplatData {
@@ -237,7 +237,7 @@ export interface WallRect {
  */
 export function wallGroundRects(walls: WallBox[]): WallRect[] {
   const out: WallRect[] = [];
-  const boxes = walls.filter((b) => b.bottom <= 0 && b.top > 0).sort((a, b) => a.wall - b.wall || a.id - b.id);
+  const boxes = walls.filter((b) => b.bottom <= 0 && b.top > 0 && wallOwnsGround(b.kind)).sort((a, b) => a.wall - b.wall || a.id - b.id);
   let run: { b: WallBox; a0: number; a1: number } | null = null;
   const flush = () => {
     if (!run) return;

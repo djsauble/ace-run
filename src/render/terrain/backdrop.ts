@@ -92,6 +92,12 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: BackdropSea | null): L
   const n4 = ringNoise(hashSeed(seed, 4));
   // The oak grove looks out on the same wooded valley hills as the forest.
   if (theme === 'forest' || theme === 'savanna') {
+    // Round the grove, nearer than the hills: the creek woods, a wall of broadleaf crowns in full
+    // leaf, lumpy and uneven, standing over the fields.
+    const woods: LayerDef[] = theme !== 'savanna' ? [] : [{
+      kind: 'ring', segments: 4096, haze: 0.2, tint: [0.045, 0.085, 0.03],
+      profile: (a) => ({ el: 3.3 + 1.3 * fbm(n1, a, 5.5, 3) + 0.75 * Math.abs(fbm(n2, a, 64, 2)) + 0.3 * Math.abs(fbm(n3, a, 240, 2)) }),
+    }];
     return [
       { kind: 'ring', segments: 512, haze: 0.8, tint: [0.07, 0.09, 0.08], profile: (a) => ({ el: 4.2 + 2.6 * fbm(n1, a, 2.2, 4) }) },
       { kind: 'ring', segments: 768, haze: 0.64, tint: [0.05, 0.07, 0.05], profile: (a) => ({ el: 2.6 + 1.9 * fbm(n2, a, 3.1, 4) }) },
@@ -118,6 +124,7 @@ function layersFor(theme: ThemeId, world: HoleWorld, sea: BackdropSea | null): L
           return { el: ridge + crown * Math.min(1, stand * 1.6) };
         },
       },
+      ...woods,
     ];
   }
   if (theme === 'desert') {

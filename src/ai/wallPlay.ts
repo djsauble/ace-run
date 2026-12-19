@@ -63,7 +63,8 @@ export function wallPlay(info: FieldInfo, lie: Vec3, p: Probe, layup: boolean): 
     for (let k = 0; k < near.length; k++) {
       const b = near[k];
       // A lamp post frames nothing; a gate pier or a standing stone may be a jamb, never a run.
-      if (b.kind === 'post') continue;
+      // Deadfall lies at shin height: any throw clears it, and nobody plans a shot round a log.
+      if (b.kind === 'post' || b.kind === 'log') continue;
       const lone = isPillar(w, b);
       if (clipBox(b, ax, az, ux, uz, seg, 0, clip)) {
         if (lone) continue;

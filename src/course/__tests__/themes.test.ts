@@ -106,8 +106,29 @@ describe('theme ground', () => {
       expect(s === 'rock' || s === 'fairway', `boulder at (${r.x.toFixed(1)}, ${r.z.toFixed(1)}) on ${s}`).toBe(true);
     }
   }, COURSE_TIMEOUT_MS);
+  it('a hole that knows its mowing: long grass where the mask says, short elsewhere, the lane always mown', () => {
+    // The west half of everything is unmown.
+    const cols = 200, rows = 300;
+    const mask = new Uint8Array(cols * rows);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols / 2; c++) mask[r * cols + c] = 1;
+    const w = buildHoleWorld(course('savanna', { vegetation: { density: 0, shrubs: 0 }, unmown: { x: -100, z: -250, angle: 0, cell: 1, cols, rows, mask } }), 1);
+    // Far off the lane on each side, beyond any rough band.
+    expect(w.surfaceAt(-40, -100)).toBe('deepRough');
+    expect(w.surfaceAt(55, -100)).toBe('rough');
+    // The lane is mown through the long grass.
+    expect(w.surfaceAt(-2, -45)).toBe('fairway');
+    // Without a mask the meadow starts past the rough band on both sides.
+    const plain = buildHoleWorld(course('savanna', { vegetation: { density: 0, shrubs: 0 } }), 1);
+    expect(plain.surfaceAt(55, -100)).toBe('deepRough');
+    expect(plain.surfaceAt(-40, -100)).toBe('deepRough');
+  }, COURSE_TIMEOUT_MS);
+  it('in the oak grove the mower leaves long grass round each trunk', () => {
+    const w = buildHoleWorld(course('savanna', { vegetation: { density: 0, shrubs: 0, singles: [{ x: 30, z: -60, species: 'garry' }] }, unmown: { x: -100, z: -250, angle: 0, cell: 1, cols: 2, rows: 2, mask: [0, 0, 0, 0] } }), 1);
+    expect(w.surfaceAt(30, -60)).toBe('deepRough');
+    expect(w.surfaceAt(36, -60)).toBe('rough');
+  }, COURSE_TIMEOUT_MS);
   it('every theme builds with its own ground, none borrowed', () => {
-    const off: Record<ThemeId, SurfaceType> = { forest: 'forestFloor', links: 'deepRough', desert: 'dirt', urban: 'rough', highlands: 'deepRough', savanna: 'rough' };
+    const off: Record<ThemeId, SurfaceType> = { forest: 'forestFloor', links: 'deepRough', desert: 'dirt', urban: 'rough', highlands: 'deepRough', savanna: 'deepRough' };
     for (const theme of Object.keys(off) as ThemeId[]) {
       const w = buildHoleWorld(course(theme), 1);
       const inner = worldInternals(w)!;

@@ -1,6 +1,6 @@
-import { CIRCLE1_M, CIRCLE2_M, SURFACE_PROPS } from '../core/constants';
+import { CIRCLE1_M, CIRCLE2_M, SURFACE_PROPS, surfaceProps } from '../core/constants';
 import { clamp, dist2D, radToDeg } from '../core/math';
-import type { GolferDef, HoleWorld, LieInfo, SurfaceType, TreeInstance, Vec3, WallBox } from '../core/types';
+import type { GolferDef, HoleWorld, LieInfo, SurfaceType, ThemeId, TreeInstance, Vec3, WallBox } from '../core/types';
 import { wallBoxDistance } from '../course/walls';
 import { TUNING } from '../tuning';
 import type { LieTuning } from '../tuning/lie';
@@ -13,8 +13,8 @@ const wallScratch: WallBox[] = [];
 const normalScratch: Vec3 = { x: 0, y: 1, z: 0 };
 
 /** Base power and error multipliers for a surface, with the balance pass overrides applied. */
-export function surfaceLieFactors(surface: SurfaceType, tuning: LieTuning = TUNING.lie): { power: number; error: number } {
-  const base = SURFACE_PROPS[surface];
+export function surfaceLieFactors(surface: SurfaceType, tuning: LieTuning = TUNING.lie, theme?: ThemeId): { power: number; error: number } {
+  const base = theme ? surfaceProps(theme, surface) : SURFACE_PROPS[surface];
   const o = tuning.surfaceOverrides[surface];
   return { power: o?.liePower ?? base.liePower, error: o?.lieError ?? base.lieError };
 }
@@ -62,7 +62,7 @@ export function makeLieWith(
   let powerFactor = 1;
   let errorFactor = 1;
   if (!onTee && !CLEAN.has(surface)) {
-    const base = surfaceLieFactors(surface, tuning);
+    const base = surfaceLieFactors(surface, tuning, world.theme);
     const slopePen = tuning.slopeErrorMax * clamp(slopeDeg / tuning.slopeRefDeg, 0, 1);
     const trunkPen = tuning.trunkPowerMax * obstruction;
     const rawPower = base.power * (1 - trunkPen);

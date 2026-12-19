@@ -401,29 +401,34 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
     tuftWidth: 0,
     grassShare: [0.7, 0.3],
   },
-  // The oak grove: park grass mown under the trees, a brighter spring green than a city lawn.
+  // The oak grove: field grass, cut rough a few times a year and never a lawn. The mown lanes are
+  // paler and yellower, with thatch lying in them; what the mower leaves grows knee high under pale
+  // seed heads; under the oaks the grass thins to last year's leaves, twigs, and bare earth.
   savanna: {
     slots: {
-      fairway: { set: 'grassMown', color: [0.086, 0.149, 0.033], rough: 1, bump: 0.7 },
-      green: { set: 'grassMown', color: [0.078, 0.152, 0.032], rough: 0.95, bump: 0.5 },
-      // Park grass: about a fifth darker and less even than the lawn, so the mown fairway reads as
-      // a lighter band from the tee and in the map, even in low golden light.
-      rough: { set: 'grassMown', color: [0.078, 0.11, 0.031], rough: 1, bump: 1 },
-      off: { set: 'grassMown', color: [0.091, 0.13, 0.036], rough: 1, bump: 1 },
-      offAlt: { set: 'grassMown', color: [0.101, 0.132, 0.04], rough: 1, bump: 1 },
-      // Bare earth, fine and swept: no leaf litter in a park.
-      dirt: { set: 'sand', color: [0.072, 0.058, 0.042], rough: 0.95, bump: 1.1 },
+      fairway: { set: 'grassRough', color: [0.118, 0.132, 0.045], rough: 1, bump: 1.1 },
+      // No green as such: the same cut, worn thinner round the basket (groundShader.ts, ACE_SAVANNA).
+      green: { set: 'grassRough', color: [0.116, 0.128, 0.045], rough: 1, bump: 1.1 },
+      // Cut less often and shaded: a step darker and greener than the lane.
+      rough: { set: 'grassRough', color: [0.076, 0.104, 0.032], rough: 1, bump: 1.2 },
+      // The floor of the long grass: stems and old straw, in the shade of the blades over it.
+      off: { set: 'grassDry', color: [0.082, 0.098, 0.04], rough: 1, bump: 1.1 },
+      // Oak leaves and twigs on thin grass under the crowns.
+      offAlt: { set: 'forestNeedles', color: [0.088, 0.07, 0.04], rough: 1, bump: 1.15 },
+      // Bare earth where feet and the mower wear through, and on the creek banks.
+      dirt: { set: 'forestDirt', color: [0.082, 0.064, 0.044], rough: 0.95, bump: 1 },
       sand: { set: 'sand', color: [0.21, 0.18, 0.13], rough: 1, bump: 1 },
       rock: { set: 'rockGrey', color: [0.16, 0.155, 0.145], rough: 1, bump: 1.1 },
       tee: TEE,
     },
     path: { set: 'asphalt', color: [0.135, 0.132, 0.124], rough: 1, bump: 0.8 },
     blades: {
-      fairway: { height: 0.03, density: 0.42, base: [0.078, 0.138, 0.033], tip: [0.117, 0.207, 0.05] },
-      green: { height: 0.016, density: 0.3, base: [0.078, 0.138, 0.033], tip: [0.111, 0.2, 0.046] },
-      rough: { height: 0.085, density: 0.9, base: [0.078, 0.124, 0.033], tip: [0.13, 0.193, 0.053] },
-      off: { height: 0.085, density: 0.9, base: [0.078, 0.124, 0.033], tip: [0.13, 0.193, 0.053] },
-      offAlt: { height: 0.09, density: 0.9, base: [0.085, 0.124, 0.035], tip: [0.143, 0.193, 0.055] },
+      fairway: { height: 0.11, density: 0.85, base: [0.09, 0.118, 0.036], tip: [0.165, 0.185, 0.066] },
+      green: { height: 0.1, density: 0.75, base: [0.09, 0.116, 0.036], tip: [0.165, 0.18, 0.066] },
+      rough: { height: 0.21, density: 1, base: [0.066, 0.106, 0.03], tip: [0.125, 0.18, 0.054] },
+      // Long grass: green in the stem, straw in the head.
+      off: { height: 0.62, density: 1, base: [0.06, 0.1, 0.03], tip: [0.21, 0.215, 0.1] },
+      offAlt: { height: 0.11, density: 0.3, base: [0.066, 0.1, 0.03], tip: [0.12, 0.165, 0.05] },
     },
     water: {
       pond: { scatter: [0.012, 0.024, 0.02], absorb: 1.4 },
@@ -446,15 +451,16 @@ export const THEME_GROUND: Record<ThemeId, ThemeGround> = {
       },
       blades: { height: 0.22, density: 1, base: [0.035, 0.06, 0.02], tip: [0.08, 0.12, 0.04] },
     },
-    // A watered park keeps its color: little drift, no dry patches to speak of.
-    turf: { fairway: 0.45, green: 0.35, rough: 0.7, off: 0.7, offAlt: 0.7, dirt: 0, sand: 0, rock: 0, tee: 0 },
-    hue: { lush: [0.92, 1.0, 0.94], dry: [1.12, 1.05, 0.84] },
-    fogEdge: [700, 1100],
+    // Nobody waters it: lush and dry patches everywhere, the lanes most of all.
+    turf: { fairway: 1, green: 1, rough: 0.9, off: 0.5, offAlt: 0.2, dirt: 0, sand: 0, rock: 0, tee: 0 },
+    hue: { lush: [0.9, 1.0, 0.9], dry: [1.2, 1.06, 0.78] },
+    fogEdge: [420, 760],
     skirtReach: 850,
     fogScale: 1,
-    clump: [0.6, 0.5, 0.3, 0.7],
-    tuftWidth: 0,
-    grassShare: [0.7, 0.3],
+    // Tussocky: thin between the clumps, never an even pile.
+    clump: [0.35, 0.8, 0.3, 0.7],
+    tuftWidth: 1.6,
+    grassShare: [0.6, 0.4],
   },
   // Open moor: cropped turf paler and yellower than a lawn, tussocky moor grass beside it, a carpet
   // of heather in bloom on dark peat off every fairway, grey granite, and black peat banks.

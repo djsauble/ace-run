@@ -7,7 +7,7 @@
 import { dirToHeading } from '../core/math';
 import type { SurfaceType, WallBox, WallDef, WallKind } from '../core/types';
 
-export const WALL_THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14 };
+export const WALL_THICKNESS: Record<WallKind, number> = { brick: 0.35, stone: 0.6, railing: 0.06, post: 0.14, log: 0.45 };
 /** Longest box (m). */
 export const WALL_BOX_MAX_M = 3;
 /** Boxes split while the ground under them differs by more than this end to end (m)... */
@@ -22,9 +22,14 @@ export function wallThickness(def: WallDef): number {
   return t > 0 ? t : WALL_THICKNESS[def.kind];
 }
 
-/** Stone walls stand on rock; brick, railings, and posts on paving. */
+/** Stone walls stand on rock; brick, railings, and posts on paving. (A log lies on whatever is there.) */
 export function wallSurface(kind: WallKind): SurfaceType {
   return kind === 'stone' ? 'rock' : 'path';
+}
+
+/** A built wall has its own ground under it; deadfall lies on the ground as it finds it. */
+export function wallOwnsGround(kind: WallKind): boolean {
+  return kind !== 'log';
 }
 
 /** Length of a wall's centerline (m). Zero for a pillar. */

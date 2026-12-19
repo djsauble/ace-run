@@ -17,7 +17,7 @@ import type { PavingModel } from './paving';
 import { buildGround, compileFeatures, makeRelief, newGroundSample, TEE_HALF_L, TEE_HALF_W, type GroundModel } from './terrain';
 import { THEMES, type ThemeDef } from './themes';
 import { growVegetationSteps, type DroppedSingle } from './vegetation';
-import { cutWalls, WALL_GROUND_PAD_M, wallBoxCorners, wallBoxDistance, WallIndex, wallSurface } from './walls';
+import { cutWalls, WALL_GROUND_PAD_M, wallBoxCorners, wallBoxDistance, WallIndex, wallOwnsGround, wallSurface } from './walls';
 import { buildWater, newWaterRec, waterReliefMask, WET_MARGIN_M, type WaterModel } from './water';
 
 export const TEE_WIDTH_M = TEE_HALF_W * 2;
@@ -375,7 +375,17 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
   const rockScratch: RockInstance[] = [];
   const codes = {
     rock: S('rock'), sand: S('sand'), bank: S(theme.bank), fairway: S('fairway'), rough: S('rough'),
-    water: S('water'), tee: S('tee'), green: S('green'), path: S('path'),
+    water: S('water'), tee: S('tee'), green: S('green'), path: S('path'), deepRough: S('deepRough'),
+  };
+  // A course that knows where its grass is left long says so; else the theme decides below.
+  const um = hole.unmown;
+  const umU = um ? { x: Math.cos(um.angle), z: Math.sin(um.angle) } : null;
+  const unmownAt = (x: number, z: number): boolean => {
+    const dx = x - um!.x;
+    const dz = z - um!.z;
+    const c = Math.round((dx * umU!.x + dz * umU!.z) / um!.cell);
+    const r = Math.round((-dx * umU!.z + dz * umU!.x) / um!.cell);
+    return c >= 0 && r >= 0 && c < um!.cols && r < um!.rows && um!.mask[r * um!.cols + c] !== 0;
   };
   const maxRock = rocks.reduce((mx, k) => Math.max(mx, k.radius), 0);
   // On the moor, bare granite rings each boulder.
@@ -389,7 +399,8 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
   const paving = ground.paving;
   const pavingMargin = paving ? new Float32Array(N) : null;
   // What lies under paving and wall footprints, for exact edges in surfaceAt.
-  const bare = paving || walls.length ? new Uint8Array(N) : null;
+  const builtWalls = walls.some((b) => wallOwnsGround(b.kind));
+  const bare = paving || builtWalls ? new Uint8Array(N) : null;
   // Sand circles paint only the nodes inside their own box; a long wash can hold dozens of circles.
   const onSand = new Uint8Array(N);
   for (const sd of sand) {
@@ -438,6 +449,7 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
       else if (slope[i] > theme.rockSlopeDeg - 4 && slope[i] > theme.rockSlopeDeg + 4 * edgeC(x / 9, z / 9)) u = codes.rock;
       else if (onFairway) u = codes.fairway;
       else if (boulderBeds && maxRock > 0 && nearBoulder(x, z)) u = codes.rock;
+      else if (um) u = unmownAt(x, z) ? codes.deepRough : codes.rough;
       else if (rm <= 0) u = codes.rough;
       else {
         switch (theme.id) {
@@ -459,8 +471,11 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
             else u = slope[i] > 6 && patchN(x / 26, z / 26) > 0.55 ? codes.rock : offCode;
             break;
           case 'urban':
-          case 'savanna':
             // Park grass all the way out: no rock patches and no sand of its own.
+            u = offCode;
+            break;
+          case 'savanna':
+            // Meadow beyond the mown band: long grass all the way out.
             u = offCode;
             break;
           case 'highlands':
@@ -484,10 +499,32 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
     }
   }
 
+  /* In an oak grove the mower leaves a collar of long grass round each trunk. */
+  if (theme.id === 'savanna') {
+    for (const t of trees) {
+      if (t.archetype === 'shrub') continue;
+      if (due()) yield;
+      const reach = t.trunkRadius + 1.1;
+      const c0 = Math.max(0, Math.ceil((t.x - reach - bounds.minX) / cell)), c1 = Math.min(cols - 1, Math.floor((t.x + reach - bounds.minX) / cell));
+      const r0 = Math.max(0, Math.ceil((t.z - reach - bounds.minZ) / cell)), r1 = Math.min(rows - 1, Math.floor((t.z + reach - bounds.minZ) / cell));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const i = r * cols + c;
+          if (Math.hypot(bounds.minX + c * cell - t.x, bounds.minZ + r * cell - t.z) > reach) continue;
+          if (under[i] !== codes.rough && under[i] !== codes.fairway) continue;
+          under[i] = codes.deepRough;
+          if (bare) bare[i] = codes.deepRough;
+          if (surface[i] === codes.rough || surface[i] === codes.fairway) surface[i] = codes.deepRough;
+        }
+      }
+    }
+  }
+
   /* The ground under each wall: its footprint plus a margin, widened past half a cell's diagonal
      so the node nearest any point of a wall is painted and a thin railing leaves an unbroken line. */
   const wallReach = WALL_GROUND_PAD_M + 0.6;
   for (const b of walls) {
+    if (!wallOwnsGround(b.kind)) continue;
     if (due()) yield;
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const [cx, cz] of wallBoxCorners(b, wallReach)) {
@@ -612,7 +649,9 @@ function* buildSteps(course: CourseDef, holeNumber: number, due: () => boolean):
       const r = Math.round((z - bounds.minZ) / cell);
       if (!bare) return SURFACE_TYPES[under[r * cols + c]];
       // Walls and paving have exact edges; under them the raster is widened to whole nodes.
-      if (walls.length && wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch).length) return wallSurface(wallScratch[0].kind);
+      if (builtWalls) {
+        for (const b of wallIndex.near(x, z, WALL_GROUND_PAD_M, wallScratch)) if (wallOwnsGround(b.kind)) return wallSurface(b.kind);
+      }
       if (paving && paving.margin(x, z, 1) <= 0) return 'path';
       return SURFACE_TYPES[bare[r * cols + c]];
     },

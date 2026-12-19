@@ -5,7 +5,7 @@
 import { createRng, hashSeed } from '../../core/rng';
 import type { SpeciesId } from '../../core/types';
 import { SPECIES } from '../../course/species';
-import { conformCrown, growCluster, growEz, growSnag, type EzModule, type Skeleton } from './skeleton';
+import { conformCrown, growBrush, growCluster, growEz, growSnag, type EzModule, type Skeleton } from './skeleton';
 import { buildVariant, LOD_SPECS, SHADOW_SPEC, type VariantGeometry } from './treeGeometry';
 import { SPECIES_LOOK } from './treeSpecies';
 
@@ -29,6 +29,8 @@ export function growSkeleton(ez: EzModule | null, species: SpeciesId, index: num
     sk = growEz(ez, look.grow.preset, (seed % 100000) + 1);
   } else if (look.grow.kind === 'snag') {
     sk = growSnag(createRng(seed));
+  } else if (look.grow.kind === 'brush') {
+    sk = growBrush(createRng(seed), look.grow.spec);
   } else {
     sk = growCluster(createRng(seed), look.grow.spec);
   }

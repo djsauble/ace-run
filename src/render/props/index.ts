@@ -1,5 +1,5 @@
 /**
- * Props for one hole (DESIGN §11, Trees and props): trees, shrubs, snags, ferns, rocks, walls, the
+ * Props for one hole (DESIGN §11, Trees and props): trees, shrubs, snags, ferns, rocks, walls, deadfall, the
  * basket, tee pads and signs, mando posts, and drop zones. createPropsView builds them for a HoleWorld and
  * adds nothing to the scene itself; the caller adds `object`. createDiscView makes a flying disc.
  */
@@ -9,6 +9,7 @@ import { job } from '../jobs';
 import { pace, paced } from '../pace';
 import { asAceRenderer } from '../renderer';
 import { createBasketView, type AceBasketView } from './basket';
+import { createDeadfall, type DeadfallSystem } from './deadfall';
 import { createDiscView as makeDiscView } from './disc';
 import { farForestBudget, farForestSteps, takeFarForest } from './farForest';
 import { fernSpotsSteps, takeFernSpots } from './fernSpots';
@@ -71,8 +72,11 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
   await pace();
   start(() => job('build: tee kit', () => createTeeKit(ace, world)));
   await pace();
-  // Most holes have no walls; they build nothing for them.
-  start(() => ((world.walls?.length ?? 0) > 0 ? job('build: walls', () => createWallSystem(ace, world)) : null));
+  // Most holes have no walls; they build nothing for them. Logs and stumps are walls to a disc but
+  // are drawn in wood, by their own system.
+  start(() => (world.walls?.some((b) => b.kind !== 'log') ? job('build: walls', () => createWallSystem(ace, world)) : null));
+  await pace();
+  start(() => (world.walls?.some((b) => b.kind === 'log') ? job('build: deadfall', () => createDeadfall(ace, world)) : null));
   const parts = await Promise.allSettled(started);
   const built = parts.flatMap((p) => (p.status === 'fulfilled' && p.value ? [p.value] : []));
   await pace();
@@ -90,12 +94,16 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
     basket.dispose();
     throw err;
   }
+  // In the order they were started; a hole without walls or deadfall has null there.
+  const part = (i: number) => (parts[i].status === 'fulfilled' ? (parts[i] as PromiseFulfilledResult<{ dispose(): void } | null>).value : null);
   const [trees, rocks, tee] = built as [TreeSystem, RockSystem, TeeKit];
-  const walls = (built[3] as WallSystem | undefined) ?? null;
+  const walls = part(3) as WallSystem | null;
+  const deadfall = part(4) as DeadfallSystem | null;
   basket.object.position.set(world.basket.x, world.basket.y, world.basket.z);
   const hedges = job('build: hedges', () => createHedges(world, hedgeRuns));
   root.add(trees.object, rocks.object, tee.object, ferns.object, hedges.object, basket.object);
   if (walls) root.add(walls.object);
+  if (deadfall) root.add(deadfall.object);
 
   let disposed = false;
   const t = trees;
@@ -128,6 +136,7 @@ export async function createAcePropsView(gr: GameRenderer, world: HoleWorld): Pr
       f.dispose();
       hedges.dispose();
       walls?.dispose();
+      deadfall?.dispose();
       basket.dispose();
     },
   };

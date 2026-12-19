@@ -1,4 +1,4 @@
-import type { ShotType, SurfaceProps, SurfaceType, ThrowStyle } from './types';
+import type { ShotType, SurfaceProps, SurfaceType, ThemeId, ThrowStyle } from './types';
 
 export const TITLE = 'Ace Run';
 
@@ -83,6 +83,25 @@ export const SURFACE_PROPS: Record<SurfaceType, SurfaceProps> = {
   path: { label: 'Path', friction: 0.55, restitution: 0.42, drag: 0.2, liePower: 1.0, lieError: 1.0 },
   water: { label: 'Water', friction: 0.9, restitution: 0.0, drag: 8.0, liePower: 1.0, lieError: 1.0 },
 };
+
+/**
+ * Where a theme's ground plays differently from the table. The oak grove's lanes and the ground
+ * round its baskets are field grass cut rough, not a lawn: a disc bites and stops where a lawn
+ * would let it skip and slide, though the lie is as clean. Its rough is the same grass a little
+ * longer, an easier lie than a links or forest rough.
+ */
+export const THEME_SURFACE_PROPS: Partial<Record<ThemeId, Partial<Record<SurfaceType, SurfaceProps>>>> = {
+  savanna: {
+    fairway: { ...SURFACE_PROPS.fairway, friction: 0.52, restitution: 0.17, drag: 0.55 },
+    green: { ...SURFACE_PROPS.green, friction: 0.52, restitution: 0.17, drag: 0.55 },
+    rough: { ...SURFACE_PROPS.rough, drag: 1.0, liePower: 0.96, lieError: 1.1 },
+  },
+};
+
+/** A surface's properties on a theme's ground. */
+export function surfaceProps(theme: ThemeId, surface: SurfaceType): SurfaceProps {
+  return THEME_SURFACE_PROPS[theme]?.[surface] ?? SURFACE_PROPS[surface];
+}
 
 /** Gimme distance and pickup limit defaults (section 18). */
 export const DEFAULT_GIMME_M = 3;

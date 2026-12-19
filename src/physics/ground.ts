@@ -4,7 +4,7 @@
  * spin included), then a per-surface drag while sliding or rolling and a plough on impact.
  * Skips, slides, edge rolls, and rollers all come out of this; there are no special cases.
  */
-import { SURFACE_PROPS } from '../core/constants';
+import { surfaceProps } from '../core/constants';
 import type { Rng } from '../core/rng';
 import type { HoleWorld, SurfaceProps, SurfaceType, Vec3 } from '../core/types';
 import { REST_THRESHOLD, type DiscBody } from './colliders';
@@ -166,7 +166,7 @@ export class GroundSolver {
 
     const surface = world.surfaceAt(p.x, p.z);
     out.surface = surface;
-    const props: SurfaceProps = SURFACE_PROPS[surface];
+    const props: SurfaceProps = surfaceProps(world.theme, surface);
     const e = out.impactSpeed > REST_THRESHOLD ? props.restitution : 0;
     for (let k = 0; k < POINTS; k++) {
       if (!this.active[k] || this.depth[k] < 0) continue;

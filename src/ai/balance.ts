@@ -186,7 +186,7 @@ const WIND_ROWS: [string, WindPresetId, string, (x: number) => boolean][] = [
   ['stag-moor', 'calm', '−2 to −8', (x) => x <= -2 && x >= -8],
 ];
 
-const FAIRWAY_BAND: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65], savanna: [55, 85] };
+const FAIRWAY_BAND: Record<ThemeId, [number, number]> = { forest: [45, 65], links: [60, 80], desert: [55, 75], urban: [65, 90], highlands: [40, 65], savanna: [45, 80] };
 const OB_MAX: Record<ThemeId, number> = { forest: 1.0, links: 2.0, desert: 1.5, urban: 1.0, highlands: 2.5, savanna: 1.5 };
 
 /** Courses laid out from a survey of a real one: measured like the rest, but not tuned to a rung. */

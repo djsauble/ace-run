@@ -156,7 +156,7 @@ describe('walls on the map', () => {
     const { ctx, strokes, fills } = penContext(size, size);
     drawHoleMap(ctx, w, { width: size, height: size });
     const f = holeMapFrame(w, { width: size, height: size }, size, size);
-    const ink = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+    const ink: Record<string, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
     const lines = (kind: keyof typeof ink) => strokes.filter((k) => k.style === ink[kind]).flatMap((k) => k.segs);
     const pointAt = (d: WallDef, s: number) => {
       let left = s;
@@ -264,8 +264,8 @@ describe('the bounds on the map', () => {
 });
 
 describe('species', () => {
-  it('has all fourteen with real-world sizes', () => {
-    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'garry', 'snag', 'shrub', 'sage'];
+  it('has all sixteen with real-world sizes', () => {
+    const ids: SpeciesId[] = ['fir', 'cedar', 'maple', 'alder', 'pine', 'oak', 'cottonwood', 'juniper', 'pinyon', 'birch', 'garry', 'snag', 'shrub', 'sage', 'bramble', 'thicket'];
     expect(Object.keys(SPECIES).sort()).toEqual([...ids].sort());
     for (const id of ids) {
       const s = SPECIES[id];

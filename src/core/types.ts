@@ -184,7 +184,8 @@ export type SpeciesId =
   | 'birch'                                  // parks and the moor
   | 'garry'                                  // oak savanna
   | 'snag'                                   // dead trunk, no canopy
-  | 'shrub' | 'sage';                        // low bushes
+  | 'shrub' | 'sage'                         // low bushes
+  | 'bramble' | 'thicket';                   // wild brush: low mounds, and over head height
 
 export type SurfaceType =
   | 'tee' | 'fairway' | 'green' | 'rough' | 'deepRough' | 'forestFloor'
@@ -248,9 +249,10 @@ export interface MandoDef {
   dropZone?: Vec2;
 }
 
-export type WallKind = 'brick' | 'stone' | 'railing' | 'post';
+/** `log` is deadfall: a run is a fallen trunk or limb lying on the ground, a single point a stump. */
+export type WallKind = 'brick' | 'stone' | 'railing' | 'post' | 'log';
 
-/** A wall, a railing, or a single post. A disc cannot pass through it (DESIGN §5, §10). */
+/** A wall, a railing, a single post, or a log. A disc cannot pass through it (DESIGN §5, §10). */
 export interface WallDef {
   kind: WallKind;
   /**
@@ -260,7 +262,7 @@ export interface WallDef {
   path: Vec2[];
   /** Top of the wall above the ground (m). */
   height: number;
-  /** Full thickness (m). Default: brick 0.35, stone 0.6, railing 0.06, post 0.14. */
+  /** Full thickness (m). Default: brick 0.35, stone 0.6, railing 0.06, post 0.14, log 0.45. */
   thickness?: number;
   /**
    * Gaps, in meters along the path from its first point. A plain gap is a gateway, open to the
@@ -313,6 +315,13 @@ export interface HoleDef {
   walls?: WallDef[];
   mandos?: MandoDef[];
   dropZone?: Vec2;
+  /**
+   * Where the grass is left long, for a course that knows: a grid laid out as a heightfield's, one
+   * value a node, read at the nearest node, nonzero where the ground is unmown. Off the fairway an
+   * unmown node is `deepRough` and a mown one is `rough`, however far from the fairway. Without it
+   * the theme decides.
+   */
+  unmown?: { x: number; z: number; angle: number; cell: number; cols: number; rows: number; mask: ArrayLike<number> };
   /** Radius of the mown apron around the basket (m). Default 9. */
   greenRadius?: number;
   /** Wind exposure, 0 sheltered .. 1 open. Defaults to the theme value. */
@@ -873,7 +882,7 @@ export interface TurnInfo {
 export type Callout =
   | 'ace' | 'albatross' | 'eagle' | 'birdie' | 'par' | 'bogey' | 'doubleBogey' | 'worse'
   | 'parked' | 'chains' | 'longPutt' | 'throwIn' | 'spitOut'
-  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'brickHit' | 'stoneHit' | 'ironHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'tapIn' | 'pickup';
+  | 'ob' | 'water' | 'hazard' | 'mando' | 'treeHit' | 'brickHit' | 'stoneHit' | 'ironHit' | 'logHit' | 'skip' | 'roller' | 'bigDrive' | 'fairway' | 'gimme' | 'tapIn' | 'pickup';
 
 export interface ThrowOutcome {
   holed: boolean;

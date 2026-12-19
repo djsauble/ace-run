@@ -677,7 +677,7 @@ function outline(ctx: CanvasRenderingContext2D, f: MapFrame, poly: Vec2[], color
   ctx.stroke();
 }
 
-const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426' };
+const WALL_INK: Record<WallKind, string> = { brick: '#5B3328', stone: '#46433F', railing: '#222426', post: '#222426', log: '#4E3B28' };
 
 /**
  * Walls as firm dark lines with their openings left as gaps (a lintel over a doorway and the wall

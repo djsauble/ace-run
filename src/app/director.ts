@@ -2026,7 +2026,8 @@ class RoundDirector implements Director {
         // Brick and stone clack; a railing or a lamp post rings.
         const box = ev.wallId === undefined ? undefined : this.engine!.world().walls.find((w) => w.id === ev.wallId);
         const iron = box?.kind === 'railing' || box?.kind === 'post';
-        audio.play(iron ? 'iron' : 'wall', { intensity, pan });
+        // A log or a stump is a trunk lying down, and thumps like one.
+        audio.play(iron ? 'iron' : box?.kind === 'log' ? 'trunk' : 'wall', { intensity, pan });
         scene.camera.shake(ev.intensity * 0.8);
         this.rumble(seat, 0.3 + 0.6 * ev.intensity, 140);
         break;

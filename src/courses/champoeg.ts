@@ -1,7 +1,7 @@
-import type { CourseDef, HoleDef, MandoDef, ObDef, PathPoint, SpeciesId, Vec2, WaterDef } from '../core/types';
+import type { CourseDef, HoleDef, MandoDef, ObDef, PathPoint, SpeciesId, Vec2, WallDef, WaterDef } from '../core/types';
 import { buildPath } from '../course/path';
 import { SPECIES } from '../course/species';
-import { SURVEY_GROUND, SURVEY_LINES, SURVEY_SPECIES, SURVEY_TREES } from './champoeg-survey';
+import { SURVEY_GROUND, SURVEY_LINES, SURVEY_SPECIES, SURVEY_TREES, SURVEY_UNMOWN } from './champoeg-survey';
 
 /*
  * Champoeg: the Oak Grove course at Champoeg State Heritage Area, Oregon, laid out as it stands.
@@ -136,6 +136,21 @@ const heights = (() => {
   return out;
 })();
 
+/** Where the grass is left long: one value a node of the mowing grid, 1 unmown. */
+const unmown = (() => {
+  const g = SURVEY_UNMOWN;
+  const bin = atob(g.data);
+  const out = new Uint8Array(g.cols * g.rows);
+  let at = 0;
+  for (let i = 0; i < bin.length; i++) {
+    const b = bin.charCodeAt(i);
+    const n = (b & 127) + 1;
+    if (b & 128) out.fill(1, at, at + n);
+    at += n;
+  }
+  return out;
+})();
+
 /** Surveyed ground height at a park point, from the nearest grid node (m). */
 function groundAt(p: P): number {
   const g = SURVEY_GROUND;
@@ -204,6 +219,94 @@ const BEYOND_BIKE = southOf(byX(bikeRuns));
 const EAST_CREEK = SURVEY_LINES.champoegCreek[0].filter((p) => p[1] < -30 && p[0] < 420);
 const BEYOND_EAST_CREEK: P[] = [...EAST_CREEK, [800, EAST_CREEK[EAST_CREEK.length - 1][1]], [800, EAST_CREEK[0][1]]];
 const CREEKS: P[][] = [SURVEY_LINES.missionCreek[0], SURVEY_LINES.champoegCreek[0]].map(downhill);
+
+/* ───────────────────────────── Deadfall ───────────────────────────── */
+
+/**
+ * Stumps and fallen wood. No survey shows these, so they are grown here from the trees that are
+ * surveyed: now and then an oak has a stump beside it where its neighbor was cut, or a limb it has
+ * dropped, and old trunks lie in the long grass and brush. Placed by a fixed hash in park meters,
+ * so every hole sees the same ones, and kept out of every hole's lane, off the paving, out of the
+ * creeks, and clear of every tee and basket.
+ */
+interface Deadfall { a: P; b?: P; thick: number; height: number }
+
+const DEADFALL: Deadfall[] = (() => {
+  const hash = (x: number, z: number, k: number) => {
+    const s = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const seg = (p: P, a: P, b: P) => {
+    const ex = b[0] - a[0], ez = b[1] - a[1];
+    const l2 = ex * ex + ez * ez;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * ex + (p[1] - a[1]) * ez) / l2)) : 0;
+    return Math.hypot(p[0] - a[0] - ex * t, p[1] - a[1] - ez * t);
+  };
+  const run = (p: P, r: P[]) => {
+    let best = Infinity;
+    for (let i = 1; i < r.length; i++) best = Math.min(best, seg(p, r[i - 1], r[i]));
+    return best;
+  };
+  const lanes = LAYOUT.map((l) => ({ pts: [l.tee, ...(l.via ?? []), l.basket], tee: l.tee, basket: l.basket, w: l.w, name: l.name }));
+  const trunks: P[] = [];
+  for (let i = 0; i < SURVEY_TREES.length; i += 5) if (SURVEY_TREES[i + 4] < 5) trunks.push([SURVEY_TREES[i], SURVEY_TREES[i + 1]]);
+  const g = SURVEY_UNMOWN;
+  const long = (p: P) => {
+    const c = Math.round((p[0] - g.x0) / g.cell), r = Math.round((p[1] - g.z0) / g.cell);
+    return c >= 0 && r >= 0 && c < g.cols && r < g.rows && unmown[r * g.cols + c] === 1;
+  };
+  const clear = (p: P, pad: number): boolean => {
+    for (const l of lanes) {
+      if (run(p, l.pts) < l.w + 1.5 + pad) return false;
+      if (Math.hypot(p[0] - l.tee[0], p[1] - l.tee[1]) < 9 || Math.hypot(p[0] - l.basket[0], p[1] - l.basket[1]) < 9) return false;
+    }
+    for (const s of STRIPS) if (run(p, s.run) < s.width / 2 + 1.5 + pad) return false;
+    for (const c of CREEKS) if (run(p, c) < CREEK_W / 2 + 2.5 + pad) return false;
+    for (const t of trunks) if (Math.hypot(p[0] - t[0], p[1] - t[1]) < 2.4 + pad) return false;
+    return true;
+  };
+  const out: Deadfall[] = [];
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const stump = (x: number, z: number, k: number) => {
+    const p: P = [r1(x), r1(z)];
+    if (!clear(p, 0.5)) return;
+    out.push({ a: p, thick: r1(0.5 + 0.5 * hash(x, z, k + 1)), height: r1(0.3 + 0.55 * hash(x, z, k + 2)) });
+  };
+  const log = (x: number, z: number, k: number) => {
+    const turn = hash(x, z, k + 1) * Math.PI * 2;
+    const len = 2.6 + 4.6 * hash(x, z, k + 2);
+    const a: P = [r1(x - (Math.cos(turn) * len) / 2), r1(z - (Math.sin(turn) * len) / 2)];
+    const b: P = [r1(x + (Math.cos(turn) * len) / 2), r1(z + (Math.sin(turn) * len) / 2)];
+    for (let t = 0; t <= 4; t++) if (!clear([a[0] + ((b[0] - a[0]) * t) / 4, a[1] + ((b[1] - a[1]) * t) / 4], 0)) return;
+    const thick = r1(0.3 + 0.3 * hash(x, z, k + 3));
+    out.push({ a, b, thick, height: thick });
+  };
+  // "Stump Town" is named for them.
+  const stumpTown = lanes.find((l) => l.name === 'Stump Town');
+  trunks.forEach(([x, z], i) => {
+    const town = stumpTown !== undefined && run([x, z], stumpTown.pts) < 34;
+    for (let k = 0; k < (town ? 2 : 1); k++) {
+      if (hash(x, z, 10 + k * 40) < (town ? 0.4 : 0.14)) {
+        const turn = hash(x, z, 11 + k * 40) * Math.PI * 2, d = 3.2 + 5 * hash(x, z, 12 + k * 40);
+        stump(x + Math.cos(turn) * d, z + Math.sin(turn) * d, 13 + k * 40);
+      }
+    }
+    if (hash(x, z, 20) < 0.12) {
+      const turn = hash(x, z, 21) * Math.PI * 2, d = 4 + 4 * hash(x, z, 22);
+      log(x + Math.cos(turn) * d, z + Math.sin(turn) * d, 23 + (i % 7));
+    }
+  });
+  // Old trunks in the long grass and the brush, wherever a hole comes near.
+  for (let z = -330; z < 210; z += 13) {
+    for (let x = -290; x < 390; x += 13) {
+      const p: P = [x + (hash(x, z, 30) - 0.5) * 9, z + (hash(x, z, 31) - 0.5) * 9];
+      if (!long(p) || hash(x, z, 32) > 0.22) continue;
+      if (!lanes.some((l) => run(p, l.pts) < l.w + 42)) continue;
+      log(p[0], p[1], 33);
+    }
+  }
+  return out;
+})();
 
 /* ───────────────────────────── Geometry ───────────────────────────── */
 
@@ -322,14 +425,18 @@ function localize(l: Layout): HoleDef {
     const ux = d > 0.01 ? (p.x - c.x) / d : 1, uz = d > 0.01 ? (p.z - c.z) / d : 0;
     p.x = r1(c.x + ux * r); p.z = r1(c.z + uz * r);
   };
+  const lane = { along: 0, offset: 0, halfWidth: 0, dist: 0 };
   for (let i = 0; i < SURVEY_TREES.length; i += 5) {
     const p = loc([SURVEY_TREES[i], SURVEY_TREES[i + 1]]);
     if (!inBox(p, 1.5)) continue;
     const species: SpeciesId = SURVEY_SPECIES[SURVEY_TREES[i + 4]];
-    const brush = species === 'shrub';
-    if (wet(p.x, p.z, brush ? 1.2 : 1.6)) continue;
+    const brush = species === 'bramble' || species === 'thicket';
+    if (wet(p.x, p.z, brush ? 2.4 : 1.6)) continue;
     if (paved.some((s) => distToRun(p.x, p.z, s.run) < s.hw + (brush ? 1.2 : 0.6))) continue;
     if (brush) {
+      // The lane is mown: no brush stands in it, whatever grew there when the lidar flew.
+      model.info(p.x, p.z, lane);
+      if (lane.dist < lane.halfWidth + 1) continue;
       if (Math.hypot(p.x, p.z) < 6 || Math.hypot(p.x - am.x, p.z - am.z) < 6 || Math.hypot(p.x - basket.x, p.z - basket.z) < greenRadius + 1) continue;
     } else {
       keepOff(p, { x: 0, z: 0 }, 4.2);
@@ -340,6 +447,17 @@ function localize(l: Layout): HoleDef {
     const [lo, hi] = SPECIES[species].height;
     const height = Math.min(hi, Math.max(lo * 0.45, SURVEY_TREES[i + 2]));
     singles.push({ x: p.x, z: p.z, species, height, canopy: SURVEY_TREES[i + 3] });
+  }
+
+  /* Deadfall: every stump and log that lies on this hole. */
+  const walls: WallDef[] = [];
+  for (const d of DEADFALL) {
+    const a = loc(d.a);
+    const b = d.b ? loc(d.b) : null;
+    if (!inBox(a, 3) || (b && !inBox(b, 3))) continue;
+    // Clear of this hole's short tee, which only this hole knows.
+    if (Math.hypot(a.x - am.x, a.z - am.z) < 9 || (b && Math.hypot(b.x - am.x, b.z - am.z) < 9)) continue;
+    walls.push({ kind: 'log', path: b ? [a, b] : [a], height: d.height, thickness: d.thick });
   }
 
   /* Mandos stand at their trees, a step to the side the disc must pass. */
@@ -370,9 +488,11 @@ function localize(l: Layout): HoleDef {
       features: [{ kind: 'heightfield', x: origin.x, z: origin.z, angle: Math.atan2(-dx, -dz), cell: g.cell, cols: g.cols, rows: g.rows, heights }],
     },
     vegetation: { density: 0, shrubs: 0, singles },
+    unmown: { x: origin.x, z: origin.z, angle: Math.atan2(-dx, -dz), cell: SURVEY_UNMOWN.cell, cols: SURVEY_UNMOWN.cols, rows: SURVEY_UNMOWN.rows, mask: unmown },
     water: water.length ? water : undefined,
     ob,
     paving: paving.length ? paving : undefined,
+    walls: walls.length ? walls : undefined,
     mandos: mandos.length ? mandos : undefined,
     tip: l.tip,
   };

@@ -26,7 +26,11 @@
  *      separates firs from broadleaves, and the creek bottoms get maple, alder, and cottonwood where
  *      the terrace gets oak. Only trees within REACH of a hole's line are kept.
  *   2. Brush. Canopy between 1.1 and 4.5 m that is not the skirt of a tall crown, sampled on a
- *      jittered lattice.
+ *      jittered lattice; the tallest of it is thicket. Where brush runs on under the crowns, out
+ *      of the lidar's sight, a thinner understory is grown in on the same lattice, and one tree in
+ *      five gets a clump at its foot.
+ *   2b. Mowing. A 2 m grid of where the grass is short and where it is long or under brush, for
+ *      the mown lanes through the meadows. Under a crown a node copies the nearest open ground.
  *   3. Ground. The bare-earth model on a 4 m grid, one byte a node.
  *   4. Lines. The mapped ways in park meters, simplified. Mapped creeks sit several meters off the
  *      real channel, so each is moved onto the lowest ground the lidar shows nearby.
@@ -116,12 +120,22 @@ const HOLES = [
 
 /** Trees are kept within this distance of a hole's line (m); brush within 10 m less. */
 const REACH = 78;
-const SPECIES = ['garry', 'fir', 'maple', 'alder', 'cottonwood', 'shrub'];
+const SPECIES = ['garry', 'fir', 'maple', 'alder', 'cottonwood', 'bramble', 'thicket'];
+/** Brush at least this tall (m) is a thicket: hazel and ninebark over a person's head. */
+const THICKET_M = 2.4;
 /** Ground below this height (m above sea level) is a ravine or a creek bottom. */
 const BOTTOM_M = 25.6;
 /** The ground grid written to the survey file, and the height of byte value 0 (m above sea level). */
 const GRID = { x0: -324, z0: -364, cell: 4, cols: 188, rows: 152 };
 const GRID_BASE = 14;
+/** The mowing grid, over the same ground at half the spacing. */
+const MOWN = { x0: GRID.x0, z0: GRID.z0, cell: 2, cols: GRID.cols * 2, rows: GRID.rows * 2 };
+/** Canopy this high (m) is long grass, brush, or a tree's crown. */
+const LONG_GRASS_M = 0.3;
+const BRUSH_M = 1.2;
+const CROWN_M = 5;
+/** Ground steeper than this, as rise over run, is a bank no mower goes on. */
+const BANK_GRADE = 0.17;
 
 /* ── CLI ── */
 
@@ -400,6 +414,102 @@ function classify(t, low) {
   return 0; // oak on the terrace
 }
 
+/* ── Mowing ── */
+
+/**
+ * What grows on each node of the mowing grid: 0 short grass, 1 long grass, 2 brush. The lidar sees
+ * the top of whatever stands there, so under a tree's crown it cannot say; those nodes take the
+ * answer of the nearest open ground, on the reasoning that a mower's lane runs on under the trees
+ * and so does a meadow or a thicket. Nobody mows a creek bottom or a bank under trees, though: there
+ * it is brush whatever the neighbors say. `under` marks the nodes the lidar could not see.
+ */
+function mowing(canopy, elev) {
+  const { x0, z0, cell, cols, rows } = MOWN;
+  const UNKNOWN = 3;
+  const cls = new Uint8Array(cols * rows);
+  const under = new Uint8Array(cols * rows);
+  const near = [];
+  for (const dz of [-0.7, 0, 0.7]) for (const dx of [-0.7, 0, 0.7]) near.push([dx, dz]);
+  const ring = [];
+  for (let k = 0; k < 8; k++) ring.push([Math.cos((k / 8) * Math.PI * 2) * 3, Math.sin((k / 8) * Math.PI * 2) * 3]);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = x0 + c * cell;
+      const z = z0 + r * cell;
+      const h = near.map(([dx, dz]) => canopy(x + dx, z + dz)).sort((a, b) => a - b)[4];
+      // Low growth beside a tall crown is that crown's skirt, not brush.
+      const skirt = h >= LONG_GRASS_M && ring.some(([dx, dz]) => canopy(x + dx, z + dz) > 7);
+      cls[r * cols + c] = h >= CROWN_M || skirt ? UNKNOWN : h >= BRUSH_M ? 2 : h >= LONG_GRASS_M ? 1 : 0;
+    }
+  }
+  // Fill from the open ground outward, nearest first.
+  let front = [];
+  for (let i = 0; i < cls.length; i++) {
+    if (cls[i] === UNKNOWN) under[i] = 1;
+    else front.push(i);
+  }
+  while (front.length) {
+    const next = [];
+    for (const i of front) {
+      const c = i % cols;
+      const r = (i - c) / cols;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c + dc;
+          const rr = r + dr;
+          if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+          const j = rr * cols + cc;
+          if (cls[j] !== UNKNOWN) continue;
+          cls[j] = cls[i];
+          next.push(j);
+        }
+      }
+    }
+    front = next;
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      if (!under[i]) continue;
+      const x = x0 + c * cell;
+      const z = z0 + r * cell;
+      const grade = Math.hypot(elev(x + 2, z) - elev(x - 2, z), elev(x, z + 2) - elev(x, z - 2)) / 4;
+      if (grade > BANK_GRADE || elev(x, z) < BOTTOM_M + 0.4) cls[i] = 2;
+    }
+  }
+  // Two passes of a 3 by 3 vote take out single nodes and ragged teeth.
+  for (let pass = 0; pass < 2; pass++) {
+    const src = Uint8Array.from(cls);
+    for (let r = 1; r < rows - 1; r++) {
+      for (let c = 1; c < cols - 1; c++) {
+        const votes = [0, 0, 0];
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) votes[src[(r + dr) * cols + c + dc]]++;
+        const i = r * cols + c;
+        if (votes[src[i]] < 4) cls[i] = votes.indexOf(Math.max(...votes));
+      }
+    }
+  }
+  const at = (x, z) => {
+    const c = Math.min(cols - 1, Math.max(0, Math.round((x - x0) / cell)));
+    const r = Math.min(rows - 1, Math.max(0, Math.round((z - z0) / cell)));
+    return r * cols + c;
+  };
+  return { cls, classAt: (x, z) => cls[at(x, z)], underAt: (x, z) => under[at(x, z)] === 1 };
+}
+
+/** Run-length code of a 0/1 grid: each byte one run of up to 128 nodes, its top bit the value. */
+function runLengths(bits) {
+  const out = [];
+  let i = 0;
+  while (i < bits.length) {
+    let n = 1;
+    while (n < 128 && i + n < bits.length && bits[i + n] === bits[i]) n++;
+    out.push((bits[i] << 7) | (n - 1));
+    i += n;
+  }
+  return Buffer.from(out);
+}
+
 /* ── Build ── */
 
 function build(mapFile) {
@@ -444,11 +554,40 @@ function build(mapFile) {
       // Brush is low all round; this skips the skirts of tall crowns.
       const underCrown = [[2.5, 0], [-2.5, 0], [0, 2.5], [0, -2.5]].some(([dx, dz]) => canopy(jx + dx, jz + dz) > 7);
       if (underCrown || hash(jx * 1.7, jz * 0.3) < 0.25) continue;
-      trees.push([round1(jx), round1(jz), round1(Math.min(3.2, h)), round1(Math.min(2.2, 0.8 + h * 0.35)), 5]);
+      if (h >= THICKET_M) trees.push([round1(jx), round1(jz), round1(h), round1(Math.min(2.8, 0.9 + h * 0.4)), 6]);
+      else trees.push([round1(jx), round1(jz), round1(h), round1(Math.min(2.4, 1.2 + h * 0.4)), 5]);
     }
   }
+  /* Understory: where a thicket runs on under the crowns the lidar cannot see it, so it is grown
+     there on the same lattice, thinner and lower in the shade. Invented, but where brush stands. */
+  const cover = mowing(canopy, elev);
+  const openBrush = trees.length - treeCount;
+  for (let z = -340; z < 220; z += 3.5) {
+    for (let x = -300; x < 400; x += 3.5) {
+      const jx = x + (hash(x, z) - 0.5) * 2.4;
+      const jz = z + (hash(z, x) - 0.5) * 2.4;
+      if (distToHoles(jx, jz) > REACH - 10 || onRoof(jx, jz)) continue;
+      if (canopy(jx, jz) <= 4.5 || cover.classAt(jx, jz) !== 2 || !cover.underAt(jx, jz)) continue;
+      if (hash(jx * 1.7, jz * 0.3) < 0.4) continue;
+      const h = 0.9 + 1.7 * hash(jx * 0.61, jz * 1.37);
+      trees.push([round1(jx), round1(jz), round1(h), round1(Math.min(2.4, 1.2 + h * 0.4)), 5]);
+    }
+  }
+  /* And at the foot of one tree in five, the clump of snowberry or the sapling the mower goes round. */
+  const underBrush = trees.length - treeCount - openBrush;
+  for (let i = 0; i < treeCount; i++) {
+    const [x, z, h] = trees[i];
+    if (h < 10 || hash(x * 0.37, z * 0.91) > 0.2) continue;
+    const turn = hash(x * 1.9, z * 0.4) * Math.PI * 2;
+    const out = 1.3 + 0.8 * hash(x * 0.7, z * 2.3);
+    const bh = 0.8 + 0.9 * hash(x * 2.1, z * 1.1);
+    trees.push([round1(x + Math.cos(turn) * out), round1(z + Math.sin(turn) * out), round1(bh), round1(1.2 + 0.3 * bh), 5]);
+  }
   const counts = SPECIES.map((s, i) => `${s} ${trees.filter((t) => t[4] === i).length}`).join(', ');
-  console.log(`trees ${treeCount}, brush ${trees.length - treeCount} (${counts})`);
+  console.log(`trees ${treeCount}, brush ${openBrush} in the open, ${underBrush} under crowns, and ${trees.length - treeCount - openBrush - underBrush} at the foot of a tree (${counts})`);
+  const unmown = cover.cls.map((v) => (v > 0 ? 1 : 0));
+  const share = (v) => ((100 * cover.cls.filter((k) => k === v).length) / cover.cls.length).toFixed(0);
+  console.log(`mowing grid: ${share(0)}% short, ${share(1)}% long grass, ${share(2)}% brush`);
 
   /* Ground: each node the mean of nine samples 1.5 m apart, in decimeters above the base. */
   const bytes = Buffer.alloc(GRID.cols * GRID.rows);
@@ -479,17 +618,20 @@ function build(mapFile) {
   };
   for (const [name, runs] of Object.entries(lines)) console.log(`${name}: ${runs.map((r) => r.length + ' pts').join(', ')}`);
 
-  if (mapFile) drawMap(mapFile, { canopy, elev, trees, lines });
-  return render(trees, bytes, lines);
+  if (mapFile) drawMap(mapFile, { canopy, elev, trees, lines, cover });
+  return render(trees, bytes, lines, runLengths(unmown));
 }
 
 /** The survey file's source text. */
-function render(trees, bytes, lines) {
+function render(trees, bytes, lines, unmown) {
   const treeRows = [];
   for (let i = 0; i < trees.length; i += 8) treeRows.push('  ' + trees.slice(i, i + 8).map((t) => t.join(', ')).join(', ') + ',');
-  const b64 = bytes.toString('base64');
-  const b64Rows = [];
-  for (let i = 0; i < b64.length; i += 160) b64Rows.push(`  '${b64.slice(i, i + 160)}',`);
+  const rows64 = (buf) => {
+    const b64 = buf.toString('base64');
+    const rows = [];
+    for (let i = 0; i < b64.length; i += 160) rows.push(`  '${b64.slice(i, i + 160)}',`);
+    return rows.join('\n');
+  };
   const lineRows = Object.entries(lines).map(([name, runs]) => {
     const rows = runs.map((r) => '    [' + r.map((p) => `[${p[0]}, ${p[1]}]`).join(', ') + '],');
     return `  ${name}: [\n${rows.join('\n')}\n  ],`;
@@ -508,7 +650,10 @@ function render(trees, bytes, lines) {
 /** Species of a surveyed tree, by the index in its record. */
 export const SURVEY_SPECIES = [${SPECIES.map((s) => `'${s}'`).join(', ')}] as const;
 
-/** Trees and brush, five numbers each: x, z, height (m), crown radius (m), species index. */
+/**
+ * Trees and brush, five numbers each: x, z, height (m), crown radius (m), species index. Brush the
+ * lidar could not see under the crowns is grown in where a thicket runs on beneath them.
+ */
 // prettier-ignore
 export const SURVEY_TREES: readonly number[] = [
 ${treeRows.join('\n')}
@@ -522,7 +667,20 @@ export const SURVEY_GROUND = {
   /** One byte a node, row by row, base64. */
   // prettier-ignore
   data: [
-${b64Rows.join('\n')}
+${rows64(bytes)}
+  ].join(''),
+};
+
+/**
+ * Where the grass is left long or brush stands, on a ${MOWN.cell} m grid laid out as the ground's. Under a
+ * tree's crown, where the lidar cannot see the ground, a node takes the answer of the nearest open ground.
+ */
+export const SURVEY_UNMOWN = {
+  x0: ${MOWN.x0}, z0: ${MOWN.z0}, cell: ${MOWN.cell}, cols: ${MOWN.cols}, rows: ${MOWN.rows},
+  /** Runs, row by row, base64: each byte is up to 128 nodes alike, unmown if its top bit is set, the rest the count less one. */
+  // prettier-ignore
+  data: [
+${rows64(unmown)}
   ].join(''),
 };
 
@@ -540,7 +698,7 @@ ${lineRows.join('\n')}
  * Two pixels a meter over the course: shaded ground (blue low, tan high), canopy in green, crowns
  * ringed by species, mapped lines, and each hole's line with its number at the tee.
  */
-function drawMap(file, { canopy, elev, trees, lines }) {
+function drawMap(file, { canopy, elev, trees, lines, cover }) {
   const PPM = 2;
   const win = { x0: -290, z0: -350, x1: 400, z1: 220 };
   const img = makeImage(Math.round((win.x1 - win.x0) * PPM), Math.round((win.z1 - win.z0) * PPM));
@@ -558,6 +716,9 @@ function drawMap(file, { canopy, elev, trees, lines }) {
       img.rgb[o] = Math.round(255 * shade * (0.35 + 0.5 * t) * (1 - 0.75 * leaf));
       img.rgb[o + 1] = Math.round(255 * shade * (0.5 + 0.3 * t) * (1 - 0.25 * leaf));
       img.rgb[o + 2] = Math.round(255 * shade * (0.8 - 0.5 * t) * (1 - 0.75 * leaf));
+      // Unmown ground: long grass hatched pale, brush hatched red.
+      const k = cover.classAt(lx, lz);
+      if (k > 0 && (x + y) % 6 < 2) dot(img, x, y, k === 2 ? [255, 90, 60] : [255, 255, 200], 0.55);
     }
   }
   const stroke = (runs, color, thick = 1) => {
@@ -574,7 +735,7 @@ function drawMap(file, { canopy, elev, trees, lines }) {
   const SPECIES_COLOR = [[255, 220, 0], [255, 60, 60], [255, 150, 0], [190, 255, 120], [255, 255, 255]];
   for (const [x, z, , r, sp] of trees) {
     const [u, v] = toPx([x, z]);
-    if (sp === 5) dot(img, u, v, [150, 255, 150], 0.9);
+    if (sp >= 5) circle(img, u, v, sp === 6 ? 2 : 1, [150, 255, 150], 0.9, true);
     else circle(img, u, v, r * PPM, SPECIES_COLOR[sp], 0.9);
   }
   for (const h of HOLES) {

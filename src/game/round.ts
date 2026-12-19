@@ -598,7 +598,7 @@ function pathLength(d: HoleDef, tee: TeeId): number {
   return len * (1 - clamp(d.amTeeAt ?? DEFAULT_AM_TEE_AT, 0, 0.5));
 }
 
-const WALL_CALLOUT = { brick: 'brickHit', stone: 'stoneHit', railing: 'ironHit', post: 'ironHit' } as const;
+const WALL_CALLOUT = { brick: 'brickHit', stone: 'stoneHit', railing: 'ironHit', post: 'ironHit', log: 'logHit' } as const;
 
 /** One callout per kind of wall the throw struck, in the order it struck them. A wall hit is not a tree hit. */
 export function wallCallouts(world: HoleWorld, events: readonly FlightEvent[]): Callout[] {

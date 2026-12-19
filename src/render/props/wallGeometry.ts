@@ -1037,6 +1037,9 @@ export function buildWalls(boxes: WallBox[], opts: WallBuildOptions): WallBuild 
           block(S, f, -b.halfLength, b.halfLength, -b.halfThickness, b.halfThickness, base, b.y + b.top, b.bottom > 0);
         }
         break;
+      case 'log':
+        // Deadfall is drawn by deadfall.ts, in wood.
+        break;
     }
   });
   return { solid: S.arrays(), card: card.arrays(), stones, lamps: Float32Array.from(lamps), ragged, heap: heap.arrays() };

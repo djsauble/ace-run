@@ -38,7 +38,7 @@ export interface ShotNoteInput {
 
 /** The line for a wall play, or null. */
 function wallLine(reason: LayupReason, kind: WallKind | undefined): string | null {
-  const thing = kind === 'railing' ? 'railing' : 'wall';
+  const thing = kind === 'railing' ? 'railing' : kind === 'log' ? 'log' : 'wall';
   switch (reason) {
     case 'overWall': return `Over the ${thing}.`;
     case 'gate': return 'Through the gate.';

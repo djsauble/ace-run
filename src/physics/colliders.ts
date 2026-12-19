@@ -290,6 +290,8 @@ export const WALL_PARAMS: Record<WallKind, WallParams> = {
   // Bars and their gaps send a disc off at odd angles.
   railing: { restitution: 0.45, friction: 0.2, scatter: 0.1, spinKeep: 0.8, wobble: 0.5 },
   post: { restitution: 0.45, friction: 0.2, scatter: 0.06, spinKeep: 0.8, wobble: 0.5 },
+  // Old wood, soft with rot and moss: a dead thump.
+  log: { restitution: 0.22, friction: 0.5, scatter: 0.08, spinKeep: 0.65, wobble: 0.7 },
 };
 /** A disc on a wall's top is pushed toward the nearest clear ground at least this fast (m/s), so it never rests there. */
 export const WALL_SHED_SPEED = 0.6;
@@ -312,7 +314,7 @@ const WALL_SHED_RING = 2 * WALL_SHED_SPEED;
 /** A knock quieter than this intensity, this soon (s) after the last that rang, is silent. */
 const WALL_RATTLE_QUIET = 0.25;
 const WALL_RATTLE_GAP = 0.2;
-const WALL_KIND_BIT: Record<WallKind, number> = { brick: 1, stone: 2, railing: 4, post: 8 };
+const WALL_KIND_BIT: Record<WallKind, number> = { brick: 1, stone: 2, railing: 4, post: 8, log: 16 };
 /** How far (m) a shed looks for clear ground, how finely, and the air it leaves around the disc. */
 const WALL_SHED_SEARCH = 4;
 const WALL_SHED_STEP = 0.02;
@@ -1191,7 +1193,7 @@ export const TRUNK_TAPER: Partial<Record<SpeciesId, TrunkTaper>> = {
   alder: { fork: 0.35, apex: 1.32, flare: 0.1, flareLen: 0.02 },
   oak: { fork: 0.22, apex: 1.8, flare: 0.3, flareLen: 0.2 },
   cottonwood: { fork: 0.18, apex: 1.54, flare: 0.2, flareLen: 0.08 },
-  garry: { fork: 0.3, apex: 1.4, flare: 0.18, flareLen: 0.05 },
+  garry: { fork: 0.3, apex: 1.64, flare: 0.3, flareLen: 0.05 },
   // The column runs up to the jagged break.
   snag: { fork: 1, apex: 1.62, flare: 0.45, flareLen: 0.05 },
 };

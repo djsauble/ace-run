@@ -505,9 +505,9 @@ export interface GroundMaterialInputs {
 }
 
 /** Each theme's shader branch (groundShader.ts); the forest is the base. */
-const THEME_DEFINE: Record<ThemeId, string | null> = { forest: null, links: 'ACE_LINKS', desert: 'ACE_DESERT', urban: 'ACE_URBAN', highlands: 'ACE_HIGHLANDS', savanna: 'ACE_URBAN' };
+const THEME_DEFINE: Record<ThemeId, string | null> = { forest: null, links: 'ACE_LINKS', desert: 'ACE_DESERT', urban: 'ACE_URBAN', highlands: 'ACE_HIGHLANDS', savanna: 'ACE_SAVANNA' };
 /** How strongly fallen needles and leaves read on the ground. A park is swept; a moor has none. */
-const LITTER: Record<ThemeId, number> = { forest: 0.85, links: 0, desert: 0.35, urban: 0, highlands: 0, savanna: 0 };
+const LITTER: Record<ThemeId, number> = { forest: 0.85, links: 0, desert: 0.35, urban: 0, highlands: 0, savanna: 0.9 };
 
 export interface GroundMaterial {
   material: MeshStandardMaterial;
